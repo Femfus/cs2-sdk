@@ -44,6 +44,12 @@ namespace Aimbot {
         if (!(GetAsyncKeyState(g_cfg.aimbot_key) & 0x8000)) return;
         if (!local_pawn) return;
 
+        // don't fight the throw when a grenade is out
+        if (g_cfg.aimbot_no_nade) {
+            uintptr_t wpn = GetActiveWeapon(client_base, local_pawn);
+            if (IsGrenadeDef(GetWeaponDefIndex(wpn))) return;
+        }
+
         Vector3 cam = GetAbsOrigin(local_pawn) + Read<Vector3>(local_pawn + EO::m_vecViewOffset);
 
         // current view angles

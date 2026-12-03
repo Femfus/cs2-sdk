@@ -149,6 +149,7 @@ namespace Menu {
         ImGui::Checkbox("Enable aimbot", &g_cfg.aimbot_enabled);
         ImGui::BeginDisabled(!g_cfg.aimbot_enabled);
         ImGui::Checkbox("Team check", &g_cfg.aimbot_team_check);
+        ImGui::Checkbox("Hold-fire with grenade", &g_cfg.aimbot_no_nade);
         ImGui::SetNextItemWidth(220.f);
         ImGui::SliderFloat("FOV",    &g_cfg.aimbot_fov,    1.f, 45.f, "%.1f deg");
         ImGui::SetNextItemWidth(220.f);

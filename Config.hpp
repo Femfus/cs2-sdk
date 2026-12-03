@@ -27,6 +27,7 @@ struct Config {
     // ---- Aimbot ----
     bool  aimbot_enabled    = false;
     bool  aimbot_team_check = true;
+    bool  aimbot_no_nade    = true;   // don't aim while holding a grenade
     float aimbot_fov        = 5.f;    // degrees from crosshair
     float aimbot_smooth     = 8.f;    // higher = slower/smoother
     int   aimbot_key        = 0x01;   // VK_LBUTTON

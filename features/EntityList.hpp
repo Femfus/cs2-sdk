@@ -85,6 +85,31 @@ inline uintptr_t GetPawnFromController(uintptr_t client_base, uintptr_t controll
     return GetEntityByIndex(client_base, (int)(handle & 0x7FFF));
 }
 
+// ---- weapon helpers (a2x/cs2-dumper) ----
+namespace WO {
+    constexpr uintptr_t m_pWeaponServices      = 0x12F0; // C_BasePlayerPawn
+    constexpr uintptr_t m_hActiveWeapon        = 0x60;   // CPlayer_WeaponServices
+    constexpr uintptr_t m_AttributeManager     = 0x1290; // C_EconEntity
+    constexpr uintptr_t m_Item                 = 0x50;   // C_AttributeContainer
+    constexpr uintptr_t m_iItemDefinitionIndex = 0x1BA;  // C_EconItemView (uint16)
+}
+
+inline uintptr_t GetActiveWeapon(uintptr_t client_base, uintptr_t pawn) {
+    uintptr_t ws = Read<uintptr_t>(pawn + WO::m_pWeaponServices);
+    if (!ws) return 0;
+    uint32_t h = Read<uint32_t>(ws + WO::m_hActiveWeapon);
+    if (h == 0xFFFFFFFF) return 0;
+    return GetEntityByIndex(client_base, (int)(h & 0x7FFF));
+}
+
+inline int GetWeaponDefIndex(uintptr_t weapon) {
+    if (!weapon) return -1;
+    return Read<uint16_t>(weapon + WO::m_AttributeManager + WO::m_Item + WO::m_iItemDefinitionIndex);
+}
+
+// def indices 43..48 = flash, he, smoke, molotov, decoy, incendiary
+inline bool IsGrenadeDef(int def) { return def >= 43 && def <= 48; }
+
 // ---- per-entity helpers ----
 inline bool IsAlive(uintptr_t ent) {
     return Read<uint8_t>(ent + EO::m_lifeState) == 0 && Read<int32_t>(ent + EO::m_iHealth) > 0;

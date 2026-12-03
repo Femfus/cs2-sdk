@@ -80,16 +80,34 @@ namespace Hooks {
         }
     }
 
+    // ---- Raw input (CS2 reads look through WM_INPUT; zero it while the menu is open) ----
+    using tGetRawInputData = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+    inline tGetRawInputData oGetRawInputData = nullptr;
+
+    UINT WINAPI hkGetRawInputData(HRAWINPUT h, UINT cmd, LPVOID data, PUINT sz, UINT hdr) {
+        UINT ret = oGetRawInputData(h, cmd, data, sz, hdr);
+        if (Menu::g_open && data && cmd == RID_INPUT) {
+            RAWINPUT* ri = reinterpret_cast<RAWINPUT*>(data);
+            if (ri->header.dwType == RIM_TYPEMOUSE) {
+                ri->data.mouse.lLastX = 0;
+                ri->data.mouse.lLastY = 0;
+                ri->data.mouse.usButtonFlags = 0; // also swallow clicks so the menu doesn't shoot
+            }
+        }
+        return ret;
+    }
+
     // ---- WndProc ----
     inline WNDPROC g_oWndProc = nullptr;
     LRESULT WINAPI hkWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (Menu::g_open) {
             ImGui_ImplWin32_WndProcHandler(hWnd, msg, wp, lp);
-            // keep all mouse input away from the game while the menu is open
-            if (msg == WM_INPUT || msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL ||
+            // keep mouse input away from the game; let keyboard through so WASD still works
+            if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL ||
                 (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
                 (msg >= WM_NCMOUSEMOVE && msg <= WM_NCXBUTTONDBLCLK)) return 0;
-            if (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard &&
+            // only block keys when actually typing in an ImGui field
+            if (ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput &&
                 (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_CHAR ||
                  msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP)) return 0;
         }
@@ -263,6 +281,13 @@ namespace Hooks {
             }
         } else {
             Log::Warn("SDL3.dll not loaded: menu will not be able to release the mouse");
+        }
+        if (HMODULE u32 = GetModuleHandleA("user32.dll")) {
+            if (void* f = (void*)GetProcAddress(u32, "GetRawInputData")) {
+                st = MH_CreateHook(f, &hkGetRawInputData, reinterpret_cast<void**>(&oGetRawInputData));
+                if (st != MH_OK) Log::Error("hook GetRawInputData: %s", MH_StatusToString(st));
+                else Log::Info("GetRawInputData hooked @ %p", f);
+            }
         }
         st = MH_EnableHook(MH_ALL_HOOKS);
         if (st != MH_OK) Log::Error("MH_EnableHook: %s", MH_StatusToString(st));
