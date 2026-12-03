@@ -5,41 +5,40 @@
 
 // ---- bone indices for CS2 default player model ----
 // Adjust if skeleton looks wrong on a specific model variant.
+// Indices for the current CS2 default player skeleton (a2x / IMXNOOBX mapping, 2026).
+// HEAD was 6 on older builds; it is 7 now (6 is the neck). Elbows (10/14) are the
+// slots between the verified shoulder (9/13) and hand (11/15).
 namespace Bones {
-    constexpr int HEAD       = 5;
-    constexpr int NECK       = 4;
-    constexpr int SPINE_2    = 3;
-    constexpr int SPINE_1    = 2;
-    constexpr int SPINE_0    = 1;
-    constexpr int PELVIS     = 0;
+    constexpr int PELVIS     = 1;
+    constexpr int SPINE_1    = 3;
+    constexpr int SPINE_2    = 4;
+    constexpr int CHEST      = 23;
+    constexpr int NECK       = 6;
+    constexpr int HEAD       = 7;
 
-    constexpr int CLAV_L     = 7;
-    constexpr int ARM_UP_L   = 8;
-    constexpr int ARM_LO_L   = 9;
-    constexpr int HAND_L     = 10;
-
-    constexpr int CLAV_R     = 12;
-    constexpr int ARM_UP_R   = 13;
-    constexpr int ARM_LO_R   = 14;
+    constexpr int SHLDR_L    = 9;
+    constexpr int ELBOW_L    = 10;
+    constexpr int HAND_L     = 11;
+    constexpr int SHLDR_R    = 13;
+    constexpr int ELBOW_R    = 14;
     constexpr int HAND_R     = 15;
 
-    constexpr int LEG_UP_L   = 23;
-    constexpr int LEG_LO_L   = 24;
-    constexpr int ANKLE_L    = 25;
-
-    constexpr int LEG_UP_R   = 26;
-    constexpr int LEG_LO_R   = 27;
-    constexpr int ANKLE_R    = 28;
+    constexpr int HIP_L      = 17;
+    constexpr int KNEE_L     = 18;
+    constexpr int FOOT_L     = 19;
+    constexpr int HIP_R      = 20;
+    constexpr int KNEE_R     = 21;
+    constexpr int FOOT_R     = 22;
 
     // connection pairs drawn for skeleton ESP
     inline const int PAIRS[][2] = {
-        { HEAD, NECK }, { NECK, SPINE_2 }, { SPINE_2, SPINE_1 }, { SPINE_1, SPINE_0 }, { SPINE_0, PELVIS },
-        { SPINE_2, CLAV_L }, { CLAV_L, ARM_UP_L }, { ARM_UP_L, ARM_LO_L }, { ARM_LO_L, HAND_L },
-        { SPINE_2, CLAV_R }, { CLAV_R, ARM_UP_R }, { ARM_UP_R, ARM_LO_R }, { ARM_LO_R, HAND_R },
-        { PELVIS, LEG_UP_L }, { LEG_UP_L, LEG_LO_L }, { LEG_LO_L, ANKLE_L },
-        { PELVIS, LEG_UP_R }, { LEG_UP_R, LEG_LO_R }, { LEG_LO_R, ANKLE_R },
+        { HEAD, NECK }, { NECK, CHEST }, { CHEST, SPINE_2 }, { SPINE_2, SPINE_1 }, { SPINE_1, PELVIS },
+        { CHEST, SHLDR_L }, { SHLDR_L, ELBOW_L }, { ELBOW_L, HAND_L },
+        { CHEST, SHLDR_R }, { SHLDR_R, ELBOW_R }, { ELBOW_R, HAND_R },
+        { PELVIS, HIP_L }, { HIP_L, KNEE_L }, { KNEE_L, FOOT_L },
+        { PELVIS, HIP_R }, { HIP_R, KNEE_R }, { KNEE_R, FOOT_R },
     };
-    inline constexpr int PAIR_COUNT = 19;
+    inline constexpr int PAIR_COUNT = 17;
 }
 
 // ---- field offsets (from a2x/cs2-dumper) ----
@@ -74,7 +73,7 @@ inline uintptr_t GetEntityByIndex(uintptr_t client_base, int index) {
     if (!list) return 0;
     uintptr_t chunk = Read<uintptr_t>(list + 0x10 + 8 * (index >> 9));
     if (!chunk) return 0;
-    return Read<uintptr_t>(chunk + (index & 0x1FF) * 0x78);
+    return Read<uintptr_t>(chunk + (index & 0x1FF) * 0x70); // CEntityIdentity size (was 0x78 on older builds)
 }
 
 // Resolve a player controller's pawn through its handle

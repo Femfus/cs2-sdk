@@ -25,6 +25,8 @@ struct Config {
     float aimbot_fov        = 5.f;    // degrees from crosshair
     float aimbot_smooth     = 8.f;    // higher = slower/smoother
     int   aimbot_key        = 0x01;   // VK_LBUTTON
+    bool  aimbot_draw_fov   = true;   // FOV circle at crosshair
+    float aimbot_fov_col[4] = { 1.f, 1.f, 1.f, 0.35f };
 };
 
 inline Config g_cfg;

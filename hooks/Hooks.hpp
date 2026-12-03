@@ -12,6 +12,7 @@
 #include "../features/ESP.hpp"
 #include "../features/Glow.hpp"
 #include "../features/Aimbot.hpp"
+#include "../features/Visuals.hpp"
 #include "../memory/Memory.hpp"
 #include "../offsets/offsets.hpp"
 
@@ -175,6 +176,7 @@ namespace Hooks {
         ImGui::NewFrame();
 
         ESP::Run(g_client_base, local_pawn, vm, sw, sh);
+        Visuals::AimFov(sw, sh);
         Menu::Render();
 
         ImGui::Render();

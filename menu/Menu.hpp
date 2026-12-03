@@ -184,6 +184,9 @@ namespace Menu {
                 ImGui::SliderFloat("FOV",    &g_cfg.aimbot_fov,    1.f, 45.f, "%.1f deg");
                 ImGui::SetNextItemWidth(220.f);
                 ImGui::SliderFloat("Smooth", &g_cfg.aimbot_smooth, 1.f, 20.f, "%.1f");
+                ImGui::Checkbox("Draw FOV circle", &g_cfg.aimbot_draw_fov);
+                ImGui::SameLine(0.f, 16.f);
+                ImGui::ColorEdit4("##fovcol", g_cfg.aimbot_fov_col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
                 SectionLabel("Hold left mouse button to aim");
                 ImGui::EndDisabled();
                 ImGui::Spacing();
