@@ -1,6 +1,7 @@
 #pragma once
 #include <Windows.h>
 #include <cstdio>
+#include <share.h>
 #include <cstdarg>
 #include <string>
 #include <vector>
@@ -36,7 +37,7 @@ namespace Log {
         CreateDirectoryA(dir, nullptr);
         char path[MAX_PATH];
         sprintf_s(path, "%s\\log.txt", dir);
-        fopen_s(&g_file, path, "w");
+        g_file = _fsopen(path, "w", _SH_DENYWR);   // others may read it live (tail the log during a test)
     }
 
     inline void Emit(const Line& l) {

@@ -234,8 +234,8 @@ namespace Hooks {
         }
         ImGui::GetIO().MouseDrawCursor = Menu::g_open;
 
-        // aimbot (before render); never while the menu has the mouse
-        if (!Menu::g_open) { Profile::Scope z(pzAim); Aimbot::Run(g_client_base, local_pawn); }
+        // aimbot runs per tick in CreateMove (ROADMAP R1); per frame only if that hook is missing
+        if (!Menu::g_open && !CreateMove::g_installed) { Profile::Scope z(pzAim); Aimbot::RunFrame(g_client_base, local_pawn); }
 
         // bhop: only while CS2 is focused and the menu is closed
         Movement::Run(g_client_base, local_pawn,

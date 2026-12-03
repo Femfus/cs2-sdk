@@ -26,7 +26,7 @@ namespace ConfigIO {
     X(esp_col_enemy) X(esp_col_team) X(esp_vis_check) X(esp_col_hidden)                         \
     X(glow_enabled) X(glow_team) X(glow_col_enemy) X(glow_col_team) X(glow_range)               \
     X(aimbot_enabled) X(aimbot_team_check) X(aimbot_no_nade) X(aimbot_fov) X(aimbot_smooth)     \
-    X(aimbot_key) X(aimbot_vis_only) X(aimbot_draw_fov) X(aimbot_fov_col)                       \
+    X(aimbot_key) X(aimbot_vis_only) X(aimbot_silent) X(aimbot_draw_fov) X(aimbot_fov_col)                       \
     X(bhop_enabled) X(bhop_key)                                                                 \
     X(thirdperson_enabled) X(thirdperson_key) X(thirdperson_dist)                               \
     X(aa_enabled) X(aa_pitch) X(aa_yaw) X(aa_yaw_offset) X(aa_jitter) X(aa_spin_speed)          \

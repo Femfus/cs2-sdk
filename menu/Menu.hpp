@@ -185,7 +185,12 @@ namespace Menu {
         ImGui::SetNextItemWidth(220.f);
         ImGui::SliderFloat("FOV",    &g_cfg.aimbot_fov,    1.f, 45.f, "%.1f deg");
         ImGui::SetNextItemWidth(220.f);
+        ImGui::BeginDisabled(g_cfg.aimbot_silent);
         ImGui::SliderFloat("Smooth", &g_cfg.aimbot_smooth, 1.f, 20.f, "%.1f");
+        ImGui::EndDisabled();
+        ImGui::Checkbox("Silent aim", &g_cfg.aimbot_silent);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Only your shots are aimed; your camera does not move. Smoothing is ignored.");
         ImGui::Checkbox("Visible only", &g_cfg.aimbot_vis_only);
         if (g_cfg.aimbot_vis_only && !Trace::Ok()) {
             ImGui::SameLine(); ImGui::TextDisabled("(trace unavailable: off)");

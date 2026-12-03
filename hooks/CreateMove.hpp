@@ -9,6 +9,7 @@
 #include "../interfaces/CUserCMD.hpp"
 #include "../features/Movement.hpp"
 #include "../features/AntiAim.hpp"
+#include "../features/Aimbot.hpp"
 #include "../engine/Visibility.hpp"
 
 // CCSGOInput::CreateMove (client.dll, verified on the 2026-11 build):
@@ -43,6 +44,7 @@ namespace CreateMove {
         // profiler (ROADMAP O1): "tick" = our own work per CreateMove, the game's excluded
         PROFILE_ZONE_PTR(pzTick, "tick",      "game");
         PROFILE_ZONE_PTR(pzBhop, "bhop",      "game");
+        PROFILE_ZONE_PTR(pzAim,  "aimbot",    "game");
         PROFILE_ZONE_PTR(pzAA,   "antiaim",   "game");
         PROFILE_ZONE_PTR(pzVis,  "visibility","game");
 
@@ -54,6 +56,8 @@ namespace CreateMove {
         void* ret = oCreateMove(input, slot, cmd);
         int64_t t1 = pzTick ? Profile::Now() : 0;
         // Post-original: edit the finished command (angles, movement), then refresh CRC.
+        // Aimbot first: anti-aim skips ticks where attack is pressed, so shots keep the aim.
+        { Profile::Scope z(pzAim); Aimbot::OnCreateMove(input, cmd, Movement::g_active); }
         {
             Profile::Scope z(pzAA);
             if (Movement::g_active) AntiAim::Run(input, cmd);   // g_active = focused + menu closed

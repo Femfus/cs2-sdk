@@ -36,6 +36,7 @@ struct Config {
     float aimbot_smooth     = 8.f;    // higher = slower/smoother
     int   aimbot_key        = 0x01;   // VK_LBUTTON
     bool  aimbot_vis_only   = true;   // skip targets behind walls (needs the engine trace)
+    bool  aimbot_silent     = false;  // aim only the sent shot, camera stays (CreateMove only)
 
     // ---- Misc / Movement ----
     bool  bhop_enabled      = false;

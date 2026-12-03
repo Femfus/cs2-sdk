@@ -88,7 +88,13 @@ the rest of the console checklist.
 
 Each item says what's wrong with the current way and what replaces it.
 
-### R1. Aimbot through the usercmd `[ ]` (highest priority)
+### R1. Aimbot through the usercmd `[~]` (highest priority)
+- **Status (2026-12-03):** silent aim confirmed in game (aimed ticks counted, bot killed twice); normal mode still to test. `Aimbot::OnCreateMove` runs after
+  the original, writes the base command and every input-history entry's angles, strips subtick
+  mouse deltas and refreshes the CRC. Normal mode also writes `dwViewAngles`; smoothing is scaled by
+  real time because CreateMove fires every frame plus every tick (measured: calls/s = fps + 64); "Silent aim" only aims ticks with attack held and fixes movement. Present keeps the
+  old per-frame path only when the CreateMove hook is missing. The debug line shows
+  `aimbot=on aimed_ticks=N target=slot`.
 - **Now:** `Aimbot::Run` runs in Present and writes `dwViewAngles`. That ties smoothing to the
   frame rate, competes with subtick input (EXPECTATIONS item 3), and can't do silent aim.
 - **Better:** run in CreateMove after the original, edit `base->viewangles`, then

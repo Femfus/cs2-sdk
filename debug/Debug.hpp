@@ -122,9 +122,11 @@ namespace Debug {
                       Visibility::g_checked.load(), Visibility::g_visible.load(),
                       Visibility::g_lastRun.load() ? (unsigned long long)vis_age : 0ULL);
         }
-        Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f",
+        Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f  |  aimbot=%s%s aimed_ticks=%ld target=%d",
                   g_cfg.aa_enabled ? "on" : "off", AntiAim::g_active ? "yes" : "no",
-                  AntiAim::g_sentPitch, AntiAim::g_sentYaw);
+                  AntiAim::g_sentPitch, AntiAim::g_sentYaw,
+                  g_cfg.aimbot_enabled ? "on" : "off", g_cfg.aimbot_silent ? " (silent)" : "",
+                  (long)Aimbot::g_aimTicks, Aimbot::g_target);
         Log::Info("bhop=%s  on_ground=%s  key=%s  holding_jump=%s  jumps=%d",
                   g_cfg.bhop_enabled ? "on" : "off",
                   Movement::OnGround(local_pawn) ? "yes" : "no",
