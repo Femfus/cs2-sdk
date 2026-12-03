@@ -43,7 +43,7 @@ namespace CreateMove {
     inline void* __fastcall hkCreateMove(void* input, int slot, void* cmd) {
         InFlight::Guard inflight(InFlight::CreateMove);   // R7: unload waits for this hook to return
         InterlockedIncrement(&g_ticks);
-        AntiAim::RestoreView(Offsets::ClientBase());   // undo fake angles the game copied into the camera
+        AntiAim::RestoreView(Offsets::ClientBase(), cmd);   // undo fake angles the game copied into the camera
         // profiler (ROADMAP O1): "tick" = our own work per CreateMove, the game's excluded
         PROFILE_ZONE_PTR(pzTick, "tick",      "game");
         PROFILE_ZONE_PTR(pzBhop, "bhop",      "game");
@@ -55,6 +55,7 @@ namespace CreateMove {
         int64_t t0 = pzTick ? Profile::Now() : 0;
         int64_t pre = pzTick ? Profile::Now() - t0 : 0;
         void* ret = oCreateMove(input, slot, cmd);
+        AntiAim::FixStaleCmd(Offsets::ClientBase(), input, cmd);   // command started from the last fake angles
         int64_t t1 = pzTick ? Profile::Now() : 0;
         // Post-original: edit the finished command (buttons, angles, movement); each
         // feature that edits it refreshes the CRC, so the last edit is always covered.

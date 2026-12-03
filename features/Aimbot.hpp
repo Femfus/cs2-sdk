@@ -155,7 +155,7 @@ namespace Aimbot {
     // Called from hkCreateMove after the original (game thread). Returns true if it aimed.
     inline bool OnCreateMove(void* input, void* cmd, bool active) {
         g_target = 0;
-        if (!active || !input || !cmd) return false;
+        if (!active || AntiAim::g_stop || !input || !cmd) return false;
         uintptr_t client_base = Offsets::ClientBase();
         uintptr_t local_pawn  = GetLocalPawn(client_base);
         if (!Allowed(client_base, local_pawn)) return false;

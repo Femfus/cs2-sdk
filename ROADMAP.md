@@ -78,6 +78,16 @@ the rest of the console checklist.
   - After the fix: W with pitch Down + yaw Backward walks the same 150 units as with
     anti-aim off, mouse look turns normally, and silent aim + anti-aim kill a bot without
     the camera moving. Movement keys and subtick steps are rotated with the analog values.
+  - Second leak (camera stuck looking down after `bot_place` / map reload): the first
+    CreateMove call of a tick gets a new command that still holds the last command's fake
+    angles (the original does not refresh them on that call; later frame calls do). A tick
+    with a single call (hitch, or always below 64 fps: `fps_max 30` reproduced it at once)
+    sent "fake of the fake" and the restore then left the camera on pitch 89, yaw turned.
+    Fixed: the restore runs once per new command (not on every frame call), and
+    `AntiAim::FixStaleCmd` puts the camera angles into a command started from the fake
+    ones. Eject stops fake angles 100 ms before unhooking. Checked at 30 and ~300 fps:
+    `bot_place`, `setang`, `map de_inferno`, `kill` + respawn, mouse look, W 0.7 s =
+    166 units with anti-aim on and off.
 - [x] Debug console with per-layer diagnostics
 - [x] Menu releases / restores the SDL3 mouse correctly
 

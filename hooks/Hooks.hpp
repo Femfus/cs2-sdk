@@ -418,6 +418,10 @@ namespace Hooks {
     // handed to the render thread; this thread only waits and then removes the hooks.
     // Returns false if a hook was still running after the wait: the DLL must then stay loaded.
     inline bool Shutdown() {
+        // Fake angles stop first, while CreateMove is still hooked: the last commands go
+        // out with the real angles, so the camera is not left on fake ones after unhooking.
+        AntiAim::g_stop = true;
+        Sleep(100);
         g_unloading = true;
         for (int i = 0; i < 40 && !g_cleanedUp; ++i) Sleep(50); // up to 2 s for a frame
         if (!g_cleanedUp) {

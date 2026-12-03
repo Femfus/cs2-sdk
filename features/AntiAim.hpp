@@ -43,35 +43,89 @@ namespace AntiAim {
     inline float g_sentPitch   = 0.f;
 
     // ---- keeping the camera on the real angles ----
-    // At each tick boundary the game copies the finished command's view angles back into
-    // the camera (dwViewAngles). Measured with a probe: about once per tick the camera held
-    // exactly the fake yaw we sent. The next call then started from the fake angles and
-    // added the offset again, so the sent yaw flipped every tick (movement cancelled out,
-    // the player stood still) and the screen looked straight down with pitch Down.
-    // Whoever sends fake angles (anti-aim, silent aim) records them here; before the next
-    // original CreateMove the camera is put back on the real angles if it took the fake ones.
-    inline bool  g_fakeSent = false, g_savedThisCall = false;
+    // CreateMove runs once per tick on a new command and again on every frame inside the
+    // tick on that same command. When the game moves on to the next command it copies
+    // the finished command's view angles into the camera (dwViewAngles) and starts the
+    // new command from them; the first call of the new tick (measured: the original does
+    // not refresh the angles on that call) then hands us a command that still holds the
+    // fake angles of the last one.
+    //
+    // Before the fix only the camera was put back. With several calls per tick the later
+    // calls rebuilt the command from the camera, so the stale angles were never sent. But
+    // a tick with a single call (a hitch: bot_place, map load, low fps) sent "real = last
+    // fake": the fake of the fake was finished and copied back, and the restore then put
+    // the camera on the old fake (pitch 89, yaw turned around), where it stayed.
+    //
+    // Whoever sends fake angles (anti-aim, silent aim) records them with SaveFake. At the
+    // first call on a new command, RestoreView puts the camera back on the real angles if
+    // it took the fake ones, and FixStaleCmd (after the original) puts the real angles
+    // into the command if it was started from the fake ones, so every feature (and a
+    // command nobody edits, e.g. menu open or shooting) starts from the real view.
+    inline bool  g_fakeSent = false, g_savedThisCall = false, g_checkStale = false;
+    inline void* g_fakeCmd = nullptr;      // command the last fake angles went into
+    inline void* g_curCmd  = nullptr;      // command of the current call
     inline float g_realX = 0.f, g_realY = 0.f, g_fakeX = 0.f, g_fakeY = 0.f;
+    inline float g_staleX = 0.f, g_staleY = 0.f;
+    inline volatile bool g_stop = false;   // set by eject: send real angles from now on
     inline volatile LONG g_restores = 0;   // debug: times the camera had to be put back
+    inline volatile LONG g_staleFixes = 0; // debug: commands started from fake angles
 
     inline void SaveFake(float realX, float realY, float fakeX, float fakeY) {
         if (!g_savedThisCall) { g_realX = realX; g_realY = realY; g_savedThisCall = true; }
         g_fakeX = fakeX; g_fakeY = fakeY;    // the last writer's angles are what gets sent
         g_fakeSent = true;
+        g_fakeCmd  = g_curCmd;
+    }
+
+    // Copies are exact (measured), so a small tolerance is enough; both components must
+    // match so a camera the game or the user moved (setang, teleport, spawn) is left alone.
+    inline bool SameAngles(float x0, float y0, float x1, float y1) {
+        auto diff = [](float a, float b) { float d = fmodf(a - b + 540.f, 360.f) - 180.f; return fabsf(d); };
+        return diff(x0, x1) < 0.01f && diff(y0, y1) < 0.01f;
     }
 
     // Start of hkCreateMove, before the original.
-    inline void RestoreView(uintptr_t client_base) {
+    inline void RestoreView(uintptr_t client_base, void* cmd) {
         g_savedThisCall = false;
+        g_checkStale    = false;
+        g_curCmd        = cmd;
         if (!g_fakeSent || !client_base) return;
+        if (cmd == g_fakeCmd) return;        // same command: not finished, nothing copied yet
         g_fakeSent = false;
+        g_checkStale = true; g_staleX = g_fakeX; g_staleY = g_fakeY;
         uintptr_t va = client_base + offsets::client::dwViewAngles;
         Vector3 v = Read<Vector3>(va);
-        auto diff = [](float a, float b) { float d = fmodf(a - b + 540.f, 360.f) - 180.f; return fabsf(d); };
-        if (diff(v.x, g_fakeX) < 0.01f && diff(v.y, g_fakeY) < 0.01f) {
+        if (SameAngles(v.x, v.y, g_fakeX, g_fakeY)) {
             v.x = g_realX; v.y = g_realY;
             Write<Vector3>(va, v);
             InterlockedIncrement(&g_restores);
+        }
+    }
+
+    // Returns true if it changed the command (the caller refreshes the CRC).
+    inline bool FixStaleSeh(void* cmd, const Vector3& view) {
+        __try {
+            auto* pb   = reinterpret_cast<CSGOUserCmdPB*>(reinterpret_cast<uintptr_t>(cmd) + 0x10);
+            auto* base = pb->base;
+            if (!base || !base->viewangles) return false;
+            if (!SameAngles(base->viewangles->x, base->viewangles->y, g_staleX, g_staleY)) return false;
+            if (SameAngles(view.x, view.y, g_staleX, g_staleY)) return false;   // camera says so too
+            base->viewangles->x = view.x;
+            base->viewangles->y = view.y;
+            int n = pb->input_history.current_size;
+            auto* rep = pb->input_history.rep;
+            if (rep && n > 0 && n <= 64) {
+                for (int i = 0; i < n; ++i) {
+                    CSGOInputHistoryEntryPB* e = rep->elements[i];
+                    if (!e || !e->view_angles) continue;
+                    if (!SameAngles(e->view_angles->x, e->view_angles->y, g_staleX, g_staleY)) continue;
+                    e->view_angles->x = view.x;
+                    e->view_angles->y = view.y;
+                }
+            }
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
         }
     }
 
@@ -190,6 +244,18 @@ namespace AntiAim {
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
 
+    // hkCreateMove, right after the original: the first call on a new command may have
+    // been handed the previous command's fake angles (see RestoreView).
+    inline void FixStaleCmd(uintptr_t client_base, void* input, void* cmd) {
+        if (!g_checkStale || !client_base || !cmd || cmd != g_curCmd) return;
+        g_checkStale = false;
+        Vector3 view = Read<Vector3>(client_base + offsets::client::dwViewAngles);
+        if (FixStaleSeh(cmd, view)) {
+            RefreshCrc(input, cmd);
+            InterlockedIncrement(&g_staleFixes);
+        }
+    }
+
     inline bool ApplySeh(void* input, void* cmd, float pitchOut, float yawOut) {
         __try {
             auto* base = *reinterpret_cast<CBaseUserCmdPB**>(reinterpret_cast<uintptr_t>(cmd) + kCmdBase);
@@ -220,7 +286,7 @@ namespace AntiAim {
     // Called from hkCreateMove after the original.
     inline void Run(void* input, void* cmd) {
         g_active = false;
-        if (!g_cfg.aa_enabled || !input || !cmd) return;
+        if (!g_cfg.aa_enabled || g_stop || !input || !cmd) return;
         if (g_cfg.aa_pitch == PitchNone && g_cfg.aa_yaw == YawNone) return;
 
         uintptr_t client_base = Offsets::ClientBase();
