@@ -162,46 +162,103 @@ Each item says what's wrong with the current way and what replaces it.
 
 ## Phase 3: Features
 
-Dependencies are in brackets. The signatures they need all still match the current build.
+Grouped by menu tab. Dependencies are in brackets; `research` means it isn't yet known
+whether CS2 (subtick, server-side checks) allows it at all. Do a short research spike
+before planning those. Signatures named below all still match the current build.
 
-### Combat
-- [x] Legit aimbot: FOV, smoothing, team check, grenade hold-fire, visible-only, FOV circle
-- [ ] Per-weapon-group settings, hitbox choice, RCS [R1, R2, aim-punch service]
-- [ ] Triggerbot [R1, R5]
-- [ ] **Ragebot**: hitscan + multipoint, autowall (`HANDLEBULLETPENETRATION_PATTERN`), auto-stop / auto-scope, target selection [R1, R2, R5]. Largest item.
-- [ ] **Block-bot**: steer movement in CreateMove to follow / block a player [R3 move path]
+### Legitbot (Legit tab)
+- [x] Aimbot: FOV, smoothing, team check, grenade hold-fire, visible-only, FOV circle
+- [ ] Per-weapon-group settings (pistol / rifle / SMG / sniper / shotgun / heavy) [R1]
+- [ ] Hitbox choice and priority list (head / neck / chest / stomach / nearest) [R1, R2]
+- [ ] Standalone RCS with separate X / Y strength [R1, aim-punch service]
+- [ ] Triggerbot: delay, burst, hit chance, only-scoped for snipers [R1, R5]
+- [ ] Target switch delay, first-shot delay, "aim after N shots"
+- [ ] Smoke check and flash check (skip targets behind smoke / while flashed) [R5, `m_flFlashDuration`]
+- [ ] Humanised smoothing curves (ease-in/out, random per-shot target point) [R1]
+- [ ] Legit backtrack [research: how CS2 lag compensation uses subtick history]
+
+### Ragebot (Rage tab)
+- [ ] **Core**: hitscan + multipoint, target selection (FOV / distance / health / cycle) [R1, R2, R5]. Largest item.
+- [ ] Autowall / penetration (`HANDLEBULLETPENETRATION_PATTERN`) and minimum damage, with an override key [R2, R6]
+- [ ] Hit chance (spread simulation from the weapon's inaccuracy)
+- [ ] Auto-stop (quick stop / full stop), auto-scope, auto-revolver-style cocking where it applies [R3]
+- [ ] Body-aim conditions (lethal, in air, after N misses) and safe point [R2]
+- [ ] Knifebot and zeusbot (range check, best stab) [R1]
+- [ ] Auto peek (quick-peek assist: peek, shoot, return to start) [R3, movement path]
+- [ ] Resolver [research: what CS2 networks of other players' real angles]
+- [ ] Double tap / hide shots [research: likely not possible with subtick]
 
 ### Anti-aim (Rage tab)
 - [x] Base anti-aim: pitch down/up/zero; yaw backward/jitter/spin with offset; off while shooting / using / grenade / ladder / noclip; movement fix + CRC refresh
+- [ ] Manual yaw (left / right / back keys) and freestanding (yaw away from the nearest threat) [R6, trace]
 - [ ] Show the sent angles on the third-person model (`ThirdPerson::ApplyModelAngles` is a stub)
 - [ ] Exact movement fix with `sv_quantize_movement_input 1` (port the button logic, shared with auto-strafe) [R3]
-- [ ] Desync / fake lag (research first: depends on how CS2 subtick validates angles)
+- [ ] Fake lag / desync [research: how CS2 subtick validates angles and choked commands]
 
-### Visuals
+### Movement (Misc tab, or its own tab once the sidebar exists)
+- [x] Bhop (to be reworked by R3)
+- [ ] Auto-strafe: legit (mouse-driven) and directional (WASD-driven) [R3]
+- [ ] Edge jump, long jump, mini jump [R3]
+- [ ] Jump bug and edge bug [R3; research: whether CS2 movement still allows them]
+- [ ] Quick stop (counter-strafe on key release) and slow walk [R3]
+- [ ] Auto duck in air for longer jumps [R3]
+- [ ] Movement recorder / playback (record a route or a jump line, replay it) [R3]
+- [ ] Velocity / stamina graph and key-strokes overlay (Visuals; render only)
+
+### Visuals (Visuals tab)
 - [x] Box ESP (full / cornered, borders), health + armor bars, skeleton, names, visible-check colour
 - [x] Third person with wall collision (game camera via OverrideView)
 - [ ] ESP flags: distance, ammo (`C_BasePlayerWeapon::m_iClip1`), helmet / defuser (`CCSPlayer_ItemServices`), scoped (`m_bIsScoped`), flashed (`m_flFlashDuration`). Fields confirmed in the schema; add them to `SchemaTable.hpp`.
 - [ ] Weapon name + icon (needs an icon-font atlas)
-- [ ] **Chams**: material override (visible / through-wall, flat / glow) via `DRAWAGGREGATESCENEOBJECT` + `CREATEMATERIAL`. The better replacement for glow.
+- [ ] **Chams**: material override (visible / through-wall, flat / glow / wireframe) via `DRAWAGGREGATESCENEOBJECT` + `CREATEMATERIAL`. The better replacement for glow. Also for your own arms / weapon.
 - [ ] Offscreen arrows
-- [ ] Dropped weapon / grenade / bomb ESP [R8]
-- [ ] Grenade trajectory prediction [trace]
+- [ ] Radar reveal (enemies shown on the in-game radar)
 - [ ] **Sound indicator circles**: first check whether game events carry footsteps, which is far cheaper than hooking the sound system (`PLAYVSND_PATTERN` matches as the fallback).
+- [ ] Removals: flash, smoke, scope overlay, visual recoil / view punch, post-processing
+- [ ] Field of view and viewmodel FOV / offset (OverrideView, already hooked)
+- [ ] Penetration crosshair (shows if the crosshair spot can be shot through) [autowall]
+- [ ] Bullet tracers and impacts (game event)
 
-### Movement
-- [x] Bhop (to be reworked by R3)
-- [ ] Auto-strafe [R3]
-- [ ] Edge jump / long jump [R3]
+### World (World tab, a placeholder today)
+- [ ] Dropped weapon, grenade and bomb ESP; planted C4 with timer and site [R8]
+- [ ] Grenade trajectory prediction for your own throw [trace]
+- [ ] Grenade warning: where a thrown enemy grenade will land, with a timer [R8, trace]
+- [ ] Molotov / smoke radius and remaining time [R8]
+- [ ] World modulation: night mode, world / prop / sky colour, prop transparency [materials, as chams]
+- [ ] Skybox changer and fog control
+- [ ] Hostage and chicken ESP (cheap once R8 exists) [R8]
 
-### Misc
+### Misc (Misc tab)
 - [~] Clan tag: animations + menu preview done. Sending is not possible yet: CS2 has no
   SetClanTag export and the networked fields only change your own scoreboard. Needs the
   function the game uses to send the tag.
 - [ ] Spectator list: `C_BasePlayerPawn::m_pObserverServices` → `CPlayer_ObserverServices::m_hObserverTarget` (both in the schema)
-- [ ] Bomb timer / damage indicator [R8 for the planted C4]
-- [ ] Hit sound / hit markers (game event)
-- [ ] **Skin changer**: paint kits, knives, gloves (`FRAMESTAGENOTIFY`, `REGENERATEWEAPONSKINS`, `EQUIPITEMINLOADOUT` all match)
+- [ ] Keybind list overlay (which binds are active) [R6]
+- [ ] Bomb timer and damage indicator [R8 for the planted C4]
+- [ ] Hit sound, hit markers and a hit / damage log (game event)
+- [ ] Auto-accept matchmaking, rank reveal on the scoreboard
+- [ ] Auto pistol (fire semi-automatic weapons while holding the button) [R1 / usercmd buttons]
+- [ ] **Skin changer**: paint kits, knives, gloves, agents (`FRAMESTAGENOTIFY`, `REGENERATEWEAPONSKINS`, `EQUIPITEMINLOADOUT` all match)
 - [ ] Config: autoload a chosen profile on inject; save keybinds with profiles [R6]
+
+### Exploits (mostly troll)
+For community and `-insecure` servers. All of these change what you send to the server, so
+they're the easiest to spot; several need research before they're planned.
+- [ ] **Block-bot**: steer movement in CreateMove to stay in front of a chosen player.
+  - Body-block (match their path and speed, stand in their way).
+  - Head-block (stay on top of their head; auto-adjusts as they move).
+  - Target picker: nearest teammate / enemy, or the one under the crosshair. [R3 move path, R6]
+- [ ] **Follow-bot**: walk after a chosen player at a set distance (uses the same steering
+  as block-bot).
+- [ ] **Head-stand bot**: jump onto a player's head and ride it.
+- [ ] Teabag / crouch spam and spin while dead or idle [R3]
+- [ ] Moonwalk / slide walk (leg animation trick) [research: animation is server-driven in CS2]
+- [ ] Kill-say and chat spam with templates (`{name}`, `{weapon}`) (game event + chat command)
+- [ ] Radio command spam (with a rate limit so it doesn't hit the server's own flood kick)
+- [ ] Door spam (open / close doors you look at, on maps that have them) [research]
+- [ ] Name changer / name stealer [research: CS2 limits name changes per match]
+- [ ] Airstuck / freeze [research: probably impossible with subtick; check before planning]
+- Out of scope: server crashers, lag machines and anything aimed at other players' PCs.
 
 ### Lua
 - [ ] Scripting has its own phase now: see Phase 6.
