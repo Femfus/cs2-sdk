@@ -1,0 +1,119 @@
+#pragma once
+#include <cmath>
+#include "Log.hpp"
+#include "../menu/Menu.hpp"
+#include "../memory/Memory.hpp"
+#include "../offsets/offsets.hpp"
+#include "../math/W2S.hpp"
+#include "../features/EntityList.hpp"
+
+// Once-per-second health report of every layer the features depend on.
+// Read it top to bottom: the first line that looks wrong is the layer that broke.
+namespace Debug {
+
+    // One line per occupied entity slot 1..64. Real player controllers have a readable name.
+    inline void DumpSlots(uintptr_t client_base, uintptr_t local_pawn) {
+#if SDK_DEBUG_CONSOLE
+        struct Name { char s[128]; };
+        Log::Info("---- slot dump (local_pawn=%p) ----", (void*)local_pawn);
+        for (int i = 1; i <= 64; ++i) {
+            uintptr_t ctrl = GetEntityByIndex(client_base, i);
+            if (!ctrl) continue;
+            Name n = Read<Name>(ctrl + EO::m_iszPlayerName);
+            n.s[127] = 0;
+            for (char* p = n.s; *p; ++p) if (*p < 32 || *p > 126) { *p = '?'; }
+            uint32_t handle = Read<uint32_t>(ctrl + EO::m_hPlayerPawn);
+            uintptr_t pawn  = GetPawnFromController(client_base, ctrl);
+            Log::Info("slot %2d ctrl=%p name=\"%.24s\" handle=0x%08X pawn=%p hp=%d life=%d team=%d%s",
+                      i, (void*)ctrl, n.s, handle, (void*)pawn,
+                      pawn ? Read<int32_t>(pawn + EO::m_iHealth) : -1,
+                      pawn ? Read<uint8_t>(pawn + EO::m_lifeState) : -1,
+                      pawn ? Read<uint8_t>(pawn + EO::m_iTeamNum) : -1,
+                      pawn && pawn == local_pawn ? "  <- LOCAL" : "");
+        }
+        Log::Info("---- end dump ----");
+#endif
+    }
+
+    inline void Tick(uintptr_t client_base, uintptr_t local_pawn,
+                     const Matrix4x4& vm, int sw, int sh)
+    {
+#if SDK_DEBUG_CONSOLE
+        static ULONGLONG last = 0;
+        static int frames = 0;
+        ++frames;
+
+        // END = dump now; also dumps once, 3s after the local pawn first appears
+        static bool endLast = false, autoDumped = false;
+        static ULONGLONG pawnSeen = 0;
+        bool endNow = (GetAsyncKeyState(VK_END) & 0x8000) != 0;
+        if (endNow && !endLast && client_base) DumpSlots(client_base, local_pawn);
+        endLast = endNow;
+        if (local_pawn && !pawnSeen) pawnSeen = GetTickCount64();
+        if (!local_pawn) { pawnSeen = 0; autoDumped = false; }
+        if (pawnSeen && !autoDumped && GetTickCount64() - pawnSeen > 3000) {
+            autoDumped = true;
+            DumpSlots(client_base, local_pawn);
+        }
+        ULONGLONG now = GetTickCount64();
+        if (now - last < 1000) return;
+        int fps = (int)(frames * 1000ULL / (last ? now - last : 1000));
+        frames = 0; last = now;
+
+        if (!client_base) { Log::Error("client.dll not found"); return; }
+
+        uintptr_t list = Read<uintptr_t>(client_base + offsets::client::dwEntityList);
+        float vm_sum = 0.f;
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) vm_sum += fabsf(vm[r][c]);
+
+        int controllers = 0, pawns = 0, alive = 0, enemies = 0, on_screen = 0, bones_ok = 0;
+        int local_team = local_pawn ? Read<uint8_t>(local_pawn + EO::m_iTeamNum) : -1;
+        Vector3 sample_origin{};
+        bool local_in_list = false;
+
+        for (int i = 1; i <= 64; ++i) {
+            uintptr_t ctrl = GetEntityByIndex(client_base, i);
+            if (!ctrl) continue;
+            ++controllers;
+            uintptr_t pawn = GetPawnFromController(client_base, ctrl);
+            if (!pawn) continue;
+            ++pawns;
+            if (pawn == local_pawn) { local_in_list = true; continue; }
+            if (!IsAlive(pawn)) continue;
+            ++alive;
+            if (Read<uint8_t>(pawn + EO::m_iTeamNum) != local_team) ++enemies;
+
+            Vector3 origin = GetAbsOrigin(pawn);
+            Vector3 head;
+            if (GetBonePos(pawn, Bones::HEAD, head) && !head.IsZero()) ++bones_ok;
+            Vector2 s;
+            if (!origin.IsZero() && W2S(origin, s, vm, sw, sh)) {
+                ++on_screen;
+                if (sample_origin.IsZero()) sample_origin = origin;
+            }
+        }
+
+        Log::Info("fps=%d  res=%dx%d  menu=%s", fps, sw, sh, Menu::g_open ? "open" : "closed");
+        Log::Info("entlist=%p  controllers=%d  pawns=%d  alive_others=%d  enemies=%d",
+                  (void*)list, controllers, pawns, alive, enemies);
+        Log::Info("local_pawn=%p  hp=%d  life=%d  team=%d  in_ctrl_list=%s  origin=(%.0f %.0f %.0f)",
+                  (void*)local_pawn,
+                  local_pawn ? Read<int32_t>(local_pawn + EO::m_iHealth) : 0,
+                  local_pawn ? Read<uint8_t>(local_pawn + EO::m_lifeState) : 0, local_team,
+                  local_in_list ? "yes" : "NO",
+                  local_pawn ? GetAbsOrigin(local_pawn).x : 0.f,
+                  local_pawn ? GetAbsOrigin(local_pawn).y : 0.f,
+                  local_pawn ? GetAbsOrigin(local_pawn).z : 0.f);
+        Log::Info("viewmatrix_abs_sum=%.1f  on_screen=%d  head_bones_ok=%d/%d",
+                  vm_sum, on_screen, bones_ok, alive);
+
+        if (!list)                 Log::Warn("entity list pointer is null: dwEntityList is stale or you are not in a map");
+        else if (!local_pawn)      Log::Warn("no local pawn: expected in the main menu, not in a match; otherwise dwLocalPlayerPawn is stale");
+        else if (controllers == 0) Log::Warn("entity list non-null but 0 controllers: the chunk/stride formula in GetEntityByIndex is probably wrong");
+        else if (pawns == 0)       Log::Warn("controllers found but 0 pawns: m_hPlayerPawn (0x92C) is stale or pawn handle decode is wrong");
+        else if (alive > 0 && vm_sum < 1.f) Log::Warn("view matrix is all zeros: dwViewMatrix is stale");
+        else if (alive > 0 && bones_ok == 0) Log::Warn("alive players but no head bones: modelState/bone array offsets are wrong (boxes will still work)");
+        else if (alive > 0 && on_screen == 0) Log::Warn("alive players but none project on screen: ok if nobody is in view, else check view matrix / m_vecAbsOrigin");
+#endif
+    }
+}

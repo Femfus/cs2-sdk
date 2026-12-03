@@ -1,0 +1,21 @@
+# build output
+build/
+out/
+*.dll
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.obj
+
+# injector binary + its local config (contains machine paths)
+*.exe
+settings.xml
+
+# editor / IDE
+.vs/
+.vscode/
+.idea/
+*.user
+CMakeSettings.json
+CMakeUserPresets.json

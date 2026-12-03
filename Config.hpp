@@ -1,0 +1,30 @@
+#pragma once
+#include <cstdint>
+
+// Forward-declared here so Menu.hpp and feature headers share one config instance.
+struct Config {
+    // ---- ESP ----
+    bool  esp_enabled       = false;
+    bool  esp_boxes         = true;
+    bool  esp_skeleton      = true;
+    bool  esp_health_bar    = true;
+    bool  esp_name          = false;
+    float esp_col_enemy[4]  = { 1.f, 0.20f, 0.20f, 1.f };
+    float esp_col_team[4]   = { 0.20f, 0.60f, 1.f,  1.f };
+
+    // ---- Glow ----
+    bool  glow_enabled      = false;
+    bool  glow_team         = false;
+    float glow_col_enemy[4] = { 1.f, 0.20f, 0.20f, 0.80f };
+    float glow_col_team[4]  = { 0.20f, 0.60f, 1.f,  0.80f };
+    int   glow_range        = 300;
+
+    // ---- Aimbot ----
+    bool  aimbot_enabled    = false;
+    bool  aimbot_team_check = true;
+    float aimbot_fov        = 5.f;    // degrees from crosshair
+    float aimbot_smooth     = 8.f;    // higher = slower/smoother
+    int   aimbot_key        = 0x01;   // VK_LBUTTON
+};
+
+inline Config g_cfg;

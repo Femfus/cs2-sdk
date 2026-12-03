@@ -1,0 +1,74 @@
+# Roadmap
+
+Status: `[ ]` planned · `[~]` in progress · `[x]` done. Order within a phase is rough priority.
+
+## Phase 0 — Make the current features actually work
+
+Blocking everything else. See `EXPECTATIONS.md` for the debug-console checklist.
+
+- [~] Confirm entity iteration finds other players (`alive_others > 0` in the console)
+- [ ] Verify bone array offset and bone indices (skeleton ESP)
+- [ ] Verify glow writes stick (may need re-applying every frame or a different glow type)
+- [ ] Player names from `m_iszPlayerName` instead of the `"player"` placeholder
+- [x] Debug console with per-layer diagnostics
+- [x] Menu releases / restores the SDL3 mouse correctly
+
+## Phase 1 — Core infrastructure
+
+Most combat and movement features depend on these.
+
+- [ ] **CreateMove hook** (via `CREATEMOVE_PATTERN` in `offsets/patterns.hpp`) with access to `CUserCmd` / `CSubtickMoveStep` (`interfaces/CUserCMD.hpp`). Required by aimbot rework, bhop, block-bot, ragebot.
+- [ ] **Runtime pattern scanning** for the `dw*` offsets so a CS2 update doesn't silently break everything
+- [ ] **Schema system walker**: resolve netvar offsets by class/field name at runtime instead of hardcoding
+- [ ] **Config save/load** (JSON) with multiple profiles
+- [ ] **Engine trace / visibility check** (`TRACESHAPE_PATTERN`) for visible-only ESP colours and aim checks
+- [ ] Entity cache: walk the entity list once per frame, share it between ESP, glow and aim
+
+## Phase 2 — Features
+
+### Visuals
+- [ ] **Chams**: material override on player models (visible / through-wall layers, flat & glow materials)
+- [ ] ESP: distance, weapon name, armour/helmet, defuser, flashed/scoped flags
+- [ ] Dropped weapon / grenade / bomb ESP
+- [ ] Offscreen arrows for enemies outside the FOV
+- [ ] Grenade trajectory prediction
+
+### Movement
+- [ ] **Sub-tick bhop**: jump on the exact landing sub-tick via `CSubtickMoveStep` in CreateMove instead of spamming jump input
+- [ ] Auto-strafe
+- [ ] Edge jump / long jump helpers
+
+### Combat
+- [ ] Aimbot rework: aim through the usercmd (not by writing `dwViewAngles`), per-weapon-group settings, hitbox selection, visibility check, RCS
+- [ ] Triggerbot
+- [ ] **Ragebot**: hitscan + multipoint, autowall/penetration, auto-stop/auto-scope, target selection. Largest item on the list; depends on trace, entity cache and CreateMove.
+- [ ] **Block-bot**: follow and block a teammate/enemy by steering movement in CreateMove
+
+### Misc
+- [ ] **Skin changer**: weapon paint kits, knives, gloves (client-side only; needs econ item / FrameStageNotify hooks)
+- [ ] Spectator list
+- [ ] Bomb timer / damage indicator
+- [ ] Hit sound / hit markers
+
+## Phase 3 — UI/UX
+
+- [ ] Sidebar navigation with icons instead of top tabs once the tab count grows
+- [ ] Keybind widget (hold / toggle / always) for every feature
+- [ ] Search box for settings
+- [ ] Watermark + FPS/ping overlay
+- [ ] Smooth open/close animation and hover transitions
+- [ ] Per-element colour pickers with alpha + presets
+- [ ] DPI / resolution scaling
+
+## Phase 4 — Optimisation & robustness
+
+- [ ] Profile Present-hook cost; target < 0.3 ms per frame with all visuals on
+- [ ] Batch draw calls, skip off-screen entities before bone reads
+- [ ] SEH-guard writes as well as reads
+- [ ] Clean unload: guarantee no hook is mid-call before freeing the DLL
+- [ ] Release build without the debug console (`SDK_DEBUG_CONSOLE 0`)
+
+## Notes
+
+- Test offline or with `-insecure`. Ragebot, skin changer and anything writing game state are the most detectable.
+- Offsets: a2x/cs2-dumper. Patterns: cspatterns.dev.

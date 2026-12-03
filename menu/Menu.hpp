@@ -1,0 +1,200 @@
+#pragma once
+#include <Windows.h>
+#include <cmath>
+#include <cstring>
+#include <imgui.h>
+#include "../Config.hpp"
+#include "InterFont.hpp"
+
+namespace Menu {
+
+    inline bool g_open = false;
+
+    // Call once per frame; Delete toggles the menu
+    inline void HandleToggle() {
+        static bool last = false;
+        bool cur = (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0;
+        if (cur && !last) g_open = !g_open;
+        last = cur;
+    }
+
+    // Flat dark theme + embedded Inter font. Call once after ImGui::CreateContext().
+    inline void ApplyTheme() {
+        ImGuiIO& io = ImGui::GetIO();
+        ImFontConfig fc;
+        fc.FontDataOwnedByAtlas = false; // data lives in the DLL image
+        io.Fonts->AddFontFromMemoryTTF((void*)g_InterTTF, (int)g_InterTTF_size, 15.f, &fc);
+
+        ImGuiStyle& s = ImGui::GetStyle();
+        s.WindowPadding     = { 16.f, 14.f };
+        s.FramePadding      = { 10.f, 6.f };
+        s.ItemSpacing       = { 10.f, 9.f };
+        s.ItemInnerSpacing  = { 8.f, 6.f };
+        s.IndentSpacing     = 18.f;
+        s.ScrollbarSize     = 8.f;
+        s.GrabMinSize       = 12.f;
+        s.WindowRounding    = 8.f;
+        s.ChildRounding     = 6.f;
+        s.FrameRounding     = 5.f;
+        s.PopupRounding     = 6.f;
+        s.GrabRounding      = 5.f;
+        s.TabRounding       = 5.f;
+        s.WindowBorderSize  = 0.f;
+        s.ChildBorderSize   = 0.f;
+        s.FrameBorderSize   = 0.f;
+        s.PopupBorderSize   = 0.f;
+        s.TabBarBorderSize  = 0.f;
+        s.WindowTitleAlign  = { 0.5f, 0.5f };
+
+        const ImVec4 accent   = { 0.56f, 0.48f, 1.00f, 1.f };
+        const ImVec4 accentHi = { 0.66f, 0.59f, 1.00f, 1.f };
+
+        ImVec4* c = s.Colors;
+        c[ImGuiCol_Text]                 = { 0.90f, 0.91f, 0.94f, 1.f };
+        c[ImGuiCol_TextDisabled]         = { 0.42f, 0.43f, 0.48f, 1.f };
+        c[ImGuiCol_WindowBg]             = { 0.067f, 0.067f, 0.078f, 1.f };
+        c[ImGuiCol_ChildBg]              = { 0.082f, 0.082f, 0.094f, 1.f };
+        c[ImGuiCol_PopupBg]              = { 0.090f, 0.090f, 0.102f, 1.f };
+        c[ImGuiCol_Border]               = { 0.14f, 0.14f, 0.16f, 1.f };
+        c[ImGuiCol_FrameBg]              = { 0.118f, 0.118f, 0.133f, 1.f };
+        c[ImGuiCol_FrameBgHovered]       = { 0.150f, 0.150f, 0.169f, 1.f };
+        c[ImGuiCol_FrameBgActive]        = { 0.180f, 0.180f, 0.200f, 1.f };
+        c[ImGuiCol_TitleBg]              = c[ImGuiCol_WindowBg];
+        c[ImGuiCol_TitleBgActive]        = c[ImGuiCol_WindowBg];
+        c[ImGuiCol_TitleBgCollapsed]     = c[ImGuiCol_WindowBg];
+        c[ImGuiCol_ScrollbarBg]          = { 0.f, 0.f, 0.f, 0.f };
+        c[ImGuiCol_ScrollbarGrab]        = { 0.20f, 0.20f, 0.23f, 1.f };
+        c[ImGuiCol_ScrollbarGrabHovered] = { 0.26f, 0.26f, 0.30f, 1.f };
+        c[ImGuiCol_ScrollbarGrabActive]  = accent;
+        c[ImGuiCol_CheckMark]            = accent;
+        c[ImGuiCol_SliderGrab]           = accent;
+        c[ImGuiCol_SliderGrabActive]     = accentHi;
+        c[ImGuiCol_Button]               = { 0.118f, 0.118f, 0.133f, 1.f };
+        c[ImGuiCol_ButtonHovered]        = { 0.170f, 0.170f, 0.192f, 1.f };
+        c[ImGuiCol_ButtonActive]         = accent;
+        c[ImGuiCol_Header]               = { 0.118f, 0.118f, 0.133f, 1.f };
+        c[ImGuiCol_HeaderHovered]        = { 0.150f, 0.150f, 0.169f, 1.f };
+        c[ImGuiCol_HeaderActive]         = { 0.180f, 0.180f, 0.200f, 1.f };
+        c[ImGuiCol_Separator]            = { 0.14f, 0.14f, 0.16f, 1.f };
+        c[ImGuiCol_Tab]                  = { 0.f, 0.f, 0.f, 0.f };
+        c[ImGuiCol_TabHovered]           = { 0.150f, 0.150f, 0.169f, 1.f };
+        c[ImGuiCol_TabSelected]          = { 0.118f, 0.118f, 0.133f, 1.f };
+        c[ImGuiCol_TabSelectedOverline]  = accent;
+        c[ImGuiCol_TabDimmed]            = { 0.f, 0.f, 0.f, 0.f };
+        c[ImGuiCol_TabDimmedSelected]    = { 0.118f, 0.118f, 0.133f, 1.f };
+        c[ImGuiCol_TabDimmedSelectedOverline] = accent;
+        c[ImGuiCol_NavCursor]            = accent;
+        c[ImGuiCol_TextSelectedBg]       = { 0.56f, 0.48f, 1.00f, 0.30f };
+    }
+
+    // Per-character gradient that slowly scrolls through a violet -> pink -> cyan loop
+    inline ImU32 GradientAt(float t) {
+        static const ImVec4 stops[] = {
+            { 0.56f, 0.48f, 1.00f, 1.f },  // violet
+            { 0.95f, 0.45f, 0.78f, 1.f },  // pink
+            { 0.38f, 0.82f, 1.00f, 1.f },  // cyan
+        };
+        t -= floorf(t);
+        float f = t * 3.f;
+        int   i = (int)f % 3;
+        float k = f - floorf(f);
+        k = k * k * (3.f - 2.f * k);
+        const ImVec4& a = stops[i];
+        const ImVec4& b = stops[(i + 1) % 3];
+        return ImGui::ColorConvertFloat4ToU32({
+            a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k, 1.f });
+    }
+
+    inline void GradientTitle(const char* text, float size) {
+        ImGui::PushFont(nullptr, size);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 pos  = ImGui::GetCursorScreenPos();
+        float  time = (float)ImGui::GetTime() * 0.12f;
+        int    n    = (int)strlen(text);
+        float  x    = pos.x;
+        for (int i = 0; i < n; ++i) {
+            char ch[2] = { text[i], 0 };
+            dl->AddText({ x, pos.y }, GradientAt(time + (float)i / (float)n * 0.7f), ch);
+            x += ImGui::CalcTextSize(ch).x;
+        }
+        ImGui::Dummy({ x - pos.x, ImGui::GetTextLineHeight() });
+        ImGui::PopFont();
+    }
+
+    inline void SectionLabel(const char* text) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextUnformatted(text);
+        ImGui::PopStyleColor();
+    }
+
+    inline void Render() {
+        if (!g_open) return;
+
+        ImGui::SetNextWindowSize({ 440.f, 0.f }, ImGuiCond_Always);
+        ImGui::SetNextWindowPos({ 80.f, 80.f }, ImGuiCond_FirstUseEver);
+        ImGui::Begin("##molly_sdk", nullptr,
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+            ImGuiWindowFlags_AlwaysAutoResize);
+
+        GradientTitle("Molly's SDK", 24.f);
+        SectionLabel("counter-strike 2  /  internal");
+        ImGui::Spacing();
+
+        if (ImGui::BeginTabBar("##tabs")) {
+            if (ImGui::BeginTabItem("ESP")) {
+                ImGui::Spacing();
+                ImGui::Checkbox("Enable ESP", &g_cfg.esp_enabled);
+                ImGui::BeginDisabled(!g_cfg.esp_enabled);
+                ImGui::Checkbox("Corner boxes", &g_cfg.esp_boxes);
+                ImGui::Checkbox("Skeleton",     &g_cfg.esp_skeleton);
+                ImGui::Checkbox("Health bar",   &g_cfg.esp_health_bar);
+                ImGui::Checkbox("Names",        &g_cfg.esp_name);
+                ImGui::Spacing();
+                SectionLabel("Colors");
+                ImGui::ColorEdit4("Enemy", g_cfg.esp_col_enemy, ImGuiColorEditFlags_NoInputs);
+                ImGui::SameLine(0.f, 24.f);
+                ImGui::ColorEdit4("Team",  g_cfg.esp_col_team,  ImGuiColorEditFlags_NoInputs);
+                ImGui::EndDisabled();
+                ImGui::Spacing();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Glow")) {
+                ImGui::Spacing();
+                ImGui::Checkbox("Enable glow", &g_cfg.glow_enabled);
+                ImGui::BeginDisabled(!g_cfg.glow_enabled);
+                ImGui::Checkbox("Include teammates", &g_cfg.glow_team);
+                ImGui::SetNextItemWidth(220.f);
+                ImGui::SliderInt("Range", &g_cfg.glow_range, 50, 1000);
+                ImGui::Spacing();
+                SectionLabel("Colors");
+                ImGui::ColorEdit4("Enemy", g_cfg.glow_col_enemy, ImGuiColorEditFlags_NoInputs);
+                ImGui::SameLine(0.f, 24.f);
+                ImGui::ColorEdit4("Team",  g_cfg.glow_col_team,  ImGuiColorEditFlags_NoInputs);
+                ImGui::EndDisabled();
+                ImGui::Spacing();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Aimbot")) {
+                ImGui::Spacing();
+                ImGui::Checkbox("Enable aimbot", &g_cfg.aimbot_enabled);
+                ImGui::BeginDisabled(!g_cfg.aimbot_enabled);
+                ImGui::Checkbox("Team check", &g_cfg.aimbot_team_check);
+                ImGui::SetNextItemWidth(220.f);
+                ImGui::SliderFloat("FOV",    &g_cfg.aimbot_fov,    1.f, 45.f, "%.1f deg");
+                ImGui::SetNextItemWidth(220.f);
+                ImGui::SliderFloat("Smooth", &g_cfg.aimbot_smooth, 1.f, 20.f, "%.1f");
+                SectionLabel("Hold left mouse button to aim");
+                ImGui::EndDisabled();
+                ImGui::Spacing();
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
+
+        ImGui::Separator();
+        SectionLabel("DELETE  toggle menu      INSERT  eject");
+
+        ImGui::End();
+    }
+}

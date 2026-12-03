@@ -1,0 +1,86 @@
+#pragma once
+#include <cmath>
+#include <Windows.h>
+#include "../Config.hpp"
+#include "../memory/Memory.hpp"
+#include "../offsets/offsets.hpp"
+#include "EntityList.hpp"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+namespace Aimbot {
+
+    inline Vector3 CalcAngle(const Vector3& src, const Vector3& dst) {
+        Vector3 delta = dst - src;
+        float yaw   =  atan2f(delta.y, delta.x) * (180.f / (float)M_PI);
+        float pitch = -atan2f(delta.z, sqrtf(delta.x*delta.x + delta.y*delta.y))
+                      * (180.f / (float)M_PI);
+        return { pitch, yaw, 0.f };
+    }
+
+    inline float AngleDiff(float a, float b) {
+        float d = a - b;
+        while (d >  180.f) d -= 360.f;
+        while (d < -180.f) d += 360.f;
+        return d;
+    }
+
+    inline float FOVDist(const Vector3& view_ang, const Vector3& target_ang) {
+        float dp = AngleDiff(view_ang.x, target_ang.x);
+        float dy = AngleDiff(view_ang.y, target_ang.y);
+        return sqrtf(dp*dp + dy*dy);
+    }
+
+    // Smooth view angles toward target by one step (call each frame while held)
+    inline void Smooth(Vector3& current, const Vector3& target, float factor) {
+        current.x += AngleDiff(target.x, current.x) / factor;
+        current.y += AngleDiff(target.y, current.y) / factor;
+    }
+
+    inline void Run(uintptr_t client_base, uintptr_t local_pawn) {
+        if (!g_cfg.aimbot_enabled) return;
+        if (!(GetAsyncKeyState(g_cfg.aimbot_key) & 0x8000)) return;
+        if (!local_pawn) return;
+
+        Vector3 cam = GetAbsOrigin(local_pawn) + Read<Vector3>(local_pawn + EO::m_vecViewOffset);
+
+        // current view angles
+        Vector3 view_ang = Read<Vector3>(client_base + offsets::client::dwViewAngles);
+
+        int   best_ent  = -1;
+        float best_fov  = g_cfg.aimbot_fov;
+        Vector3 best_ang;
+
+        int local_team = Read<uint8_t>(local_pawn + EO::m_iTeamNum);
+
+        for (int i = 1; i <= 64; ++i) {
+            uintptr_t ent = GetPawnFromController(client_base, GetEntityByIndex(client_base, i));
+            if (!ent || ent == local_pawn) continue;
+            if (!IsAlive(ent)) continue;
+            if (g_cfg.aimbot_team_check &&
+                Read<uint8_t>(ent + EO::m_iTeamNum) == (uint8_t)local_team) continue;
+
+            Vector3 head;
+            if (!GetBonePos(ent, Bones::HEAD, head))
+                head = GetAbsOrigin(ent) + Vector3(0.f, 0.f, 76.f);
+            if (head.IsZero()) continue;
+
+            Vector3 target_ang = CalcAngle(cam, head);
+            float   fov        = FOVDist(view_ang, target_ang);
+
+            if (fov < best_fov) {
+                best_fov = fov;
+                best_ang = target_ang;
+                best_ent = i;
+            }
+        }
+
+        if (best_ent < 0) return;
+
+        // apply with smoothing
+        Smooth(view_ang, best_ang, g_cfg.aimbot_smooth);
+        *Ptr<Vector3>(client_base + offsets::client::dwViewAngles) = view_ang;
+    }
+}
