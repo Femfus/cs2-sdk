@@ -8,6 +8,7 @@
 #include <imgui_impl_dx11.h>
 
 #include "../debug/Debug.hpp"
+#include "../debug/Profile.hpp"
 #include "../menu/Menu.hpp"
 #include "../features/ESP.hpp"
 #include "../features/Glow.hpp"
@@ -197,8 +198,20 @@ namespace Hooks {
         }
 
         // ---- run features ----
+        // profiler zones (ROADMAP O1); "frame" first so it prints first: our total per Present
+        PROFILE_ZONE_PTR(pzFrame,  "frame",  "render");
+        PROFILE_ZONE_PTR(pzCache,  "cache",  "render");
+        PROFILE_ZONE_PTR(pzDebug,  "debug",  "render");
+        PROFILE_ZONE_PTR(pzAim,    "aimbot", "render");
+        PROFILE_ZONE_PTR(pzGlow,   "glow",   "render");
+        PROFILE_ZONE_PTR(pzEsp,    "esp",    "render");
+        PROFILE_ZONE_PTR(pzMenu,   "menu",   "render");
+        PROFILE_ZONE_PTR(pzDraw,   "imgui",  "render");
+        Profile::Scope frameScope(pzFrame);
+
         g_client_base = Offsets::ClientBase();
-        EntityCache::Update(g_client_base);          // the one entity-list walk per frame
+        { Profile::Scope z(pzCache);
+        EntityCache::Update(g_client_base); }        // the one entity-list walk per frame
         uintptr_t local_pawn = EntityCache::g_localPawn;
 
         Matrix4x4 vm = g_client_base
@@ -207,7 +220,7 @@ namespace Hooks {
 
         // screen size: cached at init and on every resize (ROADMAP O8), not queried per frame
         int sw = g_screenW, sh = g_screenH;
-        Debug::Tick(g_client_base, local_pawn, vm, sw, sh);
+        { Profile::Scope z(pzDebug); Debug::Tick(g_client_base, local_pawn, vm, sw, sh); }
 
         // menu toggle: release / recapture the mouse on state change
         Menu::HandleToggle();
@@ -222,13 +235,14 @@ namespace Hooks {
         ImGui::GetIO().MouseDrawCursor = Menu::g_open;
 
         // aimbot (before render); never while the menu has the mouse
-        if (!Menu::g_open) Aimbot::Run(g_client_base, local_pawn);
+        if (!Menu::g_open) { Profile::Scope z(pzAim); Aimbot::Run(g_client_base, local_pawn); }
 
         // bhop: only while CS2 is focused and the menu is closed
         Movement::Run(g_client_base, local_pawn,
                       !Menu::g_open && GetForegroundWindow() == g_hWnd);
 
         // glow (each frame); clear once when switched off
+        Profile::Scope glowScope(pzGlow);
         static bool s_prevGlow = false;
         static bool s_prevGlowTeam = false;
         if (g_cfg.glow_enabled) {
@@ -239,6 +253,7 @@ namespace Hooks {
         else if (s_prevGlow)    Glow::ClearAll(g_client_base);
         s_prevGlow = g_cfg.glow_enabled;
         s_prevGlowTeam = g_cfg.glow_team;
+        glowScope.End();
 
         ClanTag::Tick();
 
@@ -247,13 +262,16 @@ namespace Hooks {
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        ESP::Run(g_client_base, local_pawn, vm, sw, sh);
-        Visuals::AimFov(sw, sh);
-        Menu::Render();
+        { Profile::Scope z(pzEsp);  ESP::Run(g_client_base, local_pawn, vm, sw, sh); Visuals::AimFov(sw, sh); }
+        { Profile::Scope z(pzMenu); Menu::Render(); }
 
-        ImGui::Render();
-        if (g_pRenderTargetView) g_pContext->OMSetRenderTargets(1, &g_pRenderTargetView, nullptr);
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        {
+            Profile::Scope z(pzDraw);
+            ImGui::Render();
+            if (g_pRenderTargetView) g_pContext->OMSetRenderTargets(1, &g_pRenderTargetView, nullptr);
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        }
+        frameScope.End();   // the game's own Present is not ours to count
 
         return oPresent(pSwapChain, SyncInterval, Flags);
     }

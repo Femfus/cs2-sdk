@@ -395,7 +395,7 @@ screen. Under 0.1 ms per tick of our own work in CreateMove, not counting the ga
 CreateMove.
 
 ### Measure
-- [ ] **O1. Built-in profiler.** A scoped QPC timer (`PROFILE_ZONE("esp")`) with rolling
+- [x] **O1. Built-in profiler.** Done: `debug/Profile.hpp`, zones in Present, CreateMove and OverrideView, one `prof <thread>:` line per second (tested natively; not yet run in game). A scoped QPC timer (`PROFILE_ZONE("esp")`) with rolling
   avg / max per zone and per thread. Print it in the once-a-second console report and,
   later, in an overlay.
   - Zones: entity cache, ESP, glow, aimbot, menu, ImGui render, CreateMove (bhop, AA,

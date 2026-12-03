@@ -14,6 +14,7 @@
 #include "../offsets/Runtime.hpp"
 #include "../offsets/SchemaTable.hpp"
 #include "SelfTest.hpp"
+#include "Profile.hpp"
 
 // Once-per-second health report of every layer the features depend on.
 // Read it top to bottom: the first line that looks wrong is the layer that broke.
@@ -139,6 +140,7 @@ namespace Debug {
                   local_pawn ? GetAbsOrigin(local_pawn).z : 0.f);
         Log::Info("viewmatrix_abs_sum=%.1f  on_screen=%d  head_bones_ok=%d/%d",
                   vm_sum, on_screen, bones_ok, alive);
+        Profile::Report();   // one "prof <thread>:" line per thread (ROADMAP O1)
 
         if (!list)                 Log::Warn("entity list pointer is null: dwEntityList is stale or you are not in a map");
         else if (!local_pawn)      Log::Warn("no local pawn: expected in the main menu, not in a match; otherwise dwLocalPlayerController or m_hPlayerPawn is stale");

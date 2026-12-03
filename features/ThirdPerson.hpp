@@ -10,6 +10,7 @@
 
 #include "../Config.hpp"
 #include "../debug/Log.hpp"
+#include "../debug/Profile.hpp"
 #include "../memory/Memory.hpp"
 #include "../memory/Pattern.hpp"
 #include "../offsets/offsets.hpp"
@@ -225,7 +226,8 @@ namespace ThirdPerson {
         }
 
         inline void __fastcall hkOverrideView(void* clientMode, void* viewSetup) {
-            if (g_ready) OnOverrideView();
+            PROFILE_ZONE_PTR(pzView, "thirdperson", "view");
+            if (g_ready) { Profile::Scope z(pzView); OnOverrideView(); }
             oOverrideView(clientMode, viewSetup);
         }
     } // namespace detail

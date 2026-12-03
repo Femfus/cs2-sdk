@@ -17,6 +17,7 @@ Written before any in-game test. Treat everything under "Confidence" as a guess 
    - `head_bones_ok` equal to `alive_others`
    - `cache players=N alive=M` with M equal to `alive_others`; `offsets=6/6 schema=30/30 trace=ok`
    - with ESP "Visible check" or aimbot "Visible only" on: `vis checked` equal to the alive enemies (plus alive teammates if the aimbot's team check is off) and `age` under ~50 ms. Teammates are skipped when nothing uses them, and each player is traced every other tick. `calls` keeps rising. `visible` changes as people walk behind walls.
+   - `prof render: frame Nus (max M) | cache .. debug .. aimbot .. glow .. esp .. menu .. imgui ..`, `prof game: tick ..` and `prof view: thirdperson ..`: average and worst microseconds per frame / tick for our own code. Budget: `frame` under 300, `tick` under 100. The game's own Present / CreateMove are not included.
 4. In the main menu (no map loaded): `local_pawn=0x0` and a WARN about no local pawn. This is normal.
 5. About 10 seconds after you're in a match with other players: a block starting
    `==== Phase 0 self-test` with one `[PASS]` / `[FAIL]` / `[WAIT]` / `[CHECK]` line per

@@ -3,6 +3,7 @@
 #include <MinHook.h>
 #include <cstddef>
 #include "../debug/Log.hpp"
+#include "../debug/Profile.hpp"
 #include "../memory/Pattern.hpp"
 #include "../offsets/patterns.hpp"
 #include "../interfaces/CUserCMD.hpp"
@@ -39,14 +40,28 @@ namespace CreateMove {
 
     inline void* __fastcall hkCreateMove(void* input, int slot, void* cmd) {
         InterlockedIncrement(&g_ticks);
+        // profiler (ROADMAP O1): "tick" = our own work per CreateMove, the game's excluded
+        PROFILE_ZONE_PTR(pzTick, "tick",      "game");
+        PROFILE_ZONE_PTR(pzBhop, "bhop",      "game");
+        PROFILE_ZONE_PTR(pzAA,   "antiaim",   "game");
+        PROFILE_ZONE_PTR(pzVis,  "visibility","game");
+
+        // our work before + after the original, recorded as one sample (so max is per tick)
+        int64_t t0 = pzTick ? Profile::Now() : 0;
         // Pre-original: set inputs the game turns into a valid command itself.
-        Movement::OnCreateMove();
+        { Profile::Scope z(pzBhop); Movement::OnCreateMove(); }
+        int64_t pre = pzTick ? Profile::Now() - t0 : 0;
         void* ret = oCreateMove(input, slot, cmd);
+        int64_t t1 = pzTick ? Profile::Now() : 0;
         // Post-original: edit the finished command (angles, movement), then refresh CRC.
-        if (Movement::g_active) AntiAim::Run(input, cmd);   // g_active = focused + menu closed
-        else AntiAim::g_active = false;
+        {
+            Profile::Scope z(pzAA);
+            if (Movement::g_active) AntiAim::Run(input, cmd);   // g_active = focused + menu closed
+            else AntiAim::g_active = false;
+        }
         // Line-of-sight for ESP / aimbot: the engine trace must run on the game thread.
-        Visibility::Update();
+        { Profile::Scope z(pzVis); Visibility::Update(); }
+        if (pzTick) pzTick->Add(pre + (Profile::Now() - t1), true);
         return ret;
     }
 
