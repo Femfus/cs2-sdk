@@ -107,9 +107,8 @@ namespace Debug {
         Log::Info("fps=%d  res=%dx%d  menu=%s", fps, sw, sh, Menu::g_open ? "open" : "closed");
         Log::Info("entlist=%p  controllers=%d  pawns=%d  alive_others=%d  enemies=%d",
                   (void*)list, controllers, pawns, alive, enemies);
-        Log::Info("createmove=%s ticks=%ld  bhop_mode=%s",
-                  CreateMove::g_installed ? "hooked" : "NO", (long)CreateMove::g_ticks,
-                  Movement::g_perTick ? "per-tick" : "per-frame");
+        Log::Info("createmove=%s ticks=%ld",
+                  CreateMove::g_installed ? "hooked" : "NO", (long)CreateMove::g_ticks);
         {
             int alive_cached = 0;
             for (const CachedPlayer& p : EntityCache::Alive()) { (void)p; ++alive_cached; }
@@ -131,11 +130,11 @@ namespace Debug {
                   Input::Fallback() ? "polling (no messages yet)" : "messages",
                   Input::Focused() ? "yes" : "no", Input::Down(VK_LBUTTON) ? "down" : "up",
                   Input::Presses(VK_LBUTTON), Input::Presses(VK_DELETE));
-        Log::Info("bhop=%s  on_ground=%s  key=%s  holding_jump=%s  jumps=%d",
+        Log::Info("bhop=%s  on_ground=%s  key=%s  pressing_jump=%s  jumps=%d",
                   g_cfg.bhop_enabled ? "on" : "off",
                   Movement::OnGround(local_pawn) ? "yes" : "no",
                   Input::Down(g_cfg.bhop_key) ? "down" : "up",
-                  Movement::g_holding ? "yes" : "no", Movement::g_jumps);
+                  Movement::g_press ? "yes" : "no", Movement::g_jumps);
         Log::Info("local_pawn=%p  hp=%d  life=%d  team=%d  in_ctrl_list=%s  origin=(%.0f %.0f %.0f)",
                   (void*)local_pawn,
                   local_pawn ? Read<int32_t>(local_pawn + EO::m_iHealth) : 0,

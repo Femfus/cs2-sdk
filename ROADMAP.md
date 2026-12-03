@@ -26,7 +26,7 @@ The phases are:
 | Hooks: Present / ResizeBuffers / WndProc / SDL mouse / raw input | `hooks/Hooks.hpp` | Working (menu drawn in game) |
 | CreateMove (per-tick, game thread) | `hooks/CreateMove.hpp` | Hooked. Bhop, anti-aim and visibility run here |
 | OverrideView, third person with collision | `features/ThirdPerson.hpp` | Working |
-| Offsets by signature | `offsets/Runtime.hpp`, `offsets/offsets.hpp` | Checked offline, 6/6 |
+| Offsets by signature | `offsets/Runtime.hpp`, `offsets/offsets.hpp` | Checked offline, 5/5 |
 | Schema field offsets | `interfaces/Schema.hpp`, `offsets/SchemaTable.hpp` | Checked offline, 30/30 |
 | Engine trace + line of sight | `engine/Trace.hpp`, `engine/Visibility.hpp` | Trace shared with third person. Visibility unconfirmed in game |
 | Entity cache (players) | `features/EntityCache.hpp` | One walk per frame |
@@ -34,7 +34,7 @@ The phases are:
 | ESP: box / health / armor / skeleton / names | `features/ESP.hpp`, `render/Draw.hpp` | Skeleton depends on the unverified bone array |
 | Glow | `features/Glow.hpp` | Unconfirmed in game |
 | Legit aimbot + FOV circle | `features/Aimbot.hpp`, `features/Visuals.hpp` | Writes `dwViewAngles` from Present (see R1) |
-| Bhop | `features/Movement.hpp` | Per tick, through the global jump button (see R3) |
+| Bhop | `features/Movement.hpp` | Per tick, edits `IN_JUMP` in the usercmd (R3) |
 | Anti-aim (pitch / yaw / jitter / spin) | `features/AntiAim.hpp` | Edits the usercmd and refreshes the CRC. Not in the old roadmap |
 | Clan tag animations | `features/ClanTag.hpp` | Preview only: no way to send it yet |
 | Menu (6 tabs, stock ImGui widgets) | `menu/Menu.hpp` | World and Lua tabs are placeholders |
@@ -124,15 +124,35 @@ Each item says what's wrong with the current way and what replaces it.
   multipoint come from the same place.
 - **Unblocks:** reliable skeleton ESP, aimbot hitbox choice, ragebot multipoint, better visibility points.
 
-### R3. Bhop through the usercmd buttons `[ ]` (replaces "sub-tick bhop")
-- **Now:** writes `65537/256` into the global `jump` button object. That needs a
-  `Release()` dance on menu open, alt-tab and eject, plus a per-frame fallback and its own
-  signature.
-- **Better:** set or clear `IN_JUMP` in the command's button state (`CInButtonState` at
-  `cmd+0x58`, already mapped in `CreateMove.hpp`). It only affects the one command being
-  sent, so the release logic, the fallback and the jump offset can all go. The old
-  "jump on the exact landing sub-tick" item is obsolete: the press already happens on
-  the landing tick, before the game builds the subtick steps.
+### R3. Bhop through the usercmd buttons `[x]` (replaces "sub-tick bhop")
+- **Was:** wrote `65537/256` into the global `jump` button object, with a `Release()`
+  dance on menu open, alt-tab and eject, a per-frame fallback and its own signature.
+- **Now (2026-12-03):** `Movement::OnCreateMove` runs after the original CreateMove and
+  edits only the command being sent: on the ground it sets `IN_JUMP` in the button value
+  (`cmd+0x60`) and changed mask (`cmd+0x68`) and adds a subtick step "jump pressed at
+  0.0"; in the air it clears both bits and drops any jump steps. The CRC is refreshed
+  afterwards. The release logic, the per-frame fallback and the `buttons::jump`
+  offset/signature are gone (offsets are now 5/5).
+  - Findings: the movement code starts each tick with the previous command's buttons and
+    only changes them at subtick steps, so the button bits alone jumped one tick late
+    (2 grounded ticks every landing). The press step is needed for the landing-tick jump.
+    `buttons_pb` is still empty after the original: the game fills it from `cmd+0x58`
+    when it serialises. CreateMove runs several times per tick (per frame) and the
+    partial-tick prediction flips the ground flag inside a tick, so the decision is made
+    once per `client_tick`. Pressing in the last air tick instead (on the predicted
+    landing) consumed the press in the air and stopped the bhop for good.
+  - Spare step objects are reused (protobuf keeps cleared elements, `allocated_size`);
+    when there is none, only the bits are set and that jump is one tick late.
+  - Tested offline (Inferno, `sv_autobunnyhopping 0`, `sv_enablebunnyhopping 1`), space
+    held standing still: 9 jumps in 6 s, z oscillating 87.3 -> 143.1 continuously.
+    Per-tick log: about 2/3 of landings have 1 grounded tick (jump on the landing tick,
+    same as the game's own `sv_autobunnyhopping 1`, which gave 1 every time); about 1/3
+    have 2. The 2-tick ones are landings that touch down at the very end of a tick
+    (vertical speed still -280 in the partial prediction); a press step at 0.0, 0.05 or
+    0.5 did not fix them, the next tick's press does. Not understood yet; would need the
+    jump code of the movement services. Bhop off: one jump, then stays on the ground.
+    Menu open, alt-tab and eject while holding space all stop it; nothing stays pressed.
+    Horizontal speed with strafing not measured.
 - **Unblocks:** auto-strafe, edge jump and long jump use the same button and move path.
 
 ### R4. Glow from the game thread, or replaced by chams `[ ]`

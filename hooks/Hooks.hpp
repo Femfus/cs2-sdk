@@ -151,7 +151,6 @@ namespace Hooks {
         Menu::g_open = false;
         ApplyMenuMouseState(false);
         if (g_client_base) Glow::ClearAll(g_client_base);
-        Movement::Release(g_client_base);   // never leave jump stuck down after eject
         if (g_ImGuiInit) {
             if (g_oWndProc) SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)g_oWndProc);
             ImGui_ImplDX11_Shutdown();
@@ -248,9 +247,8 @@ namespace Hooks {
         // aimbot runs per tick in CreateMove (ROADMAP R1); per frame only if that hook is missing
         if (!Menu::g_open && !CreateMove::g_installed) { Profile::Scope z(pzAim); Aimbot::RunFrame(g_client_base, local_pawn); }
 
-        // bhop: only while CS2 is focused and the menu is closed
-        Movement::Run(g_client_base, local_pawn,
-                      !Menu::g_open && GetForegroundWindow() == g_hWnd);
+        // bhop (CreateMove): only while CS2 is focused and the menu is closed
+        Movement::g_active = !Menu::g_open && GetForegroundWindow() == g_hWnd;
 
         // glow (each frame); clear once when switched off
         Profile::Scope glowScope(pzGlow);
@@ -425,11 +423,9 @@ namespace Hooks {
             TeardownOnRenderThread();
         }
         ThirdPerson::Shutdown();
-        Movement::g_active = false;           // CreateMove stops pressing jump
         MH_DisableHook(MH_ALL_HOOKS);
         // no new call can enter a hook now; wait for the ones already inside (R7)
         bool idle = InFlight::WaitIdle(10000);
-        Movement::Release(GetModuleBase("client.dll")); // in case a tick pressed it meanwhile
         if (!idle) {
             // MH_Uninitialize would free the trampolines a running call may still return
             // through, so leave everything in place and keep the DLL loaded.

@@ -20,11 +20,6 @@ namespace offsets {
         inline uintptr_t dwCSGOInput              = 0x2574560;
     }
 
-    // client.dll input buttons (cs2-dumper buttons.hpp)
-    namespace buttons {
-        inline uintptr_t jump = 0x222EE90; // int32 button state: 65537 = down, 256 = up
-    }
-
     // Per-entity field offsets live in features/EntityList.hpp (namespace EO) and are
     // resolved from the schema system at runtime (offsets/SchemaTable.hpp).
 

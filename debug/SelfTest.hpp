@@ -159,7 +159,7 @@ namespace SelfTest {
         {
             static long s_lastTicks = -1;
             long t = (long)CreateMove::g_ticks;
-            if (!CreateMove::g_installed)  Line(FAIL, "CreateMove not hooked: bhop runs per frame, visibility and anti-aim are off");
+            if (!CreateMove::g_installed)  Line(FAIL, "CreateMove not hooked: bhop, visibility and anti-aim are off");
             else if (t <= 0)               Line(FAIL, "CreateMove hooked but never called (ticks=0)");
             else if (s_lastTicks >= 0 && t == s_lastTicks) Line(FAIL, "CreateMove stopped ticking since the last self-test");
             else                           Line(PASS, "CreateMove ticking (%ld ticks)", t);

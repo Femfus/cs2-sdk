@@ -37,7 +37,6 @@ namespace Offsets {
         { "dwViewMatrix",            &offsets::client::dwViewMatrix,            0, Source::Default, "" },
         { "dwCSGOInput",             &offsets::client::dwCSGOInput,             0, Source::Default, "" },
         { "dwViewAngles",            &offsets::client::dwViewAngles,            0, Source::Default, "" },
-        { "buttons::jump",           &offsets::buttons::jump,                   0, Source::Default, "" },
     };
     inline constexpr int kEntryCount = sizeof(g_entries) / sizeof(g_entries[0]);
 
@@ -107,25 +106,6 @@ namespace Offsets {
         inline const Sig kCSGOInput[] = {
             { "48 89 05 ? ? ? ? 0F 57 C0 0F 11 05", 3, 7 },
         };
-        // Button registration: xor r8d,r8d ; lea rdx,"name" ; lea rcx,button ; call ctor.
-        // All ~250 buttons use it; we pick the one whose name string is "jump".
-        inline const char* kButtonReg = "45 33 C0 48 8D 15 ? ? ? ? 48 8D 0D ? ? ? ? E8";
-        constexpr uintptr_t kButtonStateOffset = 0x28;   // int32 state inside the button object
-
-        inline bool NameIs(uintptr_t p, const char* want) {
-            if (p < g_img.begin || p + 32 >= g_img.end) return false;
-            return !strcmp(reinterpret_cast<const char*>(p), want);
-        }
-
-        inline uintptr_t FindButton(const char* name) {
-            uintptr_t obj = 0;
-            Pattern::ForEach("client.dll", kButtonReg, [&](uintptr_t a) {
-                if (!NameIs(Pattern::Rel(a + 3, 3, 7), name)) return true;
-                obj = Pattern::Rel(a + 10, 3, 7);
-                return false;
-            });
-            return obj ? obj - g_base : 0;
-        }
     }
 
     // client.dll's base address. It never moves while the game runs, so per-frame and
@@ -171,9 +151,6 @@ namespace Offsets {
             Set("dwViewAngles", inputRva + disp, Source::Derived,
                 viewAngDisp ? "dwCSGOInput + disp from thirdperson cmd" : "dwCSGOInput + default 0x688");
         }
-
-        if (uintptr_t b = FindButton("jump"))
-            Set("buttons::jump", b + kButtonStateOffset, Source::Signature, "button \"jump\" + 0x28");
 
         g_scanned = g_changed = 0;
         for (Entry& e : g_entries) {

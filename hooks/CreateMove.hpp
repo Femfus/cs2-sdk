@@ -16,7 +16,7 @@
 // CCSGOInput::CreateMove (client.dll, verified on the 2026-11 build):
 //   void* CreateMove(CCSGOInput* input, int slot, CUserCmd* cmd)
 // Runs once per game tick on the game thread. Features that must act per tick
-// (bhop, later aim/strafe) hook in here instead of Present.
+// (bhop, aimbot, anti-aim, later strafe) hook in here instead of Present.
 //
 // CUserCmd layout (checked against the binary's own field accesses):
 //   +0x10 CSGOUserCmdPB  (has_bits @+0x20, input_history @+0x28, base @+0x40)
@@ -53,13 +53,14 @@ namespace CreateMove {
 
         // our work before + after the original, recorded as one sample (so max is per tick)
         int64_t t0 = pzTick ? Profile::Now() : 0;
-        // Pre-original: set inputs the game turns into a valid command itself.
-        { Profile::Scope z(pzBhop); Movement::OnCreateMove(); }
         int64_t pre = pzTick ? Profile::Now() - t0 : 0;
         void* ret = oCreateMove(input, slot, cmd);
         int64_t t1 = pzTick ? Profile::Now() : 0;
-        // Post-original: edit the finished command (angles, movement), then refresh CRC.
-        // Aimbot first: anti-aim skips ticks where attack is pressed, so shots keep the aim.
+        // Post-original: edit the finished command (buttons, angles, movement); each
+        // feature that edits it refreshes the CRC, so the last edit is always covered.
+        // Bhop first: it only touches the jump button, which anti-aim's movement fix keeps.
+        // Aimbot before anti-aim: anti-aim skips ticks where attack is pressed, so shots keep the aim.
+        { Profile::Scope z(pzBhop); Movement::OnCreateMove(input, cmd); }
         { Profile::Scope z(pzAim); Aimbot::OnCreateMove(input, cmd, Movement::g_active); }
         {
             Profile::Scope z(pzAA);
