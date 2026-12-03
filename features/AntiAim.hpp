@@ -127,7 +127,7 @@ namespace AntiAim {
         if (!g_cfg.aa_enabled || !input || !cmd) return;
         if (g_cfg.aa_pitch == PitchNone && g_cfg.aa_yaw == YawNone) return;
 
-        uintptr_t client_base = GetModuleBase("client.dll");
+        uintptr_t client_base = Offsets::ClientBase();
         uintptr_t pawn = GetLocalPawn(client_base);
         if (!LocalCanAA(client_base, pawn)) return;
 

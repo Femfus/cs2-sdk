@@ -128,6 +128,13 @@ namespace Offsets {
         }
     }
 
+    // client.dll's base address. It never moves while the game runs, so per-frame and
+    // per-tick code uses this instead of calling GetModuleHandleA each time (ROADMAP O4).
+    inline uintptr_t ClientBase() {
+        if (!detail::g_base) detail::g_base = reinterpret_cast<uintptr_t>(GetModuleHandleA("client.dll"));
+        return detail::g_base;
+    }
+
     // Call once after client.dll is loaded, before any feature reads an offset.
     inline void Resolve() {
         using namespace detail;

@@ -70,7 +70,7 @@ namespace Movement {
     // the matching subtick step, protobuf buttons and move CRC itself.
     inline void OnCreateMove() {
         g_perTick = true;
-        uintptr_t client_base = GetModuleBase("client.dll");
+        uintptr_t client_base = Offsets::ClientBase();
         if (!client_base) return;
         uintptr_t local_pawn = GetLocalPawn(client_base);
         Step(client_base, local_pawn, g_active);

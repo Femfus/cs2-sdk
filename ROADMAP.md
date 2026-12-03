@@ -403,19 +403,21 @@ CreateMove.
   - The overhead is two QPC calls per zone. Compile it out with `SDK_PROFILE 0`.
 
 ### Game thread (CreateMove / OverrideView): the main cost
-- [ ] **O2. Visibility traces only what's used.** `Visibility::Update` currently traces
+- [~] **O2. Visibility traces only what's used.** `Visibility::Update` currently traces
   every alive player, teammates included, with up to 2 TraceShape calls each, every tick.
   That's about 1,300 traces/s with 10 players at 64 tick.
   - Skip teammates unless a consumer wants them.
   - Skip players outside the aimbot FOV when only the aimbot asks.
   - Round-robin half the players per tick (results are valid for 250 ms anyway).
+  - Done: teammates are skipped unless the aimbot needs them, and each player is traced
+    every other tick (alternating halves). Not done: the aimbot-FOV filter. Not yet run in game.
   - Should cut traces by 3–6x.
 - [ ] **O3. One per-tick context.** Movement, anti-aim and visibility each call
   `GetModuleHandleA("client.dll")` and `GetLocalPawn()` (controller → handle → entity,
   about 7 reads) every tick. `hkCreateMove` should resolve these once and pass a
   `TickContext { client, localPawn, eye, cmd }` to every per-tick feature. Lua's
   `on_createmove` (Phase 6) gets the same context.
-- [ ] **O4. Cache `client.dll`'s base once.** It never moves while the game runs, yet
+- [x] **O4. Cache `client.dll`'s base once.** It never moves while the game runs, yet Done: `Offsets::ClientBase()` (not yet run in game).
   `GetModuleHandleA` is called from Present, CreateMove and OverrideView. Store it in
   `Offsets::Resolve()`.
 
@@ -436,9 +438,9 @@ CreateMove.
   - Draw borders as filled rects (2 triangles each), not AA lines.
   - Turn off `AntiAliasedLines` for the ESP draw list.
   - Check whether the game's own Present is already the bottleneck before going further.
-- [ ] **O8. Swap-chain size only on resize.** Present calls `GetDesc` every frame just to
+- [x] **O8. Swap-chain size only on resize.** Present calls `GetDesc` every frame just to Done: cached at init and in `hkResizeBuffers` (not yet run in game).
   get the screen size. Cache it at init and in `hkResizeBuffers`.
-- [ ] **O9. Clan tag allocations.** `ClanTag::Tick` rebuilds the frame `std::string`
+- [x] **O9. Clan tag allocations.** `ClanTag::Tick` rebuilds the frame `std::string` Done (not yet run in game).
   every frame while enabled. Only rebuild when the step, text or animation changes.
 - [ ] **O10. Glow writes only on change.** It writes 5 fields per enemy every frame.
   Keep the last written colour / range per slot and skip unchanged ones (and do it on the

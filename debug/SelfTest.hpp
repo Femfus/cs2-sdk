@@ -172,8 +172,10 @@ namespace SelfTest {
                 ULONGLONG last = Visibility::g_lastRun.load();
                 ULONGLONG age  = last ? GetTickCount64() - last : ~0ULL;
                 int checked = Visibility::g_checked.load(), vis = Visibility::g_visible.load();
+                int needed = 0;   // players a feature reads visibility for (enemies, + team if the aimbot wants it)
+                for (const CachedPlayer& p : EntityCache::Alive()) needed += Visibility::Needed(p.enemy) ? 1 : 0;
                 if (!last || age > Visibility::kMaxAgeMs) Line(FAIL, "visibility: not updated in the last %llums", (unsigned long long)Visibility::kMaxAgeMs);
-                else if (checked < alive)  Line(FAIL, "visibility: checked %d of %d alive players", checked, alive);
+                else if (checked < needed) Line(FAIL, "visibility: %d of %d players have a fresh result", checked, needed);
                 else Line(CHECK, "visibility: %d checked, %d visible now (%llums old). Walk behind a wall: 'visible' should drop",
                           checked, vis, (unsigned long long)age);
             }

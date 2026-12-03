@@ -33,7 +33,7 @@ namespace Visibility {
     };
     inline Slot g_slots[65];
 
-    // debug counters (last tick)
+    // debug counters (last tick): players with a fresh result, and how many are visible
     inline std::atomic<int>       g_checked{ 0 };
     inline std::atomic<int>       g_visible{ 0 };
     inline std::atomic<ULONGLONG> g_lastRun{ 0 };
@@ -42,6 +42,13 @@ namespace Visibility {
     inline bool Wanted() {
         return (g_cfg.esp_enabled && g_cfg.esp_vis_check) ||
                (g_cfg.aimbot_enabled && g_cfg.aimbot_vis_only);
+    }
+
+    // Which players a consumer reads visibility for: ESP only colours enemies, and the
+    // aimbot only targets teammates when its team check is off (ROADMAP O2).
+    inline bool Needed(bool enemy) {
+        if (enemy) return true;
+        return g_cfg.aimbot_enabled && g_cfg.aimbot_vis_only && !g_cfg.aimbot_team_check;
     }
 
     inline bool PointVisible(uintptr_t local, const Vector3& eye, const Vector3& p) {
@@ -53,18 +60,34 @@ namespace Visibility {
     // Game thread only (called from the CreateMove hook).
     inline void Update() {
         if (!Trace::Ok() || !Wanted()) return;
-        uintptr_t cb    = GetModuleBase("client.dll");
+        uintptr_t cb    = Offsets::ClientBase();
         uintptr_t local = GetLocalPawn(cb);
         if (!local || !IsAlive(local)) return;   // results go stale -> Unknown
 
         Vector3 eye = GetAbsOrigin(local) + Read<Vector3>(local + EO::m_vecViewOffset);
         if (eye.IsZero()) return;
 
+        // Each player is traced every other tick (alternating halves), so a tick costs half
+        // the traces while every result stays far younger than kMaxAgeMs (ROADMAP O2).
+        static unsigned s_parity = 0;
+        s_parity ^= 1;
+        uint8_t localTeam = Read<uint8_t>(local + EO::m_iTeamNum);
+
         int checked = 0, visible = 0;
         ULONGLONG now = GetTickCount64();
         for (int i = 1; i <= 64; ++i) {
             uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
             if (!pawn) continue;
+            if (!Needed(Read<uint8_t>(pawn + EO::m_iTeamNum) != localTeam)) continue;
+
+            Slot& s = g_slots[i];
+            if ((unsigned)(i & 1) != s_parity && s.pawn.load(std::memory_order_relaxed) == pawn &&
+                now - s.when.load(std::memory_order_relaxed) < kMaxAgeMs / 2) {
+                // not this player's turn and the last result is still fresh: count it as is
+                ++checked; visible += s.visible.load(std::memory_order_relaxed);
+                continue;
+            }
+
             Vector3 origin = GetAbsOrigin(pawn);
             if (origin.IsZero()) continue;
             Vector3 head = origin + Read<Vector3>(pawn + EO::m_vecViewOffset);
@@ -73,7 +96,6 @@ namespace Visibility {
             bool vis = PointVisible(local, eye, head) || PointVisible(local, eye, mid);
             if (!Trace::Ok()) return;   // tracing faulted and switched itself off
 
-            Slot& s = g_slots[i];
             s.visible.store(vis ? 1 : 0, std::memory_order_relaxed);
             s.when.store(now, std::memory_order_relaxed);
             s.pawn.store(pawn, std::memory_order_release);

@@ -153,6 +153,8 @@ namespace Hooks {
         g_cleanedUp = true;
     }
 
+    inline int g_screenW = 0, g_screenH = 0;   // back-buffer size, kept current by hkResizeBuffers
+
     HRESULT WINAPI hkPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
         if (g_unloading) {
             if (!g_cleanedUp) TeardownOnRenderThread();
@@ -186,6 +188,8 @@ namespace Hooks {
             // hook WndProc so ImGui gets keyboard/mouse
             g_oWndProc = (WNDPROC)SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc);
 
+            g_screenW = (int)sd.BufferDesc.Width;
+            g_screenH = (int)sd.BufferDesc.Height;
             g_ImGuiInit = true;
             Log::Ok("first Present: device=%p hwnd=%p size=%ux%u rtv=%p wndproc_hooked=%s",
                     (void*)g_pDevice, (void*)g_hWnd, sd.BufferDesc.Width, sd.BufferDesc.Height,
@@ -193,7 +197,7 @@ namespace Hooks {
         }
 
         // ---- run features ----
-        g_client_base = GetModuleBase("client.dll");
+        g_client_base = Offsets::ClientBase();
         EntityCache::Update(g_client_base);          // the one entity-list walk per frame
         uintptr_t local_pawn = EntityCache::g_localPawn;
 
@@ -201,9 +205,8 @@ namespace Hooks {
             ? Read<Matrix4x4>(g_client_base + offsets::client::dwViewMatrix)
             : Matrix4x4{};
 
-        // get screen size from swap chain
-        DXGI_SWAP_CHAIN_DESC sd; pSwapChain->GetDesc(&sd);
-        int sw = (int)sd.BufferDesc.Width, sh = (int)sd.BufferDesc.Height;
+        // screen size: cached at init and on every resize (ROADMAP O8), not queried per frame
+        int sw = g_screenW, sh = g_screenH;
         Debug::Tick(g_client_base, local_pawn, vm, sw, sh);
 
         // menu toggle: release / recapture the mouse on state change
@@ -271,6 +274,11 @@ namespace Hooks {
         if (g_pRenderTargetView) { g_pRenderTargetView->Release(); g_pRenderTargetView = nullptr; }
         HRESULT hr = oResizeBuffers(pSwapChain, bc, w, h, fmt, flags);
         if (FAILED(hr)) { Log::Error("ResizeBuffers failed: 0x%08X", (unsigned)hr); return hr; }
+        {   // w/h may be 0 ("use the window size"): ask the swap chain for the real size
+            DXGI_SWAP_CHAIN_DESC sd; pSwapChain->GetDesc(&sd);
+            g_screenW = (int)sd.BufferDesc.Width;
+            g_screenH = (int)sd.BufferDesc.Height;
+        }
         ID3D11Texture2D* pBackBuffer = nullptr;
         pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&pBackBuffer);
         if (pBackBuffer) {

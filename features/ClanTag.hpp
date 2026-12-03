@@ -95,7 +95,18 @@ namespace ClanTag {
             ++s_step;
         }
 
-        g_current = Frame(g_cfg.clantag_text, g_cfg.clantag_anim, s_step);
+        // rebuild the frame only when something it depends on changed (ROADMAP O9):
+        // otherwise this allocated a few std::strings every frame while enabled
+        static unsigned s_builtStep = ~0u;
+        static int      s_builtAnim = -1;
+        static char     s_builtText[sizeof(g_cfg.clantag_text)] = {};
+        if (s_step != s_builtStep || g_cfg.clantag_anim != s_builtAnim ||
+            strncmp(s_builtText, g_cfg.clantag_text, sizeof(s_builtText)) != 0) {
+            s_builtStep = s_step;
+            s_builtAnim = g_cfg.clantag_anim;
+            memcpy(s_builtText, g_cfg.clantag_text, sizeof(s_builtText));
+            g_current = Frame(g_cfg.clantag_text, g_cfg.clantag_anim, s_step);
+        }
         if (g_current != s_sent) {
             s_sent = g_current;
             if (!Send(g_current.c_str()) && !g_warned) {
