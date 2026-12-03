@@ -182,7 +182,33 @@ Each item says what's wrong with the current way and what replaces it.
     0.5 did not fix them, the next tick's press does. Not understood yet; would need the
     jump code of the movement services. Bhop off: one jump, then stays on the ground.
     Menu open, alt-tab and eject while holding space all stop it; nothing stays pressed.
-    Horizontal speed with strafing not measured.
+  - **Follow-up (2026-12-03), strafing above max speed.** Static analysis of the modern
+    jump code (`sv_legacy_jump 0`): after landing at time L (tick + 1/64-quantized
+    fraction) a jump is allowed at L + 1 tick, or at L with the velocity kept when the
+    press lies in [L - 0.25 tick, L + 0.25 tick) and the landing speed is high enough
+    (seen at 208 u/s and up; the exact threshold was not pinned down).
+    `sv_autobunnyhopping` skips all of this. Logged per `client_tick` from the movement
+    services (`*(pawn+0x1330)`: LastLanded +0x6E8/+0x6EC, LastUsable +0x6E0/+0x6E4,
+    LastJump +0x700/+0x704) while strafing on Inferno's middle street:
+    - Landings at a tick boundary (fraction 0, the move ends within the ground distance):
+      1 grounded tick, LastJump == LastLanded, speed kept.
+    - Landings in the last quarter of a tick (fraction >= 0.75): the grounded-tick press
+      is inside the window, 1 grounded tick, jump at L + 0.08..0.23, speed kept.
+    - Landings earlier in a tick (6 of 22 landings above 245 u/s): jump at L + 1 tick,
+      1 grounded tick, 66.6% of the speed kept (258 -> 177).
+    - Standing still (speed below the threshold) every landing jumps at L + 1 tick, so
+      boundary landings show 2 grounded ticks: the "1/3 of landings" above, by design.
+  - **Kept:** press on the predicted landing tick. `Movement::PredictLandFrac` sweeps
+    the hull along this tick's velocity (vz - g*dt/2) with the engine trace; when the
+    landing is inside the coming tick (fraction f < 0.9) the command presses at
+    `when = clamp(f - 0.1, 0, 0.99)` and the grounded-tick press is skipped. If the
+    pawn is still on the ground on the next tick, that tick releases and re-presses at
+    0, which jumps at L + 1 tick as before (checked standing still). The prediction came
+    out about 0.1 tick after the game's L; a straight-down trace missed rising ground
+    and the camera mask missed some player-clip surfaces by up to 0.36 tick (mask now
+    camera | 0x10). Result above 245 u/s: 11 of 11 mid-tick landings jumped at L with
+    no grounded tick and kept 99.6% of their speed; late and boundary landings
+    unchanged. Also works with anti-aim on.
 - **Unblocks:** auto-strafe, edge jump and long jump use the same button and move path.
 
 ### R4. Glow from the game thread, or replaced by chams `[ ]`

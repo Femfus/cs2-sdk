@@ -30,6 +30,7 @@ namespace SchemaTable {
         { "C_BaseEntity",          "m_pCollision",           &EO::m_pCollision },
         { "C_BaseEntity",          "m_fFlags",               &Movement::m_fFlags },
         { "C_BaseEntity",          "m_MoveType",             &AntiAim::m_MoveType },
+        { "C_BaseEntity",          "m_vecAbsVelocity",       &Movement::m_vecAbsVelocity },
         // C_BaseModelEntity
         { "C_BaseModelEntity",     "m_vecViewOffset",        &EO::m_vecViewOffset },
         { "C_BaseModelEntity",     "m_Glow",                 &EO::m_Glow },
