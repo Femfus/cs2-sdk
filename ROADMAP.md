@@ -14,7 +14,8 @@ The phases are:
   them before adding features on top.
 - **3. Features**
 - **4. UI/UX**
-- **5. Robustness**
+- **5. Optimisation and robustness**
+- **6. LuaJIT scripting**
 
 ---
 
@@ -203,8 +204,7 @@ Dependencies are in brackets. The signatures they need all still match the curre
 - [ ] Config: autoload a chosen profile on inject; save keybinds with profiles [R6]
 
 ### Lua
-- [ ] LuaJIT scripting (the tab is a placeholder). Do it last, once the feature APIs have
-  settled. Otherwise every rework above also breaks the script API.
+- [ ] Scripting has its own phase now: see Phase 6.
 
 ---
 
@@ -224,12 +224,229 @@ Decide R10 first.
 
 ## Phase 5: Optimisation and robustness
 
+Nothing is measured yet, so O1 comes first. The other items come from reading the hot
+paths: Present every frame (render thread), CreateMove every tick and OverrideView every
+frame (game thread). Costs below are estimates until O1 exists; order them by what the
+profiler shows, not by this list.
+
+**Budget:** under 0.3 ms per frame in Present with every visual on and 10 players on
+screen. Under 0.1 ms per tick of our own work in CreateMove, not counting the game's own
+CreateMove.
+
+### Measure
+- [ ] **O1. Built-in profiler.** A scoped QPC timer (`PROFILE_ZONE("esp")`) with rolling
+  avg / max per zone and per thread. Print it in the once-a-second console report and,
+  later, in an overlay.
+  - Zones: entity cache, ESP, glow, aimbot, menu, ImGui render, CreateMove (bhop, AA,
+    visibility), OverrideView (third person), plus one zone per Lua callback (Phase 6).
+  - The overhead is two QPC calls per zone. Compile it out with `SDK_PROFILE 0`.
+
+### Game thread (CreateMove / OverrideView): the main cost
+- [ ] **O2. Visibility traces only what's used.** `Visibility::Update` currently traces
+  every alive player, teammates included, with up to 2 TraceShape calls each, every tick.
+  That's about 1,300 traces/s with 10 players at 64 tick.
+  - Skip teammates unless a consumer wants them.
+  - Skip players outside the aimbot FOV when only the aimbot asks.
+  - Round-robin half the players per tick (results are valid for 250 ms anyway).
+  - Should cut traces by 3–6x.
+- [ ] **O3. One per-tick context.** Movement, anti-aim and visibility each call
+  `GetModuleHandleA("client.dll")` and `GetLocalPawn()` (controller → handle → entity,
+  about 7 reads) every tick. `hkCreateMove` should resolve these once and pass a
+  `TickContext { client, localPawn, eye, cmd }` to every per-tick feature. Lua's
+  `on_createmove` (Phase 6) gets the same context.
+- [ ] **O4. Cache `client.dll`'s base once.** It never moves while the game runs, yet
+  `GetModuleHandleA` is called from Present, CreateMove and OverrideView. Store it in
+  `Offsets::Resolve()`.
+
+### Render thread (Present)
+- [ ] **O5. Bone reads in one block.** `GetBonePos` re-reads the scene node and the
+  bone-array pointer for every bone and reads x/y/z separately: 5 reads per bone, 18
+  bones per player, plus the aimbot's head read.
+  - Read the array pointer once per player and copy bones 0..23 (768 bytes) with one
+    read. That's about 90 reads per player down to 3.
+  - Reads aren't the bottleneck, though: `Read<T>` is a real call (MSVC keeps functions
+    with `__try` out of line; about 130 call sites) at roughly nanoseconds each. Do this
+    with R2, not as a separate project.
+- [ ] **O6. Cull before bone reads.** Project the collision box first. If it's fully
+  off screen, skip bones, skeleton and text for that player.
+- [ ] **O7. ImGui draw volume.**
+  - A cornered box with both borders is 24 anti-aliased thick lines. With 10 players plus
+    skeletons (17 lines) that's several thousand vertices a frame.
+  - Draw borders as filled rects (2 triangles each), not AA lines.
+  - Turn off `AntiAliasedLines` for the ESP draw list.
+  - Check whether the game's own Present is already the bottleneck before going further.
+- [ ] **O8. Swap-chain size only on resize.** Present calls `GetDesc` every frame just to
+  get the screen size. Cache it at init and in `hkResizeBuffers`.
+- [ ] **O9. Clan tag allocations.** `ClanTag::Tick` rebuilds the frame `std::string`
+  every frame while enabled. Only rebuild when the step, text or animation changes.
+- [ ] **O10. Glow writes only on change.** It writes 5 fields per enemy every frame.
+  Keep the last written colour / range per slot and skip unchanged ones (and do it on the
+  game thread, R4).
+
+### Logging and threads
+- [ ] **O11. Non-blocking log.** `Log::Write` does `fprintf` + `fflush` to the console
+  window on whatever thread calls it, including the render thread. Console writes can
+  stall for a long time when the window is busy, moved or selected.
+  - It also has no lock, so a render-thread line and a game-thread line can interleave
+    mid-line.
+  - Push formatted lines into a lock-free ring buffer; a background thread writes them.
+  - The once-a-second report then costs a memcpy. Lua's `print` (Phase 6) uses the same path.
+- [ ] **O12. Input syscalls.** About 6 `GetAsyncKeyState` calls per frame and 2 per tick
+  (each one is a syscall). They go away with R6.
+
+### Robustness
 - [x] SEH-guarded reads and writes
 - [x] Offsets and field offsets re-resolved at injection (Phase 1)
 - [ ] Clean unload [R7]
-- [ ] Profile the Present hook; target < 0.3 ms per frame with every visual on
-- [ ] Skip off-screen players before bone reads; batch draw calls
-- [ ] Release build: `SDK_DEBUG_CONSOLE 0`, no debug strings, no console
+- [ ] **Render-target state.** Present binds our RTV before ImGui renders, then unbinds
+  everything (`OMSetRenderTargets(0, nullptr, nullptr)`) instead of restoring what the game
+  had bound. Save it with `OMGetRenderTargets` and put it back after `RenderDrawData`.
+- [ ] **Config across threads.** Loading a profile copies all of `g_cfg` while the game
+  thread reads it. That's benign for single fields, but a half-applied profile is visible
+  for a tick. Publish profiles by pointer swap (double buffer) instead.
+- [ ] Release build: `SDK_DEBUG_CONSOLE 0`, `SDK_PROFILE 0`, no debug strings, no console.
+
+### Build
+- [ ] Everything is one translation unit (`dllmain.cpp` includes every header), so any
+  edit recompiles all of it, including the 27k-line `InterFont.hpp`.
+  - Move the font into its own `.cpp` (or load it from a resource).
+  - Split the hooks and engine into a few `.cpp` files.
+  - This matters more once Lua bindings arrive (Phase 6).
+
+---
+
+## Phase 6: LuaJIT scripting
+
+Goal: users write features in Lua (visuals, movement, misc) without rebuilding the DLL, at
+close to native speed. The Lua tab (`menu/Menu.hpp` `TabLua`) is a placeholder today.
+
+**Start after:**
+- R1 (aimbot via usercmd), R3 (bhop via buttons) and O3 (`TickContext`): the command API is
+  built on those.
+- R6 (input layer): the key API.
+- O1 (profiler): per-script cost.
+- R10 (menu decision): script-made widgets.
+
+The API exposes what those produce. Building it earlier means rewriting it, and every
+script written against it, after each rework.
+
+### L0. Build and embed `[ ]`
+- [ ] Vendor LuaJIT 2.1 (rolling `v2.1` branch) in `libs/luajit`. Build it static with its
+  `msvcbuild.bat static` for x64 and link `lua51.lib` from `CMakeLists.txt` next to MinHook
+  and ImGui. Record the commit hash in `libs/luajit/VERSION`.
+- [ ] Check LuaJIT's GC64 mode is on (the default for x64 on 2.1). Without it the VM can
+  only allocate in the low 2 GB, which a 64-bit game process may already be using.
+- [ ] Give the VM its own allocator (`lua_newstate` with a custom `lua_Alloc`), so script
+  memory is counted and capped per state. Show it in the Lua tab.
+- [ ] Startup line: `OK [lua] LuaJIT 2.1.x (GC64, JIT on) state=0x...`.
+
+### L1. Runtime core `[ ]`
+- [ ] **One VM, one lock.** A `lua_State` isn't thread-safe, and scripts get called from two
+  threads: Present (render) and CreateMove / OverrideView (game). Every entry into Lua takes
+  one mutex.
+  - Keep callbacks short so the game thread never waits long on a render-thread script.
+  - O1 zones per callback show when it does.
+  - Rejected alternative: two VMs (one per thread). Scripts would have to share state
+    through C++, which makes simple scripts awkward.
+- [ ] **Every call protected.**
+  - `lua_pcall` with a traceback handler on every callback.
+  - A script that errors is disabled and its error shown in the console and the Lua tab,
+    with file:line.
+  - Bindings that read game memory use the SEH-guarded `Read<T>`. A bad pointer from a
+    script returns `nil` instead of crashing the game.
+- [ ] **Runaway scripts.** A count hook (`lua_sethook`) aborts a callback that exceeds its
+  budget.
+  - Catch: LuaJIT doesn't run hooks inside JIT-compiled traces, so a tight compiled
+    `while true do end` can't be interrupted.
+  - Decide between: (a) accept it (scripts are your own), or (b) a watchdog that turns JIT
+    off for that script after it gets killed once. Note the choice here.
+- [ ] **Script loader.**
+  - Scripts live in `%APPDATA%\MollySDK\scripts` (next to `configs`, same `ValidName` rules).
+  - Each script gets its own environment table, so globals don't leak between scripts.
+  - `require` only resolves inside the scripts folder.
+  - The standard library is limited: no `os.execute`, `io.popen`, `loadlib` or `package.cpath`.
+- [ ] **Hot reload.** Watch the folder (mtime poll once a second is enough). Reloading
+  calls the script's `on_unload`, drops its callbacks, menu items and draw state, then runs
+  it again.
+- [ ] **Clean shutdown.** `lua_close` happens before the hooks are freed, and only once no
+  callback is running (uses the R7 in-flight counters).
+
+### L2. API v1: read and draw (render thread) `[ ]`
+A versioned table, `sdk.api_version = 1`. Names below are proposals.
+- [ ] `client.log / warn / error`: into the console through the O11 ring buffer, prefixed
+  with the script name. `print` is redirected to the same place.
+- [ ] `entities.players()`: iterates `EntityCache` and returns plain tables (slot, name, team,
+  health, armor, alive, dormant, enemy, origin, visible).
+  - Reads come from the per-frame cache, never from game memory directly, so a script can't
+    stall the frame with random reads.
+  - `entities.local_player()` works the same way.
+- [ ] `render.line / rect / filled_rect / circle / text / text_size` on the ESP draw list, and
+  `render.world_to_screen(vec)`: thin wrappers over `render/Draw.hpp`, the exact same code
+  the ESP uses.
+- [ ] `vector` / `angle` types with operators. Implement them as FFI `cdata` structs with
+  metamethods, not tables: the JIT compiles them to plain floats with no allocation.
+- [ ] `globals.realtime / frametime / tickcount / tickinterval / screen_size`.
+- [ ] Callbacks: `on_paint` (Present, every frame) and `on_unload`.
+
+### L3. API v1: game thread `[ ]`
+- [ ] `on_createmove(cmd, ctx)`: runs after the built-in features. `cmd` wraps the
+  `CUserCmd`.
+  - Read/write `viewangles`, `forwardmove`, `sidemove` and buttons (`IN_JUMP` and so on,
+    from R3).
+  - `ctx` is the O3 `TickContext`.
+  - The binding refreshes the CRC once after all scripts run, the same way
+    `AntiAim::ApplySeh` does today, so scripts can't forget to.
+- [ ] `on_override_view(view)`: FOV and camera origin/angles (the same hook as third person).
+- [ ] `trace.line(from, to, mask)`: wraps `Trace::Fraction`. Game thread only; calling it
+  from `on_paint` returns an error.
+- [ ] `engine.schema_offset(class, field)`: `Schema::Offset`, so scripts can read fields the
+  SDK doesn't use, through `memory.read_*` (L5).
+- [ ] Game events (`on_event("player_death", fn)`, ...) once a game-event listener exists.
+  This is the same hook hit markers and the sound indicator need (Phase 3); share it.
+
+### L4. Menu and config integration `[ ]`
+- [ ] **Lua tab:**
+  - script list with load / unload / reload
+  - autoload toggle per script
+  - last error with file:line
+  - memory and per-callback time (O1)
+  - an "open scripts folder" button
+- [ ] **Script UI:** `ui.checkbox / slider / combo / color / keybind / button` create
+  widgets in the script's own group on the Lua tab (or the tab it asks for). The handle
+  returned has `:get()` / `:set()`.
+  - Build on the same widgets as the built-in menu (R10 decides which).
+- [ ] **Config:** script widget values and the autoload list are saved in the active profile
+  (a `scripts` object in the profile JSON).
+  - `ConfigIO` already ignores unknown keys, so old profiles still load.
+  - Bump `kVersion` to 2.
+- [ ] **Keybinds:** `input.down / pressed / released(key)` through R6, gated on focus and
+  menu state like the built-in features.
+
+### L5. Unsafe tier `[ ]`
+- [ ] Opt-in per script (a header line `--@unsafe`, plus a confirmation in the Lua tab
+  before it loads):
+  - `memory.read_* / write_*` through the SEH-guarded helpers
+  - `memory.find_pattern(module, sig)` through `Pattern::Find`
+  - raw `ffi` (C declarations, casts, calling game functions)
+- [ ] Safe scripts get neither `ffi` nor `memory`. A script you download can then only draw,
+  read the cache and edit the usercmd.
+
+### L6. Tooling and docs `[ ]`
+- [ ] `docs/lua/api.md`: every function, its thread (render / game) and an example.
+- [ ] `docs/lua/sdk.d.lua`: LuaLS annotations (`---@class`, `---@param`), so VS Code
+  autocompletes and type-checks scripts.
+- [ ] `scripts/examples/`: watermark, spectator list, hit log, custom crosshair, auto-strafe
+  (also exercises L3).
+- [ ] A small desktop host (`tools/luahost`) that loads the same binding code against a fake
+  game state. It lets scripts and the API be tested without CS2, the same way the config
+  round-trip test works today.
+
+### L7. Later
+- [ ] Move suitable built-in features to Lua once the API covers them (watermark, clan tag,
+  hit markers). Fewer C++ features means a smaller DLL to maintain.
+- [ ] Script-to-script messaging (`sdk.shared` table) if more than one script needs the same
+  state.
+- [ ] Script marketplace / sharing: out of scope until the safe tier (L5) has been tested.
 
 ## Notes
 
