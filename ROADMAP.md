@@ -70,7 +70,14 @@ the rest of the console checklist.
 - [x] Startup lines: `[offsets] 6/6`, `[schema] 30/30`, `[trace]` OK. Confirmed in game.
 - [x] CreateMove ticking, per-tick bhop jumping, third person with collision: confirmed in game.
 - [x] Visibility: confirmed in game, a bot behind a wall gets the hidden colour while the one in front does not.
-- [ ] Anti-aim on an `-insecure` server: the sent angles are accepted and movement still follows the camera.
+- [x] Anti-aim on an `-insecure` server: confirmed in game (2026-12-03, offline Dust II).
+  - Found and fixed: the game copies the finished command's angles back into the camera at
+    each tick boundary, so the fake yaw fed into the next call (camera stared at the floor,
+    the sent yaw flipped every tick and W did not move the player). `AntiAim::RestoreView`
+    puts the camera back on the real angles before the original CreateMove.
+  - After the fix: W with pitch Down + yaw Backward walks the same 150 units as with
+    anti-aim off, mouse look turns normally, and silent aim + anti-aim kill a bot without
+    the camera moving. Movement keys and subtick steps are rotated with the analog values.
 - [x] Debug console with per-layer diagnostics
 - [x] Menu releases / restores the SDL3 mouse correctly
 

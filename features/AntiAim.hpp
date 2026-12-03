@@ -42,6 +42,39 @@ namespace AntiAim {
     inline float g_sentYaw     = 0.f;     // for debug / third-person model angles later
     inline float g_sentPitch   = 0.f;
 
+    // ---- keeping the camera on the real angles ----
+    // At each tick boundary the game copies the finished command's view angles back into
+    // the camera (dwViewAngles). Measured with a probe: about once per tick the camera held
+    // exactly the fake yaw we sent. The next call then started from the fake angles and
+    // added the offset again, so the sent yaw flipped every tick (movement cancelled out,
+    // the player stood still) and the screen looked straight down with pitch Down.
+    // Whoever sends fake angles (anti-aim, silent aim) records them here; before the next
+    // original CreateMove the camera is put back on the real angles if it took the fake ones.
+    inline bool  g_fakeSent = false, g_savedThisCall = false;
+    inline float g_realX = 0.f, g_realY = 0.f, g_fakeX = 0.f, g_fakeY = 0.f;
+    inline volatile LONG g_restores = 0;   // debug: times the camera had to be put back
+
+    inline void SaveFake(float realX, float realY, float fakeX, float fakeY) {
+        if (!g_savedThisCall) { g_realX = realX; g_realY = realY; g_savedThisCall = true; }
+        g_fakeX = fakeX; g_fakeY = fakeY;    // the last writer's angles are what gets sent
+        g_fakeSent = true;
+    }
+
+    // Start of hkCreateMove, before the original.
+    inline void RestoreView(uintptr_t client_base) {
+        g_savedThisCall = false;
+        if (!g_fakeSent || !client_base) return;
+        g_fakeSent = false;
+        uintptr_t va = client_base + offsets::client::dwViewAngles;
+        Vector3 v = Read<Vector3>(va);
+        auto diff = [](float a, float b) { float d = fmodf(a - b + 540.f, 360.f) - 180.f; return fabsf(d); };
+        if (diff(v.x, g_fakeX) < 0.01f && diff(v.y, g_fakeY) < 0.01f) {
+            v.x = g_realX; v.y = g_realY;
+            Write<Vector3>(va, v);
+            InterlockedIncrement(&g_restores);
+        }
+    }
+
     inline float Normalize(float a) {
         if (!std::isfinite(a)) return 0.f;
         a = fmodf(a + 180.f, 360.f);
@@ -73,17 +106,78 @@ namespace AntiAim {
         }
     }
 
-    // Rotates forward/left so the player still moves relative to the real view yaw.
-    inline void FixMovement(CBaseUserCmdPB* base, float realYaw, float sentYaw) {
-        float delta = (sentYaw - realYaw) * (3.14159265f / 180.f);
-        float f = base->forwardmove, l = base->leftmove;
-        float c = cosf(delta), s = sinf(delta);
+    // ---- movement keys ----
+    constexpr uint64_t IN_FORWARD   = 1ull << 3;
+    constexpr uint64_t IN_BACK      = 1ull << 4;
+    constexpr uint64_t IN_MOVELEFT  = 1ull << 9;
+    constexpr uint64_t IN_MOVERIGHT = 1ull << 10;
+    constexpr uint64_t kMoveKeys    = IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT;
+    constexpr size_t   kCmdButtonChanged = 0x68;
+
+    struct Rot { float c, s; };
+    inline void Rotate(const Rot& r, float f, float l, float& nf, float& nl) {
         // in the sent frame, the wish direction must point the same way in world space
-        float nf =  f * c + l * s;
-        float nl = -f * s + l * c;
+        nf =  f * r.c + l * r.s;
+        nl = -f * r.s + l * r.c;
+    }
+
+    // One movement key -> the key pointing the same way in the sent frame (nearest axis).
+    inline uint64_t MapKey(const Rot& r, uint64_t key) {
+        float f = key == IN_FORWARD ? 1.f : key == IN_BACK ? -1.f : 0.f;
+        float l = key == IN_MOVELEFT ? 1.f : key == IN_MOVERIGHT ? -1.f : 0.f;
+        float nf, nl; Rotate(r, f, l, nf, nl);
+        if (fabsf(nf) >= fabsf(nl)) return nf >= 0.f ? IN_FORWARD : IN_BACK;
+        return nl >= 0.f ? IN_MOVELEFT : IN_MOVERIGHT;
+    }
+
+    inline uint64_t MapKeys(const Rot& r, uint64_t mask) {
+        uint64_t out = mask & ~kMoveKeys;
+        for (uint64_t k : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT })
+            if (mask & k) out |= MapKey(r, k);
+        return out;
+    }
+
+    // Makes the sent command move the player relative to the real view yaw.
+    //
+    // CS2 also sends the movement keys (button state + per-key subtick steps) and the steps'
+    // analog deltas; they are rotated the same way so the command never says "W" while the
+    // analog value says "back". (The player standing still with yaw Backward was a
+    // different bug: fake angles leaking into the camera, see RestoreView.)
+    inline void FixMovement(void* cmd, CBaseUserCmdPB* base, float realYaw, float sentYaw) {
+        float delta = (sentYaw - realYaw) * (3.14159265f / 180.f);
+        Rot r{ cosf(delta), sinf(delta) };
+
+        float nf, nl; Rotate(r, base->forwardmove, base->leftmove, nf, nl);
         base->forwardmove = (nf > 1.f) ? 1.f : (nf < -1.f ? -1.f : nf);
         base->leftmove    = (nl > 1.f) ? 1.f : (nl < -1.f ? -1.f : nl);
         base->has_bits |= CBASEUSERCMDPB_BITS_FORWARDMOVE | CBASEUSERCMDPB_BITS_LEFTMOVE;
+
+        // button state on the command and in its protobuf copy
+        uintptr_t c = reinterpret_cast<uintptr_t>(cmd);
+        auto* value   = reinterpret_cast<uint64_t*>(c + kCmdButtonValue);
+        auto* changed = reinterpret_cast<uint64_t*>(c + kCmdButtonChanged);
+        *value   = MapKeys(r, *value);
+        *changed = MapKeys(r, *changed);
+        if (CInButtonStatePB* pb = base->buttons_pb) {
+            pb->buttonstate1 = MapKeys(r, pb->buttonstate1);
+            pb->buttonstate2 = MapKeys(r, pb->buttonstate2);
+        }
+
+        // subtick steps: key presses/releases and analog deltas
+        int n = base->subtick_moves.current_size;
+        auto* rep = base->subtick_moves.rep;
+        if (!rep || n <= 0 || n > 64) return;
+        for (int i = 0; i < n; ++i) {
+            CSubtickMoveStep* st = rep->elements[i];
+            if (!st) continue;
+            if (st->button & kMoveKeys) st->button = MapKeys(r, st->button);
+            if (st->has_bits & (CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA)) {
+                float df, dl; Rotate(r, st->analog_forward_delta, st->analog_left_delta, df, dl);
+                st->analog_forward_delta = df;
+                st->analog_left_delta    = dl;
+                st->has_bits |= CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA;
+            }
+        }
     }
 
     // Refresh the move CRC: CCSGOInput vtable[6](input, cmd), which re-serialises the
@@ -101,8 +195,9 @@ namespace AntiAim {
             auto* base = *reinterpret_cast<CBaseUserCmdPB**>(reinterpret_cast<uintptr_t>(cmd) + kCmdBase);
             if (!base || !base->viewangles) return false;
 
-            float realYaw = base->viewangles->y;
-            float yaw     = Normalize(realYaw + yawOut);
+            float realYaw   = base->viewangles->y;
+            float realPitch = base->viewangles->x;
+            float yaw       = Normalize(realYaw + yawOut);
 
             if (std::isfinite(pitchOut)) base->viewangles->x = pitchOut; // NaN = keep real pitch
             base->viewangles->y = yaw;
@@ -110,10 +205,11 @@ namespace AntiAim {
             base->has_bits |= CBASEUSERCMDPB_BITS_VIEWANGLES;
 
             StripViewDeltas(base);
-            FixMovement(base, realYaw, yaw);
+            FixMovement(cmd, base, realYaw, yaw);
 
             g_sentPitch = base->viewangles->x;
             g_sentYaw   = yaw;
+            SaveFake(realPitch, realYaw, g_sentPitch, g_sentYaw);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return false;
         }

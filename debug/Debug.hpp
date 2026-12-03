@@ -122,9 +122,9 @@ namespace Debug {
                       Visibility::g_checked.load(), Visibility::g_visible.load(),
                       Visibility::g_lastRun.load() ? (unsigned long long)vis_age : 0ULL);
         }
-        Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f  |  aimbot=%s%s aimed_ticks=%ld target=%d",
+        Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f  view_restores=%ld  |  aimbot=%s%s aimed_ticks=%ld target=%d",
                   g_cfg.aa_enabled ? "on" : "off", AntiAim::g_active ? "yes" : "no",
-                  AntiAim::g_sentPitch, AntiAim::g_sentYaw,
+                  AntiAim::g_sentPitch, AntiAim::g_sentYaw, (long)AntiAim::g_restores,
                   g_cfg.aimbot_enabled ? "on" : "off", g_cfg.aimbot_silent ? " (silent)" : "",
                   (long)Aimbot::g_aimTicks, Aimbot::g_target);
         Log::Info("input: %s  focused=%s  lmb=%s (msg presses %u)  delete presses %u",

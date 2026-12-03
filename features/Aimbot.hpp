@@ -147,7 +147,7 @@ namespace Aimbot {
     inline void FixMoveSeh(void* cmd, float realYaw, float sentYaw) {
         __try {
             auto* base = *reinterpret_cast<CBaseUserCmdPB**>(reinterpret_cast<uintptr_t>(cmd) + AntiAim::kCmdBase);
-            if (base) AntiAim::FixMovement(base, realYaw, sentYaw);
+            if (base) AntiAim::FixMovement(cmd, base, realYaw, sentYaw);
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
 
@@ -190,7 +190,7 @@ namespace Aimbot {
 
         float realYaw = 0.f;
         if (!WriteCmdSeh(cmd, aim, realYaw)) return false;
-        if (g_cfg.aimbot_silent) FixMoveSeh(cmd, realYaw, aim.y);
+        if (g_cfg.aimbot_silent) { FixMoveSeh(cmd, realYaw, aim.y); AntiAim::SaveFake(view.x, view.y, aim.x, aim.y); }
         else                     Write<Vector3>(client_base + offsets::client::dwViewAngles, aim);
         AntiAim::RefreshCrc(input, cmd);
 

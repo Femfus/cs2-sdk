@@ -41,6 +41,7 @@ namespace CreateMove {
 
     inline void* __fastcall hkCreateMove(void* input, int slot, void* cmd) {
         InterlockedIncrement(&g_ticks);
+        AntiAim::RestoreView(Offsets::ClientBase());   // undo fake angles the game copied into the camera
         // profiler (ROADMAP O1): "tick" = our own work per CreateMove, the game's excluded
         PROFILE_ZONE_PTR(pzTick, "tick",      "game");
         PROFILE_ZONE_PTR(pzBhop, "bhop",      "game");
