@@ -238,8 +238,56 @@ before planning those. Signatures named below all still match the current build.
 - [ ] Hit sound, hit markers and a hit / damage log (game event)
 - [ ] Auto-accept matchmaking, rank reveal on the scoreboard
 - [ ] Auto pistol (fire semi-automatic weapons while holding the button) [R1 / usercmd buttons]
-- [ ] **Skin changer**: paint kits, knives, gloves, agents (`FRAMESTAGENOTIFY`, `REGENERATEWEAPONSKINS`, `EQUIPITEMINLOADOUT` all match)
+- [ ] Skin changer: moved to its own section, **Skins** (below).
 - [ ] Config: autoload a chosen profile on inject; save keybinds with profiles [R6]
+
+### Skins (own "Skins" tab)
+Everything here is **client-side only**: you see the items, the server and other players
+don't. The game's item coordinator (GC) owns the real inventory, so nothing is actually
+added to the Steam account, and nothing can be traded, sold or kept after a restart
+unless the SDK re-applies it.
+
+**Approach:** add fake items to the local inventory, then let the game's own loadout and
+rendering code do the rest. That's one mechanism for every item type, instead of patching
+models, materials and the HUD per type.
+- [ ] **S0. Research spike: inventory internals** (do this first; everything below uses it)
+  - Find the local inventory (`CCSPlayerInventory`) and its shared-object cache (`GETSOCACHE_PATTERN` matches).
+  - Learn how a `CEconItem` is created and added to that cache, and how the game equips one
+    (`EQUIPITEMINLOADOUT_PATTERN` matches).
+  - Confirm `REGENERATEWEAPONSKINS_PATTERN` refreshes the weapons you hold after a change.
+  - Item definitions: read the game's `items_game.txt` data (through the game's item schema in
+    memory, not a bundled copy) so every name, paint kit, rarity and icon is always current.
+- [ ] **S1. Item database and picker**
+  - Search box + filters (type, weapon, rarity, collection), icons from the game's own item images.
+  - Per-item options where they apply: wear (float), seed (pattern), StatTrak™ + count,
+    name tag, souvenir.
+  - Favourites and "recently added".
+- [ ] **S2. Weapon skins**
+  - Any paint kit on any weapon, per team (T / CT loadouts can differ).
+  - Stickers (up to 5 slots, with wear / position where CS2 allows) and keychains / charms.
+  - Applied via `FRAMESTAGENOTIFY` + `REGENERATEWEAPONSKINS` so the change shows on the
+    first frame and survives weapon drops / pickups and round restarts.
+- [ ] **S3. Knives**
+  - Any knife model + its paint kit. Needs the model swap (`CHANGEMODEL_PATTERN`,
+    `SETMESHGROUPMASK_PATTERN`) on both the viewmodel and the world model.
+  - Correct inspect / draw animations per knife (each model has its own sequences).
+- [ ] **S4. Gloves**: glove model + paint kit, applied to the arms model.
+- [ ] **S5. Player models (agents)**: any agent per team (`GETPLAYERMODEL_PATTERN` matches),
+  with patches.
+- [ ] **S6. Profile items**: medals, coins and pins (shown on your scoreboard / profile
+  card), music kits, graffiti, profile flair.
+- [ ] **S7. Cases (local unbox)**
+  - Every case and capsule appears in the inventory and can be "opened" **without a key**.
+  - It plays the game's own unbox animation and the result is picked with the case's real
+    drop odds, then added as a local item (S1).
+  - It's a simulation: no key is used, nothing is bought, nothing is sent to the GC, and the
+    item disappears on restart like every other local item.
+  - Out of scope: announcing a local unbox in chat or any other way that makes other players
+    think it's real.
+- [ ] **S8. Persistence**
+  - The local inventory is saved as its own file (`%APPDATA%\MollySDK\inventory.json`),
+    separate from config profiles, and re-applied on inject and on map change.
+  - Export / import, so a loadout can be shared.
 
 ### Exploits (mostly troll)
 For community and `-insecure` servers. All of these change what you send to the server, so
@@ -270,6 +318,7 @@ they're the easiest to spot; several need research before they're planned.
 Decide R10 first.
 
 - [x] Tab layout: Rage / Legit / Visuals / World / Misc / Lua
+- [ ] Skins tab (item picker with icons, search and filters; see Skins in Phase 3)
 - [x] Config profile list (Misc tab)
 - [ ] Keybind widget (hold / toggle / always) for every feature [R6]
 - [ ] Sidebar navigation with icons once tabs outgrow the top bar
