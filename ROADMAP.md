@@ -155,17 +155,17 @@ Each item says what's wrong with the current way and what replaces it.
   every frame.
 - **Unblocks:** everything on the World tab.
 
-### R9. Signature and dead-code cleanup `[ ]`
-- `offsets/patterns.hpp` has 156 signatures from cspatterns.dev. Checked offline: 155
-  still match exactly once and `CALCVIEWMODEL_PATTERN` matches nothing (delete it).
+### R9. Signature and dead-code cleanup `[~]`
+- `offsets/patterns.hpp` has 155 signatures from cspatterns.dev. All still match exactly
+  once (checked offline); the one that matched nothing (`CALCVIEWMODEL_PATTERN`) is deleted.
   "Matches once" doesn't prove it's the named function: only CreateMove, OverrideView,
   TraceShape and the trace manager are actually verified and used. Move a signature into
   a verified resolver (as `offsets/Runtime.hpp` does) when a feature first needs it.
-- Unused globals: `dwViewRender`, `dwGlowManager` (`offsets/offsets.hpp`).
-- Dead files: `memory/PatternScan.hpp` (replaced by `memory/Pattern.hpp`) and `sdk.hpp`
-  (included by nothing).
-- `features/ThirdPerson.hpp` comments still say "build 14201". Re-word them to the build
-  scheme used everywhere else.
+- [x] Unused globals `dwViewRender`, `dwGlowManager` removed.
+- [x] `features/ThirdPerson.hpp` comments said "build 14201"; that's the same build written
+  as a patch number (1.42.0.1). Re-worded to "build 2000951" like everywhere else.
+- [ ] Dead files: `memory/PatternScan.hpp` (replaced by `memory/Pattern.hpp`) and `sdk.hpp`
+  (included by nothing). Deleting files is blocked for Claude here: delete them yourself.
 
 ### R10. Menu on the menu SDK `[ ]` (your call)
 - **Now:** stock ImGui widgets with a custom theme and hand-set widths. Every Phase 4

@@ -14,11 +14,9 @@ namespace offsets {
     namespace client {
         inline uintptr_t dwViewMatrix             = 0x25643D0; // Matrix4x4 (view-projection, 16 floats)
         inline uintptr_t dwViewAngles             = 0x2574BE8; // dwCSGOInput + 0x688
-        inline uintptr_t dwViewRender             = 0x2564D98; // unused, not scanned
         inline uintptr_t dwLocalPlayerPawn        = 0x255EAB8; // fallback only, see GetLocalPawn()
         inline uintptr_t dwLocalPlayerController  = 0x2536300;
         inline uintptr_t dwEntityList             = 0x27145B0;
-        inline uintptr_t dwGlowManager            = 0x255B110; // unused, not scanned
         inline uintptr_t dwCSGOInput              = 0x2574560;
     }
 

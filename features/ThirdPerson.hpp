@@ -19,9 +19,9 @@
 #include "EntityList.hpp"
 
 // ============================================================================
-// Third-person camera (CS2 build 14201)
+// Third-person camera (CS2 build 2000951 / 1.42.0.1)
 //
-// How it works (all checked against the 14201 client.dll bytes):
+// How it works (all checked against the build 2000951 client.dll bytes):
 //   * CCSGOInput (static object at client+dwCSGOInput) has a per-slot block
 //     (stride 0x928, slot 0 at the start of the object):
 //        +0x229 bool   m_bInThirdPerson
@@ -33,7 +33,7 @@
 //   * ClientModeShared::OverrideView (called from ClientModeCSNormal::OverrideView,
 //     which we hook) checks the bool. If it is set, it reads +0x230..+0x238 and moves
 //     CViewSetup's origin back along the camera direction by the distance.
-//   * The local pawn's draw check (client+0xB16FE0 on 14201) draws the local model
+//   * The local pawn's draw check (client+0xB16FE0 on build 2000951) draws the local model
 //     only while that same bool is set. So the bool is what makes the model show.
 //   * Without sv_cheats, CAM_Think clears the bool every frame. So we set it again in
 //     every OverrideView call, right before the game reads it.
@@ -59,7 +59,7 @@ namespace ThirdPerson {
     inline bool (*g_modelAnglesProvider)(Vector3& out) = nullptr;
 
     namespace detail {
-        // signatures (byte-verified unique in 14201 client.dll)
+        // signatures (byte-verified unique in build 2000951 client.dll)
         // `thirdperson` concommand body, from `mov r8,[CCSGOInput*]` to the pawn vcall
         inline constexpr const char* kSigTpCmd =
             "4C 8B 05 ? ? ? ? 41 8B 80 ? ? ? ? 85 C0 74 ? FF C8 48 63 C8 49 8B 80 ? ? ? ? "
@@ -267,7 +267,7 @@ namespace ThirdPerson {
         if (g_input + o_viewAng != g_client + offsets::client::dwViewAngles)
             Log::Warn("[tp] input+0x%X != client+dwViewAngles: offsets.hpp may be stale", o_viewAng);
 
-        // 2) OverrideView (ClientModeCSNormal vtable[16] on 14201)
+        // 2) OverrideView (ClientModeCSNormal vtable[16] on build 2000951)
         uintptr_t ov = Pattern::Find("client.dll", OVERRIDEVIEW_PATTERN);
         if (!ov || !FindIn(ov, 0x120, kSigOvBody)) {
             Log::Error("[tp] OverrideView %s: third person disabled", ov ? "body check failed" : "not found");
