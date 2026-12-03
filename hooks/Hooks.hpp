@@ -45,38 +45,40 @@ namespace Hooks {
     inline tGetFlag  pGetGrab    = nullptr;
     inline tCursorFn pCursorVis  = nullptr;
 
-    // What the game had before the menu opened, and what it asked for while it was open
-    inline bool g_savedRel = false, g_savedGrab = false, g_savedVisible = true;
-    inline int  g_wantRel = -1, g_wantHidden = -1; // -1 = game made no request
+    // Real SDL window, cached from the game's own calls (never null once seen).
+    // Default saved state to "in game" (relative on) so a restore can never freeze look.
+    inline void* g_sdlWindow   = nullptr;
+    inline bool  g_savedRel    = true;
 
     bool __cdecl hkSetRelMouse(void* window, bool enabled) {
-        if (Menu::g_open) { g_wantRel = enabled; enabled = false; }
+        if (window) g_sdlWindow = window;        // guaranteed-correct window handle
+        if (!Menu::g_open) g_savedRel = enabled;  // track what the game actually wants
+        if (Menu::g_open) enabled = false;        // keep the cursor free while the menu is up
         return oSetRelMouse(window, enabled);
     }
     bool __cdecl hkHideCursor() {
-        if (Menu::g_open) { g_wantHidden = 1; return true; }
+        if (Menu::g_open) return true;            // ignore the game hiding the cursor while open
         return oHideCursor();
     }
 
-    // Release the mouse to the menu, or put the game's own mouse state back
+    inline void* SdlWindow() {
+        return g_sdlWindow ? g_sdlWindow : (pGetFocus ? pGetFocus() : nullptr);
+    }
+
+    // Release the mouse to the menu, or hand it straight back to the game.
     inline void ApplyMenuMouseState(bool menuOpen) {
-        void* win = pGetFocus ? pGetFocus() : nullptr;
+        void* win = SdlWindow();
         if (!win) return;
         if (menuOpen) {
-            g_savedRel     = pGetRel    ? pGetRel(win)  : false;
-            g_savedGrab    = pGetGrab   ? pGetGrab(win) : false;
-            g_savedVisible = pCursorVis ? pCursorVis()  : true;
-            g_wantRel = g_wantHidden = -1;
             if (oSetRelMouse) oSetRelMouse(win, false);
             if (pSetGrab)     pSetGrab(win, false);
             if (pShowCursor)  pShowCursor();
         } else {
-            bool rel     = g_wantRel    >= 0 ? g_wantRel != 0    : g_savedRel;
-            bool visible = g_wantHidden >= 0 ? g_wantHidden == 0 : g_savedVisible;
-            if (oSetRelMouse) oSetRelMouse(win, rel);
-            if (pSetGrab)     pSetGrab(win, g_savedGrab);
-            if (visible) { if (pShowCursor) pShowCursor(); }
-            else         { if (oHideCursor) oHideCursor(); }
+            // restore what the game wants; default (true) can never leave look frozen
+            if (oSetRelMouse) oSetRelMouse(win, g_savedRel);
+            if (pSetGrab)     pSetGrab(win, g_savedRel);
+            if (g_savedRel) { if (oHideCursor) oHideCursor(); }
+            else            { if (pShowCursor) pShowCursor(); }
         }
     }
 
@@ -173,9 +175,8 @@ namespace Hooks {
         if (Menu::g_open != s_prevOpen) {
             s_prevOpen = Menu::g_open;
             ApplyMenuMouseState(Menu::g_open);
-            Log::Info("menu %s  (sdl window=%p)  game mouse state: rel=%d grab=%d cursor_visible=%d  game_requested rel=%d hidden=%d",
-                      Menu::g_open ? "opened" : "closed", pGetFocus ? pGetFocus() : nullptr,
-                      g_savedRel, g_savedGrab, g_savedVisible, g_wantRel, g_wantHidden);
+            Log::Info("menu %s  (sdl window=%p)  restore_rel=%d",
+                      Menu::g_open ? "opened" : "closed", g_sdlWindow, g_savedRel);
         }
         ImGui::GetIO().MouseDrawCursor = Menu::g_open;
 
