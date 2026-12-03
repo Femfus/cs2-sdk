@@ -114,7 +114,27 @@ Each item says what's wrong with the current way and what replaces it.
   aim-punch service before planning RCS.
 - **Unblocks:** per-weapon settings, hitbox selection, RCS, triggerbot, ragebot.
 
-### R2. Bones and hitboxes by name `[ ]`
+### R2. Bones and hitboxes by name `[x]`
+- **Status (2026-12-03):** done and tested in game (Inferno, offline with bots).
+  `features/Skeleton.hpp` reads each player model's bone names once per model and maps
+  name -> index (`head_0`, `neck_0`, `spine_3`..`spine_1`, `pelvis`, arms, legs, ankles;
+  case-insensitive). Path: node -> `CModelState::m_hModel` (schema, node+0x1E0) -> CModel;
+  names `+0x168`, count `+0x178`, parents `+0x180`. `Skeleton::Init` re-reads those
+  displacements from the game's GetBoneName / GetBoneParent at injection and checks the
+  handle offset against LookupBone (client+0xAB4E70); if any check fails it logs a warning
+  and falls back to the old indices. Cache: 16 models keyed by CModel* (re-checked against
+  name array + bone count), cleared when the local pawn changes (map load), shared by the
+  render and game threads under an SRW lock. Logged in game: two agent models (94 and 86
+  bones), 18/18 names found, head_0=7 neck_0=6 spine_3=5 pelvis=1 ankle_R=22,
+  parent(head_0)=neck_0; self-test `skeleton: models=2 all named bones found`. Skeleton ESP
+  lines follow the bodies; the silent aimbot still lands headshots.
+  Hitboxes: CModel +0x70/+0x78 meshes, per mesh the sets at +0x168 (0x48 stride), set
+  "cstrike" (same in every mesh/LOD) with 19 CHitBox (0x70 stride): head_0, neck_0, pelvis,
+  spine_0..3, legs, ankles, hands, arms. All shape type 2 (capsule); min/max are the two
+  capsule end points in bone space (rotated by the bone quaternion they wrap the body,
+  checked with the PAGE UP debug draw); groups 1 head, 2 chest, 3 stomach, 4/5 left/right
+  arm, 6/7 left/right leg, 8 neck. `m_nHitboxSet` (node+0x3FC) was 0.
+  `Skeleton::HitboxPoints(pawn, ...)` returns world-space capsules for multipoint later.
 - **Now:** hardcoded bone indices ("HEAD was 6, it is 7 now") and a bone array offset
   from community posts. One model change breaks the skeleton, the aim point and the box
   fallback together.
@@ -469,7 +489,7 @@ CreateMove.
   `Offsets::Resolve()`.
 
 ### Render thread (Present)
-- [ ] **O5. Bone reads in one block.** `GetBonePos` re-reads the scene node and the
+- [x] **O5. Bone reads in one block.** Done with R2: `Skeleton::ReadBones` copies the bone array up to the highest named bone (23 x 0x20 bytes) in one read per player. `GetBonePos` re-reads the scene node and the
   bone-array pointer for every bone and reads x/y/z separately: 5 reads per bone, 18
   bones per player, plus the aimbot's head read.
   - Read the array pointer once per player and copy bones 0..23 (768 bytes) with one
