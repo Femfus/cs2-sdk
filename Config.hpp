@@ -37,6 +37,12 @@ struct Config {
     int   bhop_key          = 0x20;   // VK_SPACE (hold)
     bool  aimbot_draw_fov   = true;   // FOV circle at crosshair
     float aimbot_fov_col[4] = { 1.f, 1.f, 1.f, 0.35f };
+
+    // ---- Third person ----
+    bool  thirdperson_enabled = false;
+    int   thirdperson_key     = 0x56;   // 'V' toggles while enabled
+    float thirdperson_dist    = 120.f;  // camera distance in units
+
 };
 
 inline Config g_cfg;

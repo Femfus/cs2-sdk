@@ -38,6 +38,8 @@ Most combat and movement features depend on these.
 - [ ] Offscreen arrows for enemies outside the FOV
 - [ ] Grenade trajectory prediction
 
+- [x] Third person (game's own camera mode via OverrideView, with wall collision)
+
 ### Movement
 - [x] Bhop (per-frame, client.dll `jump` button gated on `FL_ONGROUND`)
 - [ ] **Sub-tick bhop**: jump on the exact landing sub-tick via `CSubtickMoveStep` in CreateMove instead of spamming jump input

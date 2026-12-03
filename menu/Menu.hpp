@@ -211,6 +211,18 @@ namespace Menu {
         ImGui::SameLine(0.f, 24.f);
         ImGui::ColorEdit4("Team##g",  g_cfg.glow_col_team,  ImGuiColorEditFlags_NoInputs);
         ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        SectionLabel("Local player");
+        ImGui::Checkbox("Third person", &g_cfg.thirdperson_enabled);
+        ImGui::BeginDisabled(!g_cfg.thirdperson_enabled);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderFloat("Distance", &g_cfg.thirdperson_dist, 50.f, 300.f, "%.0f");
+        SectionLabel("Press V to toggle in game");
+        ImGui::EndDisabled();
         ImGui::Spacing();
     }
 

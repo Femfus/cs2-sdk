@@ -14,6 +14,7 @@
 #include "../features/Aimbot.hpp"
 #include "../features/Visuals.hpp"
 #include "../features/Movement.hpp"
+#include "../features/ThirdPerson.hpp"
 #include "../memory/Memory.hpp"
 #include "../offsets/offsets.hpp"
 
@@ -172,6 +173,7 @@ namespace Hooks {
 
         // menu toggle: release / recapture the mouse on state change
         Menu::HandleToggle();
+        ThirdPerson::Tick(Menu::g_open);
         static bool s_prevOpen = false;
         if (Menu::g_open != s_prevOpen) {
             s_prevOpen = Menu::g_open;
@@ -295,6 +297,7 @@ namespace Hooks {
                 else Log::Info("GetRawInputData hooked @ %p", f);
             }
         }
+        if (!ThirdPerson::Install()) Log::Warn("third person unavailable");
         st = MH_EnableHook(MH_ALL_HOOKS);
         if (st != MH_OK) Log::Error("MH_EnableHook: %s", MH_StatusToString(st));
 
@@ -308,6 +311,7 @@ namespace Hooks {
         ApplyMenuMouseState(false);
         if (g_client_base) Glow::ClearAll(g_client_base);
         Movement::Release(g_client_base);   // never leave jump stuck down after eject
+        ThirdPerson::Shutdown();
         MH_DisableHook(MH_ALL_HOOKS);
         MH_Uninitialize();
         if (g_ImGuiInit) {
