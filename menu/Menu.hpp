@@ -127,6 +127,115 @@ namespace Menu {
         ImGui::PopStyleColor();
     }
 
+    inline void ComingSoon(const char* what) {
+        ImGui::Spacing();
+        SectionLabel(what);
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Planned - see ROADMAP.md");
+    }
+
+    // ---- Rage ----
+    inline void TabRage() {
+        ComingSoon("Ragebot");
+        ImGui::BulletText("Hitscan + multipoint");
+        ImGui::BulletText("Autowall / penetration");
+        ImGui::BulletText("Auto-stop, auto-scope");
+    }
+
+    // ---- Legit (current aimbot) ----
+    inline void TabLegit() {
+        ImGui::Spacing();
+        SectionLabel("Aimbot");
+        ImGui::Checkbox("Enable aimbot", &g_cfg.aimbot_enabled);
+        ImGui::BeginDisabled(!g_cfg.aimbot_enabled);
+        ImGui::Checkbox("Team check", &g_cfg.aimbot_team_check);
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderFloat("FOV",    &g_cfg.aimbot_fov,    1.f, 45.f, "%.1f deg");
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderFloat("Smooth", &g_cfg.aimbot_smooth, 1.f, 20.f, "%.1f");
+        ImGui::Checkbox("Draw FOV circle", &g_cfg.aimbot_draw_fov);
+        ImGui::SameLine(0.f, 16.f);
+        ImGui::ColorEdit4("##fovcol", g_cfg.aimbot_fov_col,
+                          ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+        SectionLabel("Hold left mouse button to aim");
+        ImGui::EndDisabled();
+        ImGui::Spacing();
+    }
+
+    // ---- Visuals (ESP + Glow) ----
+    inline void TabVisuals() {
+        ImGui::Spacing();
+        SectionLabel("Player ESP");
+        ImGui::Checkbox("Enable ESP", &g_cfg.esp_enabled);
+        ImGui::BeginDisabled(!g_cfg.esp_enabled);
+
+        ImGui::Checkbox("Boxes", &g_cfg.esp_boxes);
+        if (g_cfg.esp_boxes) {
+            ImGui::Indent();
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::Combo("Style", &g_cfg.esp_box_style, "Full\0Cornered\0");
+            if (g_cfg.esp_box_style == 1) {
+                ImGui::SetNextItemWidth(200.f);
+                ImGui::SliderFloat("Corner length", &g_cfg.esp_box_corner, 0.05f, 0.5f, "%.2f");
+            }
+            ImGui::Checkbox("Outer border", &g_cfg.esp_box_outline);
+            ImGui::SameLine(0.f, 16.f);
+            ImGui::Checkbox("Inner border", &g_cfg.esp_box_inline);
+            ImGui::Unindent();
+        }
+
+        ImGui::Checkbox("Skeleton",   &g_cfg.esp_skeleton);
+        ImGui::Checkbox("Health bar", &g_cfg.esp_health_bar);
+        ImGui::Checkbox("Armor bar",  &g_cfg.esp_armor_bar);
+        ImGui::Checkbox("Names",      &g_cfg.esp_name);
+
+        ImGui::Spacing();
+        SectionLabel("Colors");
+        ImGui::ColorEdit4("Enemy", g_cfg.esp_col_enemy, ImGuiColorEditFlags_NoInputs);
+        ImGui::SameLine(0.f, 24.f);
+        ImGui::ColorEdit4("Team",  g_cfg.esp_col_team,  ImGuiColorEditFlags_NoInputs);
+        ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        SectionLabel("Glow");
+        ImGui::Checkbox("Enable glow", &g_cfg.glow_enabled);
+        ImGui::BeginDisabled(!g_cfg.glow_enabled);
+        ImGui::Checkbox("Include teammates", &g_cfg.glow_team);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderInt("Range", &g_cfg.glow_range, 50, 1000);
+        ImGui::ColorEdit4("Enemy##g", g_cfg.glow_col_enemy, ImGuiColorEditFlags_NoInputs);
+        ImGui::SameLine(0.f, 24.f);
+        ImGui::ColorEdit4("Team##g",  g_cfg.glow_col_team,  ImGuiColorEditFlags_NoInputs);
+        ImGui::EndDisabled();
+        ImGui::Spacing();
+    }
+
+    // ---- World ----
+    inline void TabWorld() {
+        ComingSoon("World");
+        ImGui::BulletText("Dropped weapon / grenade / bomb ESP");
+        ImGui::BulletText("Sound indicator circles");
+        ImGui::BulletText("Grenade trajectory");
+    }
+
+    // ---- Misc ----
+    inline void TabMisc() {
+        ComingSoon("Misc");
+        ImGui::BulletText("Sub-tick bhop");
+        ImGui::BulletText("Config save / load");
+        ImGui::BulletText("Watermark, FPS/ping");
+    }
+
+    // ---- Lua ----
+    inline void TabLua() {
+        ComingSoon("Lua (LuaJIT)");
+        ImGui::BulletText("Script list + reload");
+        ImGui::BulletText("Render / event API bindings");
+    }
+
     inline void Render() {
         if (!g_open) return;
 
@@ -142,56 +251,12 @@ namespace Menu {
         ImGui::Spacing();
 
         if (ImGui::BeginTabBar("##tabs")) {
-            if (ImGui::BeginTabItem("ESP")) {
-                ImGui::Spacing();
-                ImGui::Checkbox("Enable ESP", &g_cfg.esp_enabled);
-                ImGui::BeginDisabled(!g_cfg.esp_enabled);
-                ImGui::Checkbox("Corner boxes", &g_cfg.esp_boxes);
-                ImGui::Checkbox("Skeleton",     &g_cfg.esp_skeleton);
-                ImGui::Checkbox("Health bar",   &g_cfg.esp_health_bar);
-                ImGui::Checkbox("Names",        &g_cfg.esp_name);
-                ImGui::Spacing();
-                SectionLabel("Colors");
-                ImGui::ColorEdit4("Enemy", g_cfg.esp_col_enemy, ImGuiColorEditFlags_NoInputs);
-                ImGui::SameLine(0.f, 24.f);
-                ImGui::ColorEdit4("Team",  g_cfg.esp_col_team,  ImGuiColorEditFlags_NoInputs);
-                ImGui::EndDisabled();
-                ImGui::Spacing();
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Glow")) {
-                ImGui::Spacing();
-                ImGui::Checkbox("Enable glow", &g_cfg.glow_enabled);
-                ImGui::BeginDisabled(!g_cfg.glow_enabled);
-                ImGui::Checkbox("Include teammates", &g_cfg.glow_team);
-                ImGui::SetNextItemWidth(220.f);
-                ImGui::SliderInt("Range", &g_cfg.glow_range, 50, 1000);
-                ImGui::Spacing();
-                SectionLabel("Colors");
-                ImGui::ColorEdit4("Enemy", g_cfg.glow_col_enemy, ImGuiColorEditFlags_NoInputs);
-                ImGui::SameLine(0.f, 24.f);
-                ImGui::ColorEdit4("Team",  g_cfg.glow_col_team,  ImGuiColorEditFlags_NoInputs);
-                ImGui::EndDisabled();
-                ImGui::Spacing();
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Aimbot")) {
-                ImGui::Spacing();
-                ImGui::Checkbox("Enable aimbot", &g_cfg.aimbot_enabled);
-                ImGui::BeginDisabled(!g_cfg.aimbot_enabled);
-                ImGui::Checkbox("Team check", &g_cfg.aimbot_team_check);
-                ImGui::SetNextItemWidth(220.f);
-                ImGui::SliderFloat("FOV",    &g_cfg.aimbot_fov,    1.f, 45.f, "%.1f deg");
-                ImGui::SetNextItemWidth(220.f);
-                ImGui::SliderFloat("Smooth", &g_cfg.aimbot_smooth, 1.f, 20.f, "%.1f");
-                ImGui::Checkbox("Draw FOV circle", &g_cfg.aimbot_draw_fov);
-                ImGui::SameLine(0.f, 16.f);
-                ImGui::ColorEdit4("##fovcol", g_cfg.aimbot_fov_col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
-                SectionLabel("Hold left mouse button to aim");
-                ImGui::EndDisabled();
-                ImGui::Spacing();
-                ImGui::EndTabItem();
-            }
+            if (ImGui::BeginTabItem("Rage"))    { TabRage();   ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Legit"))   { TabLegit();  ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Visuals")) { TabVisuals();ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("World"))   { TabWorld();  ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Misc"))    { TabMisc();   ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Lua"))     { TabLua();    ImGui::EndTabItem(); }
             ImGui::EndTabBar();
         }
 

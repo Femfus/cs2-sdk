@@ -37,19 +37,27 @@ namespace ESP {
             if (!W2S(foot, s_foot, vm, sw, sh)) continue;
             if (!W2S(head, s_head, vm, sw, sh)) continue;
 
+            float height = s_foot.y - s_head.y;
+            float width  = height * 0.5f;
+            float bx = s_head.x - width * 0.5f;
+
             // ---- box ----
             if (g_cfg.esp_boxes) {
-                float height = s_foot.y - s_head.y;
-                float width  = height * 0.5f;
-                Draw::BoxCorner(s_head.x - width * 0.5f, s_head.y, width, height, ic);
+                Draw::BoxStyled(bx, s_head.y, width, height, ic,
+                                g_cfg.esp_box_style, g_cfg.esp_box_corner,
+                                g_cfg.esp_box_outline, g_cfg.esp_box_inline);
             }
 
             // ---- health bar ----
             if (g_cfg.esp_health_bar) {
-                float height = s_foot.y - s_head.y;
-                float width  = height * 0.5f;
                 int hp = Read<int32_t>(ent + EO::m_iHealth);
-                Draw::HealthBar(s_head.x - width * 0.5f, s_head.y, height, hp);
+                Draw::HealthBar(bx, s_head.y, height, hp);
+            }
+
+            // ---- armor bar ----
+            if (g_cfg.esp_armor_bar) {
+                int armor = Read<int32_t>(ent + EO::m_ArmorValue);
+                if (armor > 0) Draw::ArmorBar(bx, s_head.y, width, height, armor);
             }
 
             // ---- skeleton ----

@@ -26,6 +26,7 @@ namespace offsets {
         constexpr uintptr_t m_angEyeAngles    = 0x3642; // QAngle  — C_CSPlayerPawn
         constexpr uintptr_t m_bDormant        = 0xED;   // bool
         constexpr uintptr_t m_lifeState       = 0x348;  // uint8 (0 = alive)
+        constexpr uintptr_t m_ArmorValue      = 0x1F00; // int32 — C_CSPlayerPawn
     }
 
 } // namespace offsets

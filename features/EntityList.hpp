@@ -47,6 +47,7 @@ namespace EO { // entity offsets (a2x/cs2-dumper client_dll.hpp, 2026-12-03)
     constexpr uintptr_t m_iHealth        = 0x34C;
     constexpr uintptr_t m_iTeamNum       = 0x3E7;
     constexpr uintptr_t m_lifeState      = 0x354;  // 0 = alive
+    constexpr uintptr_t m_ArmorValue     = 0x1F00; // int32 — C_CSPlayerPawn
     constexpr uintptr_t m_pGameSceneNode = 0x330;  // CGameSceneNode*
     // C_BaseModelEntity
     constexpr uintptr_t m_vecViewOffset  = 0xF60;

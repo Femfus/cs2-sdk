@@ -6,8 +6,13 @@ struct Config {
     // ---- ESP ----
     bool  esp_enabled       = false;
     bool  esp_boxes         = true;
+    int   esp_box_style     = 1;      // 0 = full, 1 = cornered
+    float esp_box_corner    = 0.25f;  // corner length as fraction of side (cornered only)
+    bool  esp_box_outline   = true;   // outer black border
+    bool  esp_box_inline    = true;   // inner black border
     bool  esp_skeleton      = true;
     bool  esp_health_bar    = true;
+    bool  esp_armor_bar     = true;
     bool  esp_name          = false;
     float esp_col_enemy[4]  = { 1.f, 0.20f, 0.20f, 1.f };
     float esp_col_team[4]   = { 0.20f, 0.60f, 1.f,  1.f };

@@ -27,9 +27,14 @@ Most combat and movement features depend on these.
 ## Phase 2 — Features
 
 ### Visuals
+- [x] Box ESP: full / cornered dropdown, corner-length slider, inner + outer borders
+- [x] Health bar + armor bar
+- [x] Skeleton ESP
+- [ ] Weapon icon + name (needs an icon-font atlas)
+- [ ] ESP: distance, ammo, helmet, defuser, flashed/scoped/zoomed flags
 - [ ] **Chams**: material override on player models (visible / through-wall layers, flat & glow materials)
-- [ ] ESP: distance, weapon name, armour/helmet, defuser, flashed/scoped flags
 - [ ] Dropped weapon / grenade / bomb ESP
+- [ ] **Sound indicator circles**: expanding rings on footsteps/shots — needs a sound-event hook (reverse the sound system); committed to the proper implementation
 - [ ] Offscreen arrows for enemies outside the FOV
 - [ ] Grenade trajectory prediction
 
@@ -52,6 +57,8 @@ Most combat and movement features depend on these.
 
 ## Phase 3 — UI/UX
 
+- [x] Tab layout: Rage / Legit / Visuals / World / Misc / Lua
+- [ ] Aimbot QoL: don't aim while holding a grenade (weapon-aware target skip); offsets already gathered (weapon services 0x12F0, active weapon 0x60, item def index via attr manager)
 - [ ] Sidebar navigation with icons instead of top tabs once the tab count grows
 - [ ] Keybind widget (hold / toggle / always) for every feature
 - [ ] Search box for settings
