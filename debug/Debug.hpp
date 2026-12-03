@@ -2,6 +2,7 @@
 #include <cmath>
 #include "Log.hpp"
 #include "../menu/Menu.hpp"
+#include "../features/Movement.hpp"
 #include "../memory/Memory.hpp"
 #include "../offsets/offsets.hpp"
 #include "../math/W2S.hpp"
@@ -96,6 +97,10 @@ namespace Debug {
         Log::Info("fps=%d  res=%dx%d  menu=%s", fps, sw, sh, Menu::g_open ? "open" : "closed");
         Log::Info("entlist=%p  controllers=%d  pawns=%d  alive_others=%d  enemies=%d",
                   (void*)list, controllers, pawns, alive, enemies);
+        Log::Info("bhop=%s  on_ground=%s  want_jump=%s",
+                  g_cfg.bhop_enabled ? "on" : "off",
+                  Movement::OnGround(local_pawn) ? "yes" : "no",
+                  Movement::WantJump(local_pawn) ? "yes" : "no");
         Log::Info("local_pawn=%p  hp=%d  life=%d  team=%d  in_ctrl_list=%s  origin=(%.0f %.0f %.0f)",
                   (void*)local_pawn,
                   local_pawn ? Read<int32_t>(local_pawn + EO::m_iHealth) : 0,

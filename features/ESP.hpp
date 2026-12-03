@@ -26,13 +26,15 @@ namespace ESP {
             const float* col = enemy ? g_cfg.esp_col_enemy : g_cfg.esp_col_team;
             ImColor ic = Draw::Col(col);
 
-            // Project every bone once; box and skeleton share this so they stay aligned.
+            // Project only the known skeleton bones; box and skeleton share this so they
+            // stay aligned, and garbage bone slots can't blow out the box bounds.
             constexpr int MAX_BONE = 32;
             Vector2 bone2d[MAX_BONE];
             bool    bok[MAX_BONE] = {};
             float   minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
             int     valid = 0;
-            for (int b = 0; b < MAX_BONE; ++b) {
+            for (int u = 0; u < Bones::USED_COUNT; ++u) {
+                int b = Bones::USED[u];
                 Vector3 bp;
                 if (!GetBonePos(ent, b, bp) || bp.IsZero()) continue;
                 if (!W2S(bp, bone2d[b], vm, sw, sh)) continue;

@@ -39,6 +39,14 @@ namespace Bones {
         { PELVIS, HIP_R }, { HIP_R, KNEE_R }, { KNEE_R, FOOT_R },
     };
     inline constexpr int PAIR_COUNT = 17;
+
+    // Known-good bones only — never iterate raw slots, garbage slots wreck box bounds
+    inline const int USED[] = {
+        PELVIS, SPINE_1, SPINE_2, CHEST, NECK, HEAD,
+        SHLDR_L, ELBOW_L, HAND_L, SHLDR_R, ELBOW_R, HAND_R,
+        HIP_L, KNEE_L, FOOT_L, HIP_R, KNEE_R, FOOT_R,
+    };
+    inline constexpr int USED_COUNT = 18;
 }
 
 // ---- field offsets (from a2x/cs2-dumper) ----

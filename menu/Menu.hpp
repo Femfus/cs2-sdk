@@ -224,8 +224,14 @@ namespace Menu {
 
     // ---- Misc ----
     inline void TabMisc() {
-        ComingSoon("Misc");
-        ImGui::BulletText("Sub-tick bhop");
+        ImGui::Spacing();
+        SectionLabel("Movement");
+        ImGui::Checkbox("Bunny hop (hold space)", &g_cfg.bhop_enabled);
+        ImGui::TextDisabled("WIP: on-ground detection wired; sub-tick jump");
+        ImGui::TextDisabled("injection pending the CreateMove hook.");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ComingSoon("Planned");
         ImGui::BulletText("Config save / load");
         ImGui::BulletText("Watermark, FPS/ping");
     }
