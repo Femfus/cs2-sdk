@@ -8,6 +8,7 @@
 #include "../offsets/offsets.hpp"
 #include "EntityList.hpp"
 #include "EntityCache.hpp"
+#include "Skeleton.hpp"
 #include "../engine/Visibility.hpp"
 
 namespace ESP {
@@ -28,20 +29,20 @@ namespace ESP {
             ImColor ic = Draw::Col(col);
 
             // Project the skeleton bones (used for the skeleton, and as a box fallback).
-            constexpr int MAX_BONE = 32;
-            Vector2 bone2d[MAX_BONE];
-            bool    bok[MAX_BONE] = {};
+            // One block read of the bone array per player, indices looked up by bone name.
+            Skeleton::Pose pose;
+            Vector2 bone2d[Skeleton::Count];
+            bool    bok[Skeleton::Count] = {};
             float   bminx = 1e9f, bminy = 1e9f, bmaxx = -1e9f, bmaxy = -1e9f;
             int     valid = 0;
-            for (int u = 0; u < Bones::USED_COUNT; ++u) {
-                int b = Bones::USED[u];
-                Vector3 bp;
-                if (!GetBonePos(ent, b, bp) || bp.IsZero()) continue;
-                if (!W2S(bp, bone2d[b], vm, sw, sh)) continue;
-                bok[b] = true;
-                ++valid;
-                bminx = (std::min)(bminx, bone2d[b].x); bmaxx = (std::max)(bmaxx, bone2d[b].x);
-                bminy = (std::min)(bminy, bone2d[b].y); bmaxy = (std::max)(bmaxy, bone2d[b].y);
+            if (Skeleton::ReadBones(ent, pose)) {
+                for (int b = 0; b < Skeleton::Count; ++b) {
+                    if (!pose.ok[b] || !W2S(pose.pos[b], bone2d[b], vm, sw, sh)) continue;
+                    bok[b] = true;
+                    ++valid;
+                    bminx = (std::min)(bminx, bone2d[b].x); bmaxx = (std::max)(bmaxx, bone2d[b].x);
+                    bminy = (std::min)(bminy, bone2d[b].y); bmaxy = (std::max)(bmaxy, bone2d[b].y);
+                }
             }
 
             // Box: project all 8 corners of the collision AABB (resizes with crouch,
@@ -112,9 +113,9 @@ namespace ESP {
 
             // ---- skeleton ----
             if (g_cfg.esp_skeleton) {
-                for (int p = 0; p < Bones::PAIR_COUNT; ++p) {
-                    int a = Bones::PAIRS[p][0], b = Bones::PAIRS[p][1];
-                    if (a >= MAX_BONE || b >= MAX_BONE || !bok[a] || !bok[b]) continue;
+                for (int p = 0; p < Skeleton::kPairCount; ++p) {
+                    int a = Skeleton::kPairs[p][0], b = Skeleton::kPairs[p][1];
+                    if (!bok[a] || !bok[b]) continue;
                     Draw::Line(bone2d[a], bone2d[b], ic, 1.f);
                 }
             }
@@ -123,6 +124,31 @@ namespace ESP {
             if (g_cfg.esp_name && pl.name[0]) {
                 float tw = ImGui::CalcTextSize(pl.name).x;
                 Draw::Text(bx + width * 0.5f - tw * 0.5f, by - 15.f, ic, "%s", pl.name);
+            }
+        }
+    }
+
+    // Debug: every alive player's hitboxes as capsules (centre line, a circle of the
+    // radius at each end). PAGE UP toggles it in debug builds. Colour by shape type, so
+    // the log's shape numbers can be matched to what is drawn.
+    inline void DrawHitboxes(const Matrix4x4& vm, int sw, int sh) {
+        if (!Skeleton::g_drawHitboxes) return;
+        static const ImColor kShape[] = { ImColor(255, 255, 0), ImColor(0, 255, 0), ImColor(0, 255, 255), ImColor(255, 0, 255) };
+        for (const CachedPlayer& pl : EntityCache::Alive()) {
+            Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+            int n = Skeleton::HitboxPoints(pl.pawn, caps, Skeleton::kMaxBoxes);
+            for (int i = 0; i < n; ++i) {
+                const Skeleton::Capsule& c = caps[i];
+                ImColor col = kShape[c.shape & 3];
+                Vector2 a, b, ar, br;
+                if (!W2S(c.a, a, vm, sw, sh) || !W2S(c.b, b, vm, sw, sh)) continue;
+                // pixel radius: project a point one radius above each end
+                float ra = 0.f, rb = 0.f;
+                if (W2S(c.a + Vector3(0.f, 0.f, c.radius), ar, vm, sw, sh)) ra = fabsf(ar.y - a.y);
+                if (W2S(c.b + Vector3(0.f, 0.f, c.radius), br, vm, sw, sh)) rb = fabsf(br.y - b.y);
+                Draw::Line(a, b, col, 1.f);
+                if (ra > 0.5f) Draw::DL()->AddCircle(ImVec2(a.x, a.y), ra, col, 16, 1.f);
+                if (rb > 0.5f) Draw::DL()->AddCircle(ImVec2(b.x, b.y), rb, col, 16, 1.f);
             }
         }
     }

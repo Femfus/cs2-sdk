@@ -7,6 +7,7 @@
 #include "Log.hpp"
 #include "../Config.hpp"
 #include "../features/EntityList.hpp"
+#include "../features/Skeleton.hpp"
 #include "../features/EntityCache.hpp"
 #include "../features/Glow.hpp"
 #include "../features/AntiAim.hpp"
@@ -48,11 +49,14 @@ namespace SelfTest {
 
     inline BoneCheck CheckBones(const CachedPlayer& p) {
         BoneCheck r{ false, "", 0, 0, 0, 0 };
-        Vector3 head, neck, chest, pelvis;
-        if (!GetBonePos(p.pawn, Bones::HEAD, head) || head.IsZero())     { r.why = "no bone array (modelState+0x80 null)"; return r; }
-        if (!GetBonePos(p.pawn, Bones::NECK, neck) ||
-            !GetBonePos(p.pawn, Bones::CHEST, chest) ||
-            !GetBonePos(p.pawn, Bones::PELVIS, pelvis))                   { r.why = "bone read failed"; return r; }
+        Skeleton::Pose pose;
+        if (!Skeleton::ReadBones(p.pawn, pose))                           { r.why = "no bone array (modelState+0x80 null)"; return r; }
+        if (!pose.ok[Skeleton::Head] || !pose.ok[Skeleton::Neck] ||
+            !pose.ok[Skeleton::Spine3] || !pose.ok[Skeleton::Pelvis])     { r.why = "bone read failed"; return r; }
+        const Vector3& head = pose.pos[Skeleton::Head];
+        const Vector3& neck = pose.pos[Skeleton::Neck];
+        const Vector3& chest = pose.pos[Skeleton::Spine3];
+        const Vector3& pelvis = pose.pos[Skeleton::Pelvis];
         const Vector3& o = p.origin;
         r.headDz   = head.z - o.z;
         r.pelvisDz = pelvis.z - o.z;
@@ -139,6 +143,16 @@ namespace SelfTest {
                 if (ok) Log::Info("        a few failures are normal for players mid-animation (planting, ladders, dying)");
             }
         }
+
+        // 4b. bone indices by name (R2)
+        if (!Skeleton::g_ok)
+            Line(FAIL, "skeleton: CModel offsets not verified at injection: bones use the built-in indices (see the [skeleton] lines)");
+        else if (!Skeleton::g_models)
+            Line(WAIT, "skeleton: no player model read yet");
+        else if (Skeleton::g_missing)
+            Line(FAIL, "skeleton: models=%ld, %ld named bones missing (see the [skeleton] lines)", Skeleton::g_models, Skeleton::g_missing);
+        else
+            Line(PASS, "skeleton: models=%ld all named bones found", Skeleton::g_models);
 
         // 5. glow persistence
         if (!g_cfg.glow_enabled)

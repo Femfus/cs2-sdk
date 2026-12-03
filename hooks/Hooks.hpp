@@ -223,6 +223,7 @@ namespace Hooks {
         { Profile::Scope z(pzCache);
         EntityCache::Update(g_client_base); }        // the one entity-list walk per frame
         uintptr_t local_pawn = EntityCache::g_localPawn;
+        Skeleton::Frame(local_pawn);                 // forget cached models when the map changes
 
         Matrix4x4 vm = g_client_base
             ? Read<Matrix4x4>(g_client_base + offsets::client::dwViewMatrix)
@@ -271,7 +272,7 @@ namespace Hooks {
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        { Profile::Scope z(pzEsp);  ESP::Run(g_client_base, local_pawn, vm, sw, sh); Visuals::AimFov(sw, sh); }
+        { Profile::Scope z(pzEsp);  ESP::Run(g_client_base, local_pawn, vm, sw, sh); ESP::DrawHitboxes(vm, sw, sh); Visuals::AimFov(sw, sh); }
         { Profile::Scope z(pzMenu); Menu::Render(); }
 
         {
@@ -322,6 +323,7 @@ namespace Hooks {
         Offsets::Resolve();        // client.dll globals by signature (offsets/Runtime.hpp)
         Schema::Init();            // schema system, waits for client.dll's bindings
         SchemaTable::Apply();      // field offsets by class/field name
+        Skeleton::Init();          // CModel bone-name offsets, checked against the game's accessors
         Trace::Resolve();          // engine trace (camera collision + visibility)
 
         WNDCLASSEXA wc = { sizeof(wc), 0, DefWindowProcA, 0, 0, GetModuleHandleA(nullptr),

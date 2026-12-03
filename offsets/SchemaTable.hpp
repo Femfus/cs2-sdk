@@ -46,6 +46,8 @@ namespace SchemaTable {
         { "CCollisionProperty",    "m_vecMins",              &EO::m_vecMins },
         { "CCollisionProperty",    "m_vecMaxs",              &EO::m_vecMaxs },
         { "CSkeletonInstance",     "m_modelState",           &EO::m_modelState },
+        { "CSkeletonInstance",     "m_nHitboxSet",           &EO::m_nHitboxSet },
+        { "CModelState",           "m_hModel",               &EO::m_hModel },
         // weapons
         { "CPlayer_WeaponServices","m_hActiveWeapon",        &WO::m_hActiveWeapon },
         { "C_EconEntity",          "m_AttributeManager",     &WO::m_AttributeManager },

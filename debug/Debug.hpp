@@ -7,6 +7,7 @@
 #include "../offsets/offsets.hpp"
 #include "../math/W2S.hpp"
 #include "../features/EntityList.hpp"
+#include "../features/Skeleton.hpp"
 #include "../hooks/CreateMove.hpp"
 #include "../features/EntityCache.hpp"
 #include "../engine/Trace.hpp"
@@ -60,6 +61,11 @@ namespace Debug {
         static Input::Edge endKey;
         static ULONGLONG pawnSeen = 0;
         if (endKey.Pressed(VK_END) && client_base) DumpSlots(client_base, local_pawn);
+        static Input::Edge pgUp;
+        if (pgUp.Pressed(VK_PRIOR)) {
+            Skeleton::g_drawHitboxes = !Skeleton::g_drawHitboxes;
+            Log::Info("hitbox debug draw %s (PAGE UP)", Skeleton::g_drawHitboxes ? "on" : "off");
+        }
         if (local_pawn && !pawnSeen) pawnSeen = GetTickCount64();
         if (!local_pawn) { pawnSeen = 0; autoDumped = false; }
         if (pawnSeen && !autoDumped && GetTickCount64() - pawnSeen > 3000) {
@@ -96,7 +102,7 @@ namespace Debug {
 
             Vector3 origin = GetAbsOrigin(pawn);
             Vector3 head;
-            if (GetBonePos(pawn, Bones::HEAD, head) && !head.IsZero()) ++bones_ok;
+            if (Skeleton::BonePos(pawn, Skeleton::Head, head)) ++bones_ok;
             Vector2 s;
             if (!origin.IsZero() && W2S(origin, s, vm, sw, sh)) {
                 ++on_screen;
@@ -143,8 +149,9 @@ namespace Debug {
                   local_pawn ? GetAbsOrigin(local_pawn).x : 0.f,
                   local_pawn ? GetAbsOrigin(local_pawn).y : 0.f,
                   local_pawn ? GetAbsOrigin(local_pawn).z : 0.f);
-        Log::Info("viewmatrix_abs_sum=%.1f  on_screen=%d  head_bones_ok=%d/%d",
-                  vm_sum, on_screen, bones_ok, alive);
+        Log::Info("viewmatrix_abs_sum=%.1f  on_screen=%d  head_bones_ok=%d/%d  skeleton=%s models=%ld missing_names=%ld",
+                  vm_sum, on_screen, bones_ok, alive, Skeleton::g_ok ? "by name" : "BUILT-IN INDICES",
+                  Skeleton::g_models, Skeleton::g_missing);
         Profile::Report();   // one "prof <thread>:" line per thread (ROADMAP O1)
 
         if (!list)                 Log::Warn("entity list pointer is null: dwEntityList is stale or you are not in a map");

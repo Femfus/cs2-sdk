@@ -7,6 +7,7 @@
 #include "../offsets/Runtime.hpp"
 #include "../interfaces/CUserCMD.hpp"
 #include "EntityList.hpp"
+#include "Skeleton.hpp"
 #include "EntityCache.hpp"
 #include "AntiAim.hpp"          // RefreshCrc, FixMovement, StripViewDeltas, Normalize
 #include "../engine/Visibility.hpp"
@@ -68,7 +69,7 @@ namespace Aimbot {
 
     inline Vector3 AimPoint(uintptr_t pawn) {
         Vector3 head;
-        if (GetBonePos(pawn, Bones::HEAD, head) && !head.IsZero()) return head;
+        if (Skeleton::BonePos(pawn, Skeleton::Head, head)) return head;
         Vector3 origin = GetAbsOrigin(pawn);
         if (origin.IsZero()) return {};
         return origin + Vector3(0.f, 0.f, 64.f);

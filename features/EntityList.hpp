@@ -4,56 +4,7 @@
 #include "../offsets/Runtime.hpp"
 #include "../math/Vector.hpp"
 
-// ---- bone indices for CS2 player models ----
-// Read from the m_modelSkeleton bone list of every agent model in pak01 (build 2000951):
-// all 78 player agents share these first 23 bones, in this order:
-//   0 root_motion  1 pelvis  2 spine_0  3 spine_1  4 spine_2  5 spine_3  6 neck_0  7 head_0
-//   8 clavicle_L  9 arm_upper_L  10 arm_lower_L  11 hand_L
-//  12 clavicle_R 13 arm_upper_R  14 arm_lower_R  15 hand_R  16 jiggle_primary
-//  17 leg_upper_L 18 leg_lower_L 19 ankle_L  20 leg_upper_R 21 leg_lower_R 22 ankle_R
-//  23 wpnPivot  24 wpn ...
-// The parent links agree (spine_0 -> pelvis, head_0 -> neck_0, clavicles -> spine_3,
-// legs -> pelvis). R2 replaces these constants with a lookup by name.
-namespace Bones {
-    constexpr int PELVIS     = 1;
-    constexpr int SPINE_1    = 3;
-    constexpr int SPINE_2    = 4;
-    constexpr int CHEST      = 5;   // spine_3 (was 23 = wpnPivot, the weapon pivot)
-    constexpr int NECK       = 6;
-    constexpr int HEAD       = 7;
-
-    constexpr int SHLDR_L    = 9;
-    constexpr int ELBOW_L    = 10;
-    constexpr int HAND_L     = 11;
-    constexpr int SHLDR_R    = 13;
-    constexpr int ELBOW_R    = 14;
-    constexpr int HAND_R     = 15;
-
-    constexpr int HIP_L      = 17;
-    constexpr int KNEE_L     = 18;
-    constexpr int FOOT_L     = 19;
-    constexpr int HIP_R      = 20;
-    constexpr int KNEE_R     = 21;
-    constexpr int FOOT_R     = 22;
-
-    // connection pairs drawn for skeleton ESP
-    inline const int PAIRS[][2] = {
-        { HEAD, NECK }, { NECK, CHEST }, { CHEST, SPINE_2 }, { SPINE_2, SPINE_1 }, { SPINE_1, PELVIS },
-        { CHEST, SHLDR_L }, { SHLDR_L, ELBOW_L }, { ELBOW_L, HAND_L },
-        { CHEST, SHLDR_R }, { SHLDR_R, ELBOW_R }, { ELBOW_R, HAND_R },
-        { PELVIS, HIP_L }, { HIP_L, KNEE_L }, { KNEE_L, FOOT_L },
-        { PELVIS, HIP_R }, { HIP_R, KNEE_R }, { KNEE_R, FOOT_R },
-    };
-    inline constexpr int PAIR_COUNT = 17;
-
-    // Known-good bones only — never iterate raw slots, garbage slots wreck box bounds
-    inline const int USED[] = {
-        PELVIS, SPINE_1, SPINE_2, CHEST, NECK, HEAD,
-        SHLDR_L, ELBOW_L, HAND_L, SHLDR_R, ELBOW_R, HAND_R,
-        HIP_L, KNEE_L, FOOT_L, HIP_R, KNEE_R, FOOT_R,
-    };
-    inline constexpr int USED_COUNT = 18;
-}
+// Bones are looked up by name per model in features/Skeleton.hpp (ROADMAP R2).
 
 // ---- field offsets ----
 // Defaults are from a2x/cs2-dumper client_dll.hpp (2026-12-03) and were re-checked against
@@ -85,6 +36,9 @@ namespace EO { // entity offsets
     inline uintptr_t m_vecMaxs        = 0x4C;
     // CSkeletonInstance (scene node of a player)
     inline uintptr_t m_modelState     = 0x140;
+    inline uintptr_t m_nHitboxSet     = 0x3FC;  // uint8: which of the model's hitbox sets is used
+    // CModelState
+    inline uintptr_t m_hModel         = 0xA0;   // model handle; *handle = CModel*
     // Bone array pointer inside CModelState; not in the schema, from community reversing
     inline uintptr_t m_pBoneData      = 0x80;   // -> CTransform[]
 }
@@ -194,18 +148,4 @@ inline Vector3 GetAbsOrigin(uintptr_t ent) {
     uintptr_t node = Read<uintptr_t>(ent + EO::m_pGameSceneNode);
     if (!node) return {};
     return Read<Vector3>(node + EO::m_vecAbsOrigin);
-}
-
-// CTransform is 32 bytes: 16-byte position (vec4) + 16-byte quaternion.
-// Layout checked against the game's own bone lookup (client+0xAAA035, build 2000951): it
-// reads [node + 0x1C0] (= m_modelState 0x140 + 0x80) and indexes it with bone << 5, after
-// asking the game to compute world-space bones for that node.
-inline bool GetBonePos(uintptr_t ent, int bone, Vector3& out) {
-    uintptr_t node = Read<uintptr_t>(ent + EO::m_pGameSceneNode);
-    if (!node) return false;
-    uintptr_t bone_data = Read<uintptr_t>(node + EO::m_modelState + EO::m_pBoneData);
-    if (!bone_data) return false;
-    uintptr_t b = bone_data + bone * 0x20;
-    out = { Read<float>(b), Read<float>(b + 4), Read<float>(b + 8) };
-    return true;
 }
