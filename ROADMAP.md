@@ -163,7 +163,14 @@ Each item says what's wrong with the current way and what replaces it.
   Bindings become data (`hold / toggle / always`) stored in configs.
 - **Unblocks:** the keybind widget (Phase 4); per-feature hotkeys in profiles.
 
-### R7. Clean unload with in-flight counters `[ ]`
+### R7. Clean unload with in-flight counters `[x]`
+- **Done (2026-12-03):** every hook body holds an `InFlight::Guard`; `Shutdown` disables
+  the hooks, waits (up to 10 s) until no call is inside one, and only then uninitialises
+  MinHook and frees the DLL. If a call is still running it logs which hook and stays
+  loaded instead of crashing. A named mutex per process makes a second injection back out
+  (stacked hooks were the other unload crash). Tested: inject/eject x3, double inject.
+- **Known limit:** an INSERT pressed in the first ~1 s, before the WndProc hook exists, is
+  not seen; press it again.
 - **Now:** `Shutdown()` disables hooks and then `Sleep(200)`s, hoping no hook is still running.
 - **Better:** each hook increments an atomic on entry and decrements on exit. Unload
   disables the hooks, then waits for the counter to reach zero before `FreeLibrary`.

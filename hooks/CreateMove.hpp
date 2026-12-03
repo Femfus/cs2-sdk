@@ -11,6 +11,7 @@
 #include "../features/AntiAim.hpp"
 #include "../features/Aimbot.hpp"
 #include "../engine/Visibility.hpp"
+#include "InFlight.hpp"
 
 // CCSGOInput::CreateMove (client.dll, verified on the 2026-11 build):
 //   void* CreateMove(CCSGOInput* input, int slot, CUserCmd* cmd)
@@ -40,6 +41,7 @@ namespace CreateMove {
     inline volatile LONG g_ticks   = 0;   // debug: ticks seen
 
     inline void* __fastcall hkCreateMove(void* input, int slot, void* cmd) {
+        InFlight::Guard inflight(InFlight::CreateMove);   // R7: unload waits for this hook to return
         InterlockedIncrement(&g_ticks);
         AntiAim::RestoreView(Offsets::ClientBase());   // undo fake angles the game copied into the camera
         // profiler (ROADMAP O1): "tick" = our own work per CreateMove, the game's excluded

@@ -5,8 +5,24 @@
 
 static HINSTANCE g_hInst = nullptr;
 
+static HANDLE g_instance = nullptr;
+
 DWORD WINAPI MainThread(LPVOID) {
+    // One copy per game process: a second injection would stack its hooks on top of the
+    // first one's, and unloading stacked hooks in the wrong order crashes.
+    char name[64];
+    sprintf_s(name, "Local\\MollySDK.%lu", GetCurrentProcessId());
+    g_instance = CreateMutexA(nullptr, FALSE, name);
+    if (!g_instance || GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (g_instance) CloseHandle(g_instance);
+        MessageBeep(MB_ICONWARNING);
+        FreeLibraryAndExitThread(g_hInst, 0);   // the copy already running keeps its console
+    }
+
     Log::Init();
+    // Input::Edge counts presses from the WndProc hook (from injection on), so even a short
+    // tap ejects, including one made while the hooks are still being installed.
+    Input::Edge insert;
     Log::Info("Molly's SDK injected (DELETE = menu, INSERT = eject)");
 
     // wait for client.dll to be loaded
@@ -24,14 +40,15 @@ DWORD WINAPI MainThread(LPVOID) {
     Log::Ok("hooks installed, waiting for first frame");
 
     // keep alive until unload (INSERT = eject)
-    // Input::Edge counts presses from the WndProc hook, so even a short tap ejects
-    Input::Edge insert;
     while (!insert.Pressed(VK_INSERT))
         Sleep(50);
 
     Log::Info("ejecting");
-    Hooks::Shutdown(); // waits for render-thread teardown and drains hooks itself
+    // waits for render-thread teardown and for every hook call to return (R7)
+    bool idle = Hooks::Shutdown();
     Log::Shutdown();
+    if (!idle) return 0;                  // something is still executing our code: never free it
+    CloseHandle(g_instance);              // a new copy may be injected from here on
     FreeLibraryAndExitThread(g_hInst, 0);
     return 0;
 }

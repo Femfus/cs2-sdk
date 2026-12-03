@@ -63,9 +63,10 @@ namespace Input {
     }
 
     // Edge detector for one call site: `static Input::Edge e; if (e.Pressed(VK_HOME)) ...`
+    // Counters start at 0 when the DLL loads, so `seen = 0` means every press since
+    // injection counts, including one made before this call site first ran.
     struct Edge {
         uint32_t seen = 0;
-        bool     init = false;
         bool     lastPoll = false;    // only used in fallback mode
         bool Pressed(int vk) {
             if (Fallback() || IsMouse(vk)) {   // mouse: polled edge (see IsMouse)
@@ -75,7 +76,6 @@ namespace Input {
                 return p;
             }
             uint32_t c = Presses(vk);
-            if (!init) { init = true; seen = c; return false; }
             if (c == seen) return false;
             seen = c;
             return Focused();

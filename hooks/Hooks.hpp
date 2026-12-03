@@ -20,6 +20,7 @@
 #include "../features/EntityCache.hpp"
 #include "CreateMove.hpp"
 #include "../input/Input.hpp"
+#include "InFlight.hpp"
 #include "../memory/Memory.hpp"
 #include "../offsets/offsets.hpp"
 #include "../offsets/Runtime.hpp"
@@ -64,6 +65,7 @@ namespace Hooks {
     inline bool  g_savedRel    = true;
 
     bool __cdecl hkSetRelMouse(void* window, bool enabled) {
+        InFlight::Guard inflight(InFlight::SetRelMouse);   // R7: unload waits for this hook to return
         if (window) g_sdlWindow = window;        // guaranteed-correct window handle
         if (!Menu::g_open) g_savedRel = enabled;  // track what the game actually wants
         if (Menu::g_open) enabled = false;        // keep the cursor free while the menu is up
@@ -100,6 +102,7 @@ namespace Hooks {
     inline tGetRawInputData oGetRawInputData = nullptr;
 
     UINT WINAPI hkGetRawInputData(HRAWINPUT h, UINT cmd, LPVOID data, PUINT sz, UINT hdr) {
+        InFlight::Guard inflight(InFlight::RawInput);   // R7: unload waits for this hook to return
         UINT ret = oGetRawInputData(h, cmd, data, sz, hdr);
         if (data && cmd == RID_INPUT && ret != (UINT)-1 &&
             reinterpret_cast<RAWINPUT*>(data)->header.dwType == RIM_TYPEMOUSE)
@@ -123,6 +126,7 @@ namespace Hooks {
     // ---- WndProc ----
     inline WNDPROC g_oWndProc = nullptr;
     LRESULT WINAPI hkWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
+        InFlight::Guard inflight(InFlight::WndProc);   // R7: unload waits for this hook to return
         Input::OnWndProc(msg, wp, lp);   // ROADMAP R6: record every key/button, even ones we swallow
         if (Menu::g_open) {
             ImGui_ImplWin32_WndProcHandler(hWnd, msg, wp, lp);
@@ -162,6 +166,7 @@ namespace Hooks {
     inline int g_screenW = 0, g_screenH = 0;   // back-buffer size, kept current by hkResizeBuffers
 
     HRESULT WINAPI hkPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
+        InFlight::Guard inflight(InFlight::Present);   // R7: unload waits for this hook to return
         if (g_unloading) {
             if (!g_cleanedUp) TeardownOnRenderThread();
             return oPresent(pSwapChain, SyncInterval, Flags);
@@ -289,6 +294,7 @@ namespace Hooks {
     HRESULT WINAPI hkResizeBuffers(IDXGISwapChain* pSwapChain, UINT bc, UINT w, UINT h,
                                     DXGI_FORMAT fmt, UINT flags)
     {
+        InFlight::Guard inflight(InFlight::ResizeBuffers);   // R7: unload waits for this hook to return
         // not initialised yet (or tearing down): nothing of ours references the back buffer
         if (!g_pDevice || !g_pContext || g_unloading)
             return oResizeBuffers(pSwapChain, bc, w, h, fmt, flags);
@@ -410,7 +416,8 @@ namespace Hooks {
 
     // Called from the eject thread. Teardown that touches ImGui, the window or SDL is
     // handed to the render thread; this thread only waits and then removes the hooks.
-    inline void Shutdown() {
+    // Returns false if a hook was still running after the wait: the DLL must then stay loaded.
+    inline bool Shutdown() {
         g_unloading = true;
         for (int i = 0; i < 40 && !g_cleanedUp; ++i) Sleep(50); // up to 2 s for a frame
         if (!g_cleanedUp) {
@@ -420,9 +427,18 @@ namespace Hooks {
         ThirdPerson::Shutdown();
         Movement::g_active = false;           // CreateMove stops pressing jump
         MH_DisableHook(MH_ALL_HOOKS);
-        Sleep(50);
+        // no new call can enter a hook now; wait for the ones already inside (R7)
+        bool idle = InFlight::WaitIdle(10000);
         Movement::Release(GetModuleBase("client.dll")); // in case a tick pressed it meanwhile
-        Sleep(200); // let calls that were already inside a hook return before code is freed
+        if (!idle) {
+            // MH_Uninitialize would free the trampolines a running call may still return
+            // through, so leave everything in place and keep the DLL loaded.
+            char busy[256]; InFlight::Busy(busy, sizeof(busy));
+            Log::Error("unload: hook call(s) still running after 10 s (%s); staying loaded to avoid a crash", busy);
+            return false;
+        }
         MH_Uninitialize();
+        Log::Ok("unload: all hooks returned");
+        return true;
     }
 }

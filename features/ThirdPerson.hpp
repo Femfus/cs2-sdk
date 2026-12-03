@@ -1,5 +1,6 @@
 #pragma once
 #include "../input/Input.hpp"
+#include "../hooks/InFlight.hpp"
 #include <Windows.h>
 #include <MinHook.h>
 #include <cstdint>
@@ -227,6 +228,7 @@ namespace ThirdPerson {
         }
 
         inline void __fastcall hkOverrideView(void* clientMode, void* viewSetup) {
+            InFlight::Guard inflight(InFlight::OverrideView);   // R7: unload waits for this hook to return
             PROFILE_ZONE_PTR(pzView, "thirdperson", "view");
             if (g_ready) { Profile::Scope z(pzView); OnOverrideView(); }
             oOverrideView(clientMode, viewSetup);
