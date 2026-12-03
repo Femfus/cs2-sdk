@@ -39,6 +39,7 @@ Most combat and movement features depend on these.
 - [ ] Grenade trajectory prediction
 
 ### Movement
+- [x] Bhop (per-frame, client.dll `jump` button gated on `FL_ONGROUND`)
 - [ ] **Sub-tick bhop**: jump on the exact landing sub-tick via `CSubtickMoveStep` in CreateMove instead of spamming jump input
 - [ ] Auto-strafe
 - [ ] Edge jump / long jump helpers

@@ -13,6 +13,7 @@
 #include "../features/Glow.hpp"
 #include "../features/Aimbot.hpp"
 #include "../features/Visuals.hpp"
+#include "../features/Movement.hpp"
 #include "../memory/Memory.hpp"
 #include "../offsets/offsets.hpp"
 
@@ -183,6 +184,10 @@ namespace Hooks {
         // aimbot (before render); never while the menu has the mouse
         if (!Menu::g_open) Aimbot::Run(g_client_base, local_pawn);
 
+        // bhop: only while CS2 is focused and the menu is closed
+        Movement::Run(g_client_base, local_pawn,
+                      !Menu::g_open && GetForegroundWindow() == g_hWnd);
+
         // glow (each frame); clear once when switched off
         static bool s_prevGlow = false;
         if (g_cfg.glow_enabled) Glow::Run(g_client_base, local_pawn);
@@ -302,6 +307,7 @@ namespace Hooks {
         Menu::g_open = false;
         ApplyMenuMouseState(false);
         if (g_client_base) Glow::ClearAll(g_client_base);
+        Movement::Release(g_client_base);   // never leave jump stuck down after eject
         MH_DisableHook(MH_ALL_HOOKS);
         MH_Uninitialize();
         if (g_ImGuiInit) {

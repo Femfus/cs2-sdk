@@ -17,6 +17,14 @@ inline T Read(uintptr_t address) {
     return value;
 }
 
+// SEH-guarded write; returns false instead of crashing on a bad address.
+template<typename T>
+inline bool Write(uintptr_t address, const T& value) {
+    if (address < 0x10000) return false;
+    __try { *reinterpret_cast<T*>(address) = value; return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 template<typename T>
 inline T* Ptr(uintptr_t address) {
     return reinterpret_cast<T*>(address);

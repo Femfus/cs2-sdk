@@ -17,6 +17,11 @@ namespace offsets {
         constexpr uintptr_t dwCSGOInput              = 0x2574560;
     }
 
+    // client.dll input buttons (cs2-dumper buttons.hpp, build 14201)
+    namespace buttons {
+        constexpr uintptr_t jump = 0x222EE90; // int32 button state: 65537 = down, 256 = up
+    }
+
     // Per-entity field offsets (from client_dll class schema)
     namespace entity {
         constexpr uintptr_t m_iHealth         = 0x344;  // int32  — C_BaseEntity

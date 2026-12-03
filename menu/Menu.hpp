@@ -227,8 +227,8 @@ namespace Menu {
         ImGui::Spacing();
         SectionLabel("Movement");
         ImGui::Checkbox("Bunny hop (hold space)", &g_cfg.bhop_enabled);
-        ImGui::TextDisabled("WIP: on-ground detection wired; sub-tick jump");
-        ImGui::TextDisabled("injection pending the CreateMove hook.");
+        ImGui::TextDisabled("Per-frame jump on landing. Sub-tick version");
+        ImGui::TextDisabled("comes with the CreateMove hook.");
         ImGui::Spacing();
         ImGui::Separator();
         ComingSoon("Planned");

@@ -2,26 +2,62 @@
 #include <Windows.h>
 #include "../Config.hpp"
 #include "../memory/Memory.hpp"
+#include "../offsets/offsets.hpp"
 #include "EntityList.hpp"
 
-// Bunny-hop scaffold. The on-ground read is verified; the actual jump injection
-// is intentionally not wired yet — CS2's sub-tick jump needs a CreateMove/usercmd
-// hook, which is being implemented separately (see ROADMAP.md). Guessing the write
-// here risks crashing the game, so this only exposes state for now.
+// Bunny hop via the client.dll jump button (same method as Jesewe/cs2-bhop):
+// while the bhop key is held, press jump when grounded and release it when airborne,
+// so every landing gets a fresh jump. Writes are SEH-guarded; nothing is written
+// unless the feature is on and the key is held (plus one release afterwards).
+//
+// This is per-frame, not true sub-tick: it re-presses on the first frame the
+// on-ground flag is set. The CreateMove/CSubtickMoveStep version is on the roadmap.
 namespace Movement {
 
-    constexpr uintptr_t m_fFlags  = 0x3F4;  // C_BaseEntity
+    constexpr uintptr_t m_fFlags    = 0x3F4;  // C_BaseEntity, uint32
     constexpr uint32_t  FL_ONGROUND = 1u << 0;
+
+    constexpr int32_t JUMP_DOWN = 65537;
+    constexpr int32_t JUMP_UP   = 256;
+
+    inline bool g_holding = false;   // we currently own the jump button
+    inline int  g_jumps   = 0;       // presses issued (debug)
 
     inline bool OnGround(uintptr_t pawn) {
         if (!pawn) return false;
         return (Read<uint32_t>(pawn + m_fFlags) & FL_ONGROUND) != 0;
     }
 
-    // Returns true when we WOULD jump this frame (key held + grounded). No write yet.
     inline bool WantJump(uintptr_t local_pawn) {
         if (!g_cfg.bhop_enabled || !local_pawn) return false;
         if (!(GetAsyncKeyState(g_cfg.bhop_key) & 0x8000)) return false;
         return OnGround(local_pawn);
+    }
+
+    inline void Release(uintptr_t client_base) {
+        if (!g_holding || !client_base) return;
+        Write<int32_t>(client_base + offsets::buttons::jump, JUMP_UP);
+        g_holding = false;
+    }
+
+    // active = game window focused and menu closed
+    inline void Run(uintptr_t client_base, uintptr_t local_pawn, bool active) {
+        if (!client_base) return;
+        bool keyHeld = (GetAsyncKeyState(g_cfg.bhop_key) & 0x8000) != 0;
+        bool alive   = local_pawn && Read<uint8_t>(local_pawn + EO::m_lifeState) == 0;
+
+        if (!g_cfg.bhop_enabled || !active || !keyHeld || !alive) {
+            Release(client_base);   // hand the button back to the game exactly once
+            return;
+        }
+
+        uintptr_t btn = client_base + offsets::buttons::jump;
+        if (OnGround(local_pawn)) {
+            if (Read<int32_t>(btn) != JUMP_DOWN) ++g_jumps;
+            Write<int32_t>(btn, JUMP_DOWN);
+        } else {
+            Write<int32_t>(btn, JUMP_UP);
+        }
+        g_holding = true;
     }
 }
