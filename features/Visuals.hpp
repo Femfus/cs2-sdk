@@ -7,15 +7,15 @@
 namespace Visuals {
 
     // Aimbot FOV circle at the crosshair. Converts the FOV (degrees from crosshair)
-    // to a pixel radius assuming CS2's default 90 deg view fov:
-    //   r = tan(fov/2) / tan(viewfov/2) * (screenH/2), tan(45) = 1
+    // to a pixel radius. CS2's fov 90 is horizontal at 4:3, i.e. vertical half-angle
+    // tan = 0.75 regardless of aspect (Hor+):
+    //   r = tan(fov/2) / 0.75 * (screenH/2)
     inline void AimFov(int sw, int sh) {
         if (!g_cfg.aimbot_enabled || !g_cfg.aimbot_draw_fov) return;
 
-        constexpr float viewFov = 90.f;
+        constexpr float kTanHalfVFov = 0.75f; // tan(45deg) * 3/4
         float deg2rad = 3.14159265f / 180.f;
-        float radius = tanf(g_cfg.aimbot_fov * 0.5f * deg2rad)
-                     / tanf(viewFov       * 0.5f * deg2rad) * (sh * 0.5f);
+        float radius = tanf(g_cfg.aimbot_fov * 0.5f * deg2rad) / kTanHalfVFov * (sh * 0.5f);
         if (radius < 1.f) return;
 
         ImVec2 center = { sw * 0.5f, sh * 0.5f };

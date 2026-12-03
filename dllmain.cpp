@@ -25,8 +25,7 @@ DWORD WINAPI MainThread(LPVOID) {
         Sleep(100);
 
     Log::Info("ejecting");
-    Hooks::Shutdown();
-    Sleep(200); // let any in-flight hook calls drain
+    Hooks::Shutdown(); // waits for render-thread teardown and drains hooks itself
     Log::Shutdown();
     FreeLibraryAndExitThread(g_hInst, 0);
     return 0;

@@ -14,7 +14,7 @@
 // on-ground flag is set. The CreateMove/CSubtickMoveStep version is on the roadmap.
 namespace Movement {
 
-    constexpr uintptr_t m_fFlags    = 0x3F4;  // C_BaseEntity, uint32
+    inline uintptr_t m_fFlags     = 0x3F4;  // C_BaseEntity, uint32 (schema-resolved)
     constexpr uint32_t  FL_ONGROUND = 1u << 0;
 
     constexpr int32_t JUMP_DOWN = 65537;
@@ -40,8 +40,12 @@ namespace Movement {
         g_holding = false;
     }
 
-    // active = game window focused and menu closed
-    inline void Run(uintptr_t client_base, uintptr_t local_pawn, bool active) {
+    // Set from Present each frame: game focused and menu closed.
+    inline volatile bool g_active = false;
+    inline volatile bool g_perTick = false;   // true once the CreateMove hook is live
+
+    // One decision step: press jump on the ground, release in the air.
+    inline void Step(uintptr_t client_base, uintptr_t local_pawn, bool active) {
         if (!client_base) return;
         bool keyHeld = (GetAsyncKeyState(g_cfg.bhop_key) & 0x8000) != 0;
         bool alive   = local_pawn && Read<uint8_t>(local_pawn + EO::m_lifeState) == 0;
@@ -59,5 +63,26 @@ namespace Movement {
             Write<int32_t>(btn, JUMP_UP);
         }
         g_holding = true;
+    }
+
+    // Game thread, start of every CreateMove (before the original builds the command),
+    // so the jump lands on the exact tick the pawn is grounded and the game generates
+    // the matching subtick step, protobuf buttons and move CRC itself.
+    inline void OnCreateMove() {
+        g_perTick = true;
+        uintptr_t client_base = GetModuleBase("client.dll");
+        if (!client_base) return;
+        uintptr_t local_pawn = GetLocalPawn(client_base);
+        Step(client_base, local_pawn, g_active);
+    }
+
+    // Present thread. Only drives the bhop when the CreateMove hook isn't available.
+    inline void Run(uintptr_t client_base, uintptr_t local_pawn, bool active) {
+        g_active = active;
+        if (g_perTick) {
+            if (!active) Release(client_base);  // menu opened / alt-tab: let go immediately
+            return;
+        }
+        Step(client_base, local_pawn, active);
     }
 }

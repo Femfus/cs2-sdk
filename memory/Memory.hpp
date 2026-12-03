@@ -31,11 +31,14 @@ inline T* Ptr(uintptr_t address) {
 }
 
 // Resolve a pointer chain: base + offsets[0] + offsets[1] + ...
+// Returns 0 if any link in the chain is null/unreadable.
 template<typename... Offsets>
 inline uintptr_t ResolvePtr(uintptr_t base, Offsets... offsets) {
     uintptr_t addr = base;
     for (uintptr_t off : { static_cast<uintptr_t>(offsets)... }) {
-        addr = *reinterpret_cast<uintptr_t*>(addr) + off;
+        uintptr_t next = Read<uintptr_t>(addr);
+        if (!next) return 0;
+        addr = next + off;
     }
     return addr;
 }

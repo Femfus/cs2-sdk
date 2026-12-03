@@ -2,6 +2,7 @@
 #include <Windows.h>
 #include <cstdint>
 #include <string_view>
+#include "Memory.hpp"
 
 // Scan a module's .text section for a byte pattern.
 // Pattern format: "AA BB ? DD ??" — space-separated hex bytes, '?' is wildcard.
@@ -41,12 +42,17 @@ inline uintptr_t PatternScan(const char* module_name, std::string_view pattern)
                 if (c >= 'A' && c <= 'F') return c - 'A' + 10;
                 return 0;
             };
-            bytes[len] = (hex(pattern[i]) << 4) | hex(pattern[i+1]);
+            // a lone trailing digit ("AB C") is read as a single nibble, never past the end
+            bool two = (i + 1 < pattern.size()) && pattern[i+1] != ' ';
+            bytes[len] = two ? (uint8_t)((hex(pattern[i]) << 4) | hex(pattern[i+1])) : hex(pattern[i]);
             mask[len]  = true;
             ++len;
-            i += 2;
+            i += two ? 2 : 1;
         }
     }
+
+    if (len == 0) return 0;
+    if (i < pattern.size()) return 0; // pattern longer than 512 bytes: refuse instead of truncating
 
     const uint8_t* data = reinterpret_cast<const uint8_t*>(base);
     for (uintptr_t off = 0; off + len <= size; ++off) {
@@ -62,5 +68,6 @@ inline uintptr_t PatternScan(const char* module_name, std::string_view pattern)
 // Resolve a relative CALL/JMP: reads the 4-byte offset at (addr+offset) and adds the
 // instruction end (addr + offset + 4) to get the absolute target.
 inline uintptr_t RelativeToAbsolute(uintptr_t addr, int offset = 1) {
-    return addr + offset + 4 + *reinterpret_cast<int32_t*>(addr + offset);
+    if (!addr) return 0;
+    return addr + offset + 4 + Read<int32_t>(addr + offset);
 }

@@ -5,6 +5,8 @@
 #include "../memory/Memory.hpp"
 #include "../offsets/offsets.hpp"
 #include "EntityList.hpp"
+#include "EntityCache.hpp"
+#include "../engine/Visibility.hpp"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -59,19 +61,20 @@ namespace Aimbot {
         float best_fov  = g_cfg.aimbot_fov;
         Vector3 best_ang;
 
-        int local_team = Read<uint8_t>(local_pawn + EO::m_iTeamNum);
-
-        for (int i = 1; i <= 64; ++i) {
-            uintptr_t ent = GetPawnFromController(client_base, GetEntityByIndex(client_base, i));
-            if (!ent || ent == local_pawn) continue;
-            if (!IsAlive(ent)) continue;
-            if (g_cfg.aimbot_team_check &&
-                Read<uint8_t>(ent + EO::m_iTeamNum) == (uint8_t)local_team) continue;
+        for (const CachedPlayer& pl : EntityCache::Alive()) {
+            if (g_cfg.aimbot_team_check && !pl.enemy) continue;
+            // behind a wall: skip. Unknown (no trace / stale) still aims, like before.
+            if (g_cfg.aimbot_vis_only &&
+                Visibility::Get(pl.slot, pl.pawn) == Visibility::State::Hidden) continue;
+            const uintptr_t ent = pl.pawn;
+            const int       i   = pl.slot;
 
             Vector3 head;
-            if (!GetBonePos(ent, Bones::HEAD, head))
-                head = GetAbsOrigin(ent) + Vector3(0.f, 0.f, 76.f);
-            if (head.IsZero()) continue;
+            if (!GetBonePos(ent, Bones::HEAD, head) || head.IsZero()) {
+                Vector3 origin = pl.origin;
+                if (origin.IsZero()) continue;
+                head = origin + Vector3(0.f, 0.f, 76.f);
+            }
 
             Vector3 target_ang = CalcAngle(cam, head);
             float   fov        = FOVDist(view_ang, target_ang);
@@ -86,7 +89,13 @@ namespace Aimbot {
         if (best_ent < 0) return;
 
         // apply with smoothing
-        Smooth(view_ang, best_ang, g_cfg.aimbot_smooth);
-        *Ptr<Vector3>(client_base + offsets::client::dwViewAngles) = view_ang;
+        // factor < 1 would overshoot, 0 would divide by zero
+        float factor = g_cfg.aimbot_smooth < 1.f ? 1.f : g_cfg.aimbot_smooth;
+        Smooth(view_ang, best_ang, factor);
+        if (!std::isfinite(view_ang.x) || !std::isfinite(view_ang.y)) return;
+        view_ang.x = view_ang.x > 89.f ? 89.f : view_ang.x < -89.f ? -89.f : view_ang.x;
+        view_ang.y = AngleDiff(view_ang.y, 0.f); // normalise to [-180, 180]
+        view_ang.z = 0.f;
+        Write<Vector3>(client_base + offsets::client::dwViewAngles, view_ang);
     }
 }

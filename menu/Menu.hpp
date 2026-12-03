@@ -5,6 +5,12 @@
 #include <imgui.h>
 #include "../Config.hpp"
 #include "InterFont.hpp"
+#include "../features/ClanTag.hpp"
+#include "../features/AntiAim.hpp"
+#include "../config/ConfigIO.hpp"
+#include "../engine/Trace.hpp"
+#include <string>
+#include <vector>
 
 namespace Menu {
 
@@ -136,6 +142,32 @@ namespace Menu {
 
     // ---- Rage ----
     inline void TabRage() {
+        ImGui::Spacing();
+        SectionLabel("Anti-aim");
+        ImGui::Checkbox("Enable anti-aim", &g_cfg.aa_enabled);
+        ImGui::BeginDisabled(!g_cfg.aa_enabled);
+        ImGui::SetNextItemWidth(160.f);
+        ImGui::Combo("Pitch", &g_cfg.aa_pitch, AntiAim::kPitchNames);
+        ImGui::SetNextItemWidth(160.f);
+        ImGui::Combo("Yaw", &g_cfg.aa_yaw, AntiAim::kYawNames);
+        if (g_cfg.aa_yaw == AntiAim::YawBackward || g_cfg.aa_yaw == AntiAim::YawJitter) {
+            ImGui::SetNextItemWidth(220.f);
+            ImGui::SliderFloat("Yaw offset", &g_cfg.aa_yaw_offset, -180.f, 180.f, "%.0f deg");
+        }
+        if (g_cfg.aa_yaw == AntiAim::YawJitter) {
+            ImGui::SetNextItemWidth(220.f);
+            ImGui::SliderFloat("Jitter range", &g_cfg.aa_jitter, 0.f, 180.f, "%.0f deg");
+        }
+        if (g_cfg.aa_yaw == AntiAim::YawSpin) {
+            ImGui::SetNextItemWidth(220.f);
+            ImGui::SliderFloat("Spin speed", &g_cfg.aa_spin_speed, 1.f, 60.f, "%.0f deg/tick");
+        }
+        ImGui::TextDisabled("-insecure / HvH servers only. Off while shooting, using,");
+        ImGui::TextDisabled("holding a grenade, on ladders and in noclip.");
+        ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        ImGui::Separator();
         ComingSoon("Ragebot");
         ImGui::BulletText("Hitscan + multipoint");
         ImGui::BulletText("Autowall / penetration");
@@ -154,6 +186,10 @@ namespace Menu {
         ImGui::SliderFloat("FOV",    &g_cfg.aimbot_fov,    1.f, 45.f, "%.1f deg");
         ImGui::SetNextItemWidth(220.f);
         ImGui::SliderFloat("Smooth", &g_cfg.aimbot_smooth, 1.f, 20.f, "%.1f");
+        ImGui::Checkbox("Visible only", &g_cfg.aimbot_vis_only);
+        if (g_cfg.aimbot_vis_only && !Trace::Ok()) {
+            ImGui::SameLine(); ImGui::TextDisabled("(trace unavailable: off)");
+        }
         ImGui::Checkbox("Draw FOV circle", &g_cfg.aimbot_draw_fov);
         ImGui::SameLine(0.f, 16.f);
         ImGui::ColorEdit4("##fovcol", g_cfg.aimbot_fov_col,
@@ -195,6 +231,13 @@ namespace Menu {
         ImGui::ColorEdit4("Enemy", g_cfg.esp_col_enemy, ImGuiColorEditFlags_NoInputs);
         ImGui::SameLine(0.f, 24.f);
         ImGui::ColorEdit4("Team",  g_cfg.esp_col_team,  ImGuiColorEditFlags_NoInputs);
+        ImGui::Checkbox("Visible check", &g_cfg.esp_vis_check);
+        ImGui::SameLine(0.f, 16.f);
+        ImGui::BeginDisabled(!g_cfg.esp_vis_check);
+        ImGui::ColorEdit4("Hidden", g_cfg.esp_col_hidden, ImGuiColorEditFlags_NoInputs);
+        ImGui::EndDisabled();
+        if (g_cfg.esp_vis_check && !Trace::Ok())
+            ImGui::TextDisabled("Engine trace unavailable: visibility is off.");
         ImGui::EndDisabled();
 
         ImGui::Spacing();
@@ -234,17 +277,113 @@ namespace Menu {
         ImGui::BulletText("Grenade trajectory");
     }
 
+    // ---- Configs (JSON profiles, config/ConfigIO.hpp) ----
+    inline void ConfigSection() {
+        static std::vector<std::string> s_list;
+        static std::string s_dir, s_status;
+        static bool  s_scanned = false, s_statusOk = true;
+        static int   s_sel = -1;
+        static char  s_name[ConfigIO::kMaxName + 1] = "";
+        static double s_armDelete = -1.0;   // time the Delete button was armed
+
+        auto refresh = [&] {
+            s_list = ConfigIO::List();
+            s_dir  = ConfigIO::Dir();
+            s_scanned = true;
+            s_sel = -1;
+            for (int i = 0; i < (int)s_list.size(); ++i) if (s_list[i] == s_name) s_sel = i;
+        };
+        auto status = [&](bool ok, const std::string& msg) { s_statusOk = ok; s_status = msg; };
+        if (!s_scanned) refresh();
+
+        SectionLabel("Configs");
+        const float w = 260.f;
+        if (ImGui::BeginListBox("##cfglist", { w, 5.f * ImGui::GetTextLineHeightWithSpacing() })) {
+            if (s_list.empty()) ImGui::TextDisabled("No saved configs");
+            for (int i = 0; i < (int)s_list.size(); ++i) {
+                if (ImGui::Selectable(s_list[i].c_str(), s_sel == i)) {
+                    s_sel = i;
+                    strncpy_s(s_name, s_list[i].c_str(), _TRUNCATE);
+                }
+                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
+                    std::string err;
+                    if (ConfigIO::Load(s_name, err)) status(true, std::string("Loaded ") + s_name);
+                    else status(false, err);
+                }
+            }
+            ImGui::EndListBox();
+        }
+        ImGui::SetNextItemWidth(w);
+        ImGui::InputTextWithHint("##cfgname", "Profile name", s_name, sizeof(s_name));
+
+        bool haveName = s_name[0] != 0;
+        std::string err;
+        ImGui::BeginDisabled(!haveName);
+        if (ImGui::Button("Save")) {
+            if (ConfigIO::Save(s_name, err)) { refresh(); status(true, std::string("Saved ") + s_name); }
+            else status(false, err);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Load")) {
+            if (ConfigIO::Load(s_name, err)) status(true, std::string("Loaded ") + s_name);
+            else status(false, err);
+        }
+        ImGui::SameLine();
+        bool armed = s_armDelete >= 0.0 && ImGui::GetTime() - s_armDelete < 3.0;
+        if (ImGui::Button(armed ? "Confirm delete" : "Delete")) {
+            if (!armed) s_armDelete = ImGui::GetTime();
+            else {
+                s_armDelete = -1.0;
+                if (ConfigIO::Remove(s_name, err)) { status(true, std::string("Deleted ") + s_name); s_name[0] = 0; refresh(); }
+                else status(false, err);
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Refresh")) { refresh(); status(true, ""); }
+
+        if (!s_status.empty()) {
+            if (s_statusOk) ImGui::TextDisabled("%s", s_status.c_str());
+            else ImGui::TextColored({ 1.f, 0.45f, 0.45f, 1.f }, "%s", s_status.c_str());
+        }
+        if (!s_dir.empty()) ImGui::TextDisabled("%s", s_dir.c_str());
+    }
+
     // ---- Misc ----
     inline void TabMisc() {
         ImGui::Spacing();
         SectionLabel("Movement");
         ImGui::Checkbox("Bunny hop (hold space)", &g_cfg.bhop_enabled);
-        ImGui::TextDisabled("Per-frame jump on landing. Sub-tick version");
-        ImGui::TextDisabled("comes with the CreateMove hook.");
+        ImGui::TextDisabled("Presses jump on the tick you land (CreateMove).");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        SectionLabel("Clan tag");
+        ImGui::Checkbox("Enable clan tag", &g_cfg.clantag_enabled);
+        ImGui::BeginDisabled(!g_cfg.clantag_enabled);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::InputText("Text", g_cfg.clantag_text, sizeof(g_cfg.clantag_text));
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::Combo("Animation", &g_cfg.clantag_anim, ClanTag::kAnimNames);
+        ImGui::BeginDisabled(g_cfg.clantag_anim == ClanTag::Static);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderFloat("Speed", &g_cfg.clantag_speed, 0.5f, 10.f, "%.1f steps/s");
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("Preview:");
+        ImGui::SameLine();
+        ImGui::Text("[%s]", ClanTag::g_current.c_str());
+        ImGui::TextDisabled("Preview only: sending to the game is not wired up yet.");
+        ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        ConfigSection();
+
         ImGui::Spacing();
         ImGui::Separator();
         ComingSoon("Planned");
-        ImGui::BulletText("Config save / load");
         ImGui::BulletText("Watermark, FPS/ping");
     }
 

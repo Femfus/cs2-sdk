@@ -7,6 +7,12 @@
 #include "../offsets/offsets.hpp"
 #include "../math/W2S.hpp"
 #include "../features/EntityList.hpp"
+#include "../hooks/CreateMove.hpp"
+#include "../features/EntityCache.hpp"
+#include "../engine/Trace.hpp"
+#include "../engine/Visibility.hpp"
+#include "../offsets/Runtime.hpp"
+#include "../offsets/SchemaTable.hpp"
 
 // Once-per-second health report of every layer the features depend on.
 // Read it top to bottom: the first line that looks wrong is the layer that broke.
@@ -97,6 +103,24 @@ namespace Debug {
         Log::Info("fps=%d  res=%dx%d  menu=%s", fps, sw, sh, Menu::g_open ? "open" : "closed");
         Log::Info("entlist=%p  controllers=%d  pawns=%d  alive_others=%d  enemies=%d",
                   (void*)list, controllers, pawns, alive, enemies);
+        Log::Info("createmove=%s ticks=%ld  bhop_mode=%s",
+                  CreateMove::g_installed ? "hooked" : "NO", (long)CreateMove::g_ticks,
+                  Movement::g_perTick ? "per-tick" : "per-frame");
+        {
+            int alive_cached = 0;
+            for (const CachedPlayer& p : EntityCache::Alive()) { (void)p; ++alive_cached; }
+            ULONGLONG vis_age = Visibility::g_lastRun.load() ? GetTickCount64() - Visibility::g_lastRun.load() : 0;
+            Log::Info("cache players=%d alive=%d  offsets=%d/%d%s schema=%d/%d  trace=%s calls=%ld  vis checked=%d visible=%d age=%llums",
+                      EntityCache::g_count, alive_cached,
+                      Offsets::g_scanned, Offsets::kEntryCount, Offsets::g_changed ? " (CHANGED)" : "",
+                      SchemaTable::g_resolved, SchemaTable::kCount,
+                      Trace::Ok() ? "ok" : "OFF", Trace::Calls(),
+                      Visibility::g_checked.load(), Visibility::g_visible.load(),
+                      Visibility::g_lastRun.load() ? (unsigned long long)vis_age : 0ULL);
+        }
+        Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f",
+                  g_cfg.aa_enabled ? "on" : "off", AntiAim::g_active ? "yes" : "no",
+                  AntiAim::g_sentPitch, AntiAim::g_sentYaw);
         Log::Info("bhop=%s  on_ground=%s  key=%s  holding_jump=%s  jumps=%d",
                   g_cfg.bhop_enabled ? "on" : "off",
                   Movement::OnGround(local_pawn) ? "yes" : "no",
@@ -114,7 +138,7 @@ namespace Debug {
                   vm_sum, on_screen, bones_ok, alive);
 
         if (!list)                 Log::Warn("entity list pointer is null: dwEntityList is stale or you are not in a map");
-        else if (!local_pawn)      Log::Warn("no local pawn: expected in the main menu, not in a match; otherwise dwLocalPlayerPawn is stale");
+        else if (!local_pawn)      Log::Warn("no local pawn: expected in the main menu, not in a match; otherwise dwLocalPlayerController or m_hPlayerPawn is stale");
         else if (controllers == 0) Log::Warn("entity list non-null but 0 controllers: the chunk/stride formula in GetEntityByIndex is probably wrong");
         else if (pawns == 0)       Log::Warn("controllers found but 0 pawns: m_hPlayerPawn (0x92C) is stale or pawn handle decode is wrong");
         else if (alive > 0 && vm_sum < 1.f) Log::Warn("view matrix is all zeros: dwViewMatrix is stale");

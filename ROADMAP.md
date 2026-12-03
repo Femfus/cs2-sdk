@@ -9,7 +9,7 @@ Blocking everything else. See `EXPECTATIONS.md` for the debug-console checklist.
 - [~] Confirm entity iteration finds other players (`alive_others > 0` in the console)
 - [ ] Verify bone array offset and bone indices (skeleton ESP)
 - [ ] Verify glow writes stick (may need re-applying every frame or a different glow type)
-- [ ] Player names from `m_iszPlayerName` instead of the `"player"` placeholder
+- [~] Player names from `m_iszPlayerName` instead of the `"player"` placeholder (implemented via the entity cache; confirm in game)
 - [x] Debug console with per-layer diagnostics
 - [x] Menu releases / restores the SDL3 mouse correctly
 
@@ -17,12 +17,12 @@ Blocking everything else. See `EXPECTATIONS.md` for the debug-console checklist.
 
 Most combat and movement features depend on these.
 
-- [ ] **CreateMove hook** (via `CREATEMOVE_PATTERN` in `offsets/patterns.hpp`) with access to `CUserCmd` / `CSubtickMoveStep` (`interfaces/CUserCMD.hpp`). Required by aimbot rework, bhop, block-bot, ragebot.
-- [ ] **Runtime pattern scanning** for the `dw*` offsets so a CS2 update doesn't silently break everything
-- [ ] **Schema system walker**: resolve netvar offsets by class/field name at runtime instead of hardcoding
-- [ ] **Config save/load** (JSON) with multiple profiles
-- [ ] **Engine trace / visibility check** (`TRACESHAPE_PATTERN`) for visible-only ESP colours and aim checks
-- [ ] Entity cache: walk the entity list once per frame, share it between ESP, glow and aim
+- [x] **CreateMove hook** (via `CREATEMOVE_PATTERN` in `offsets/patterns.hpp`) with access to `CUserCmd` / `CSubtickMoveStep` (`interfaces/CUserCMD.hpp`). Required by aimbot rework, bhop, block-bot, ragebot.
+- [x] **Runtime pattern scanning** for the `dw*` offsets (`offsets/Runtime.hpp`). Entity list, local controller, view matrix, CSGOInput, view angles and the jump button are found by signature at injection (two independent sigs where possible); the dumper values in `offsets/offsets.hpp` are only a fallback. The local pawn is derived from the local controller, like the game does.
+- [x] **Schema system walker** (`interfaces/Schema.hpp` + `offsets/SchemaTable.hpp`): all 30 field offsets are resolved by class/field name at injection; built-in values are the fallback. Vtable indices and class layout checked against schemasystem.dll / client.dll build 2000951.
+- [x] **Config save/load** (JSON) with multiple profiles (`config/ConfigIO.hpp`, Misc tab). Files in `%APPDATA%\MollySDK\configs`.
+- [x] **Engine trace / visibility check** (`engine/Trace.hpp`, `engine/Visibility.hpp`): shared with third-person collision; runs on the game thread in CreateMove with the game's bullet-trace mask. Used by ESP "Visible check" colours and aimbot "Visible only".
+- [x] Entity cache (`features/EntityCache.hpp`): one entity-list walk per frame, shared by ESP, glow and aim; the game thread gets a lock-free pawn-per-slot view.
 
 ## Phase 2 — Features
 
@@ -41,7 +41,7 @@ Most combat and movement features depend on these.
 - [x] Third person (game's own camera mode via OverrideView, with wall collision)
 
 ### Movement
-- [x] Bhop (per-frame, client.dll `jump` button gated on `FL_ONGROUND`)
+- [x] Bhop (client.dll `jump` button gated on `FL_ONGROUND`; runs every tick in CreateMove, per-frame fallback)
 - [ ] **Sub-tick bhop**: jump on the exact landing sub-tick via `CSubtickMoveStep` in CreateMove instead of spamming jump input
 - [ ] Auto-strafe
 - [ ] Edge jump / long jump helpers
@@ -74,7 +74,7 @@ Most combat and movement features depend on these.
 
 - [ ] Profile Present-hook cost; target < 0.3 ms per frame with all visuals on
 - [ ] Batch draw calls, skip off-screen entities before bone reads
-- [ ] SEH-guard writes as well as reads
+- [x] SEH-guard writes as well as reads
 - [ ] Clean unload: guarantee no hook is mid-call before freeing the DLL
 - [ ] Release build without the debug console (`SDK_DEBUG_CONSOLE 0`)
 

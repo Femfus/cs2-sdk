@@ -1,0 +1,91 @@
+#pragma once
+#include <Windows.h>
+#include <atomic>
+#include <cstdint>
+#include "../memory/Memory.hpp"
+#include "../math/Vector.hpp"
+#include "EntityList.hpp"
+
+// One walk of the entity list per frame, shared by ESP, glow and the aimbot.
+//
+// Update() runs at the top of Present (render thread). Everything in g_players is only
+// valid for the rest of that frame and only on that thread. The game thread (CreateMove)
+// gets a lock-free view through g_slotPawn: the pawn of every alive, non-dormant other
+// player by controller slot, or 0.
+struct CachedPlayer {
+    int       slot;        // controller index 1..64
+    uintptr_t controller;
+    uintptr_t pawn;
+    int       team;
+    int       health;
+    int       armor;
+    bool      alive;
+    bool      dormant;
+    bool      enemy;       // team differs from the local player (true when there is no local pawn)
+    Vector3   origin;
+    char      name[32];    // m_iszPlayerName, truncated, always 0-terminated
+};
+
+namespace EntityCache {
+
+    inline CachedPlayer g_players[64];
+    inline int          g_count           = 0;   // other players that have a pawn
+    inline uintptr_t    g_localController = 0;
+    inline uintptr_t    g_localPawn       = 0;
+    inline int          g_localTeam       = -1;
+    inline uint64_t     g_frame           = 0;
+
+    inline std::atomic<uintptr_t> g_slotPawn[65] = {};
+
+    inline void Update(uintptr_t client_base) {
+        ++g_frame;
+        g_count = 0;
+        g_localController = GetLocalController(client_base);
+        g_localPawn       = GetLocalPawn(client_base);
+        g_localTeam       = g_localPawn ? Read<uint8_t>(g_localPawn + EO::m_iTeamNum) : -1;
+
+        for (int i = 1; i <= 64; ++i) {
+            uintptr_t pawn = 0;
+            bool usable = false;
+            uintptr_t ctrl = client_base ? GetEntityByIndex(client_base, i) : 0;
+            if (ctrl) pawn = GetPawnFromController(client_base, ctrl);
+
+            if (pawn && pawn != g_localPawn) {
+                CachedPlayer& p = g_players[g_count++];
+                p.slot       = i;
+                p.controller = ctrl;
+                p.pawn       = pawn;
+                p.team       = Read<uint8_t>(pawn + EO::m_iTeamNum);
+                p.health     = Read<int32_t>(pawn + EO::m_iHealth);
+                p.armor      = Read<int32_t>(pawn + EO::m_ArmorValue);
+                p.alive      = IsAlive(pawn);
+                p.dormant    = IsDormant(pawn);
+                p.enemy      = g_localTeam < 0 || p.team != g_localTeam;
+                p.origin     = GetAbsOrigin(pawn);
+
+                struct Name { char s[32]; };
+                Name n = Read<Name>(ctrl + EO::m_iszPlayerName);
+                n.s[31] = 0;
+                for (int k = 0; k < 32; ++k) p.name[k] = n.s[k];
+
+                usable = p.alive && !p.dormant;
+            }
+            g_slotPawn[i].store(usable ? pawn : 0, std::memory_order_relaxed);
+        }
+    }
+
+    // Alive, non-dormant players other than the local one. Usage:
+    //   for (const CachedPlayer& p : EntityCache::Alive()) ...
+    struct AliveRange {
+        struct It {
+            int i;
+            bool operator!=(const It& o) const { return i != o.i; }
+            const CachedPlayer& operator*() const { return g_players[i]; }
+            It& operator++() { ++i; Skip(); return *this; }
+            void Skip() { while (i < g_count && (!g_players[i].alive || g_players[i].dormant)) ++i; }
+        };
+        It begin() const { It it{ 0 }; it.Skip(); return it; }
+        It end()   const { return It{ g_count }; }
+    };
+    inline AliveRange Alive() { return {}; }
+}

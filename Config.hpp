@@ -2,6 +2,8 @@
 #include <cstdint>
 
 // Forward-declared here so Menu.hpp and feature headers share one config instance.
+// Every field is saved and loaded by config/ConfigIO.hpp; add new fields to its
+// CFG_FIELDS list too, or they won't be part of profiles.
 struct Config {
     // ---- ESP ----
     bool  esp_enabled       = false;
@@ -16,6 +18,8 @@ struct Config {
     bool  esp_name          = false;
     float esp_col_enemy[4]  = { 1.f, 0.20f, 0.20f, 1.f };
     float esp_col_team[4]   = { 0.20f, 0.60f, 1.f,  1.f };
+    bool  esp_vis_check     = false;  // colour enemies behind walls with esp_col_hidden
+    float esp_col_hidden[4] = { 1.f, 0.70f, 0.20f, 1.f };
 
     // ---- Glow ----
     bool  glow_enabled      = false;
@@ -31,6 +35,7 @@ struct Config {
     float aimbot_fov        = 5.f;    // degrees from crosshair
     float aimbot_smooth     = 8.f;    // higher = slower/smoother
     int   aimbot_key        = 0x01;   // VK_LBUTTON
+    bool  aimbot_vis_only   = true;   // skip targets behind walls (needs the engine trace)
 
     // ---- Misc / Movement ----
     bool  bhop_enabled      = false;
@@ -42,6 +47,20 @@ struct Config {
     bool  thirdperson_enabled = false;
     int   thirdperson_key     = 0x56;   // 'V' toggles while enabled
     float thirdperson_dist    = 120.f;  // camera distance in units
+
+    // ---- Anti-aim ----
+    bool  aa_enabled        = false;
+    int   aa_pitch          = 1;      // AntiAim::Pitch (0 off, 1 down, 2 up, 3 zero)
+    int   aa_yaw            = 1;      // AntiAim::Yaw   (0 off, 1 backward, 2 jitter, 3 spin)
+    float aa_yaw_offset     = 0.f;    // added to the base yaw, degrees
+    float aa_jitter         = 40.f;   // total jitter range, degrees
+    float aa_spin_speed     = 20.f;   // degrees per tick
+
+    // ---- Clan tag ----
+    bool  clantag_enabled   = false;
+    char  clantag_text[16]  = "molly";
+    int   clantag_anim      = 1;      // ClanTag::Anim (0 static, 1 scroll, 2 typewriter, 3 blink, 4 bounce)
+    float clantag_speed     = 3.f;    // animation steps per second
 
 };
 

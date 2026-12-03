@@ -1,6 +1,7 @@
 #pragma once
 #include "../memory/Memory.hpp"
 #include "../offsets/offsets.hpp"
+#include "../offsets/Runtime.hpp"
 #include "../math/Vector.hpp"
 
 // ---- bone indices for CS2 default player model ----
@@ -49,33 +50,42 @@ namespace Bones {
     inline constexpr int USED_COUNT = 18;
 }
 
-// ---- field offsets (from a2x/cs2-dumper) ----
-namespace EO { // entity offsets (a2x/cs2-dumper client_dll.hpp, 2026-12-03)
+// ---- field offsets ----
+// Defaults are from a2x/cs2-dumper client_dll.hpp (2026-12-03) and were re-checked against
+// the schema data in client.dll build 2000951. They are variables, not constants: the
+// schema walker (offsets/SchemaTable.hpp) overwrites each one it can resolve at injection.
+// m_pBoneData is not a schema field and always uses the default.
+namespace EO { // entity offsets
     // C_BaseEntity
-    constexpr uintptr_t m_iHealth        = 0x34C;
-    constexpr uintptr_t m_iTeamNum       = 0x3E7;
-    constexpr uintptr_t m_lifeState      = 0x354;  // 0 = alive
-    constexpr uintptr_t m_ArmorValue     = 0x1F00; // int32 — C_CSPlayerPawn
-    constexpr uintptr_t m_pGameSceneNode = 0x330;  // CGameSceneNode*
+    inline uintptr_t m_iHealth        = 0x34C;
+    inline uintptr_t m_iTeamNum       = 0x3E7;
+    inline uintptr_t m_lifeState      = 0x354;  // 0 = alive
+    inline uintptr_t m_ArmorValue     = 0x1F00; // int32 — C_CSPlayerPawn
+    inline uintptr_t m_pGameSceneNode = 0x330;  // CGameSceneNode*
+    inline uintptr_t m_pCollision     = 0x340;  // CCollisionProperty*
     // C_BaseModelEntity
-    constexpr uintptr_t m_vecViewOffset  = 0xF60;
-    constexpr uintptr_t m_Glow           = 0xDE8;  // CGlowProperty
+    inline uintptr_t m_vecViewOffset  = 0xF60;
+    inline uintptr_t m_Glow           = 0xDE8;  // CGlowProperty
     // C_CSPlayerPawn
-    constexpr uintptr_t m_angEyeAngles   = 0x3630;
+    inline uintptr_t m_angEyeAngles   = 0x3630;
     // CCSPlayerController
-    constexpr uintptr_t m_hPlayerPawn    = 0x92C;  // CHandle<C_CSPlayerPawn>
-    constexpr uintptr_t m_iszPlayerName  = 0x6FC;  // char[128] (CBasePlayerController)
+    inline uintptr_t m_hPlayerPawn    = 0x92C;  // CHandle<C_CSPlayerPawn>
+    inline uintptr_t m_iszPlayerName  = 0x6FC;  // char[128] (CBasePlayerController)
 
     // CGameSceneNode
-    constexpr uintptr_t m_vecAbsOrigin   = 0xC8;
+    inline uintptr_t m_vecAbsOrigin   = 0xC8;
+    inline uintptr_t m_bDormant       = 0x103;  // bool: server stopped sending updates
+    // CCollisionProperty (entity-local AABB; shrinks when crouching)
+    inline uintptr_t m_vecMins        = 0x40;
+    inline uintptr_t m_vecMaxs        = 0x4C;
     // CSkeletonInstance (scene node of a player)
-    constexpr uintptr_t m_modelState     = 0x140;
+    inline uintptr_t m_modelState     = 0x140;
     // Bone array pointer inside CModelState; not in the schema, from community reversing
-    constexpr uintptr_t m_pBoneData      = 0x80;   // -> CTransform[]
+    inline uintptr_t m_pBoneData      = 0x80;   // -> CTransform[]
 }
 
 // ---- entity list traversal (CS2 entity system) ----
-// list + 0x10 holds the chunk pointer array; each chunk is 512 identities of 0x78 bytes
+// list + 0x10 holds the chunk pointer array; each chunk is 512 CEntityIdentity of 0x70 bytes
 inline uintptr_t GetEntityByIndex(uintptr_t client_base, int index) {
     index &= 0x7FFF;
     uintptr_t list = Read<uintptr_t>(client_base + offsets::client::dwEntityList);
@@ -93,13 +103,31 @@ inline uintptr_t GetPawnFromController(uintptr_t client_base, uintptr_t controll
     return GetEntityByIndex(client_base, (int)(handle & 0x7FFF));
 }
 
+// ---- local player ----
+inline uintptr_t GetLocalController(uintptr_t client_base) {
+    return client_base ? Read<uintptr_t>(client_base + offsets::client::dwLocalPlayerController) : 0;
+}
+
+// The game itself reaches the local pawn through the local controller's pawn handle
+// (client+0x96AC20 on build 2000951), and dwLocalPlayerPawn has no code reference to
+// sign, so this does the same. The dumper default is only trusted as a fallback when
+// every scanned offset matched its default (i.e. the build hasn't changed).
+inline uintptr_t GetLocalPawn(uintptr_t client_base) {
+    if (!client_base) return 0;
+    if (uintptr_t pawn = GetPawnFromController(client_base, GetLocalController(client_base)))
+        return pawn;
+    if (Offsets::g_buildMatchesDefaults)
+        return Read<uintptr_t>(client_base + offsets::client::dwLocalPlayerPawn);
+    return 0;
+}
+
 // ---- weapon helpers (a2x/cs2-dumper) ----
 namespace WO {
-    constexpr uintptr_t m_pWeaponServices      = 0x12F0; // C_BasePlayerPawn
-    constexpr uintptr_t m_hActiveWeapon        = 0x60;   // CPlayer_WeaponServices
-    constexpr uintptr_t m_AttributeManager     = 0x1290; // C_EconEntity
-    constexpr uintptr_t m_Item                 = 0x50;   // C_AttributeContainer
-    constexpr uintptr_t m_iItemDefinitionIndex = 0x1BA;  // C_EconItemView (uint16)
+    inline uintptr_t m_pWeaponServices      = 0x12F0; // C_BasePlayerPawn
+    inline uintptr_t m_hActiveWeapon        = 0x60;   // CPlayer_WeaponServices
+    inline uintptr_t m_AttributeManager     = 0x1290; // C_EconEntity
+    inline uintptr_t m_Item                 = 0x50;   // C_AttributeContainer
+    inline uintptr_t m_iItemDefinitionIndex = 0x1BA;  // C_EconItemView (uint16)
 }
 
 inline uintptr_t GetActiveWeapon(uintptr_t client_base, uintptr_t pawn) {
@@ -121,6 +149,23 @@ inline bool IsGrenadeDef(int def) { return def >= 43 && def <= 48; }
 // ---- per-entity helpers ----
 inline bool IsAlive(uintptr_t ent) {
     return Read<uint8_t>(ent + EO::m_lifeState) == 0 && Read<int32_t>(ent + EO::m_iHealth) > 0;
+}
+
+// Dormant entities keep their last pose/position: never draw or target them.
+inline bool IsDormant(uintptr_t ent) {
+    uintptr_t node = Read<uintptr_t>(ent + EO::m_pGameSceneNode);
+    if (!node) return true;
+    return Read<bool>(node + EO::m_bDormant);
+}
+
+// Collision bounds relative to the origin. False if missing or implausible.
+inline bool GetCollisionBounds(uintptr_t ent, Vector3& mins, Vector3& maxs) {
+    uintptr_t col = Read<uintptr_t>(ent + EO::m_pCollision);
+    if (!col) return false;
+    mins = Read<Vector3>(col + EO::m_vecMins);
+    maxs = Read<Vector3>(col + EO::m_vecMaxs);
+    float h = maxs.z - mins.z, w = maxs.x - mins.x;
+    return h > 10.f && h < 120.f && w > 4.f && w < 80.f; // player hull is ~32 x 72 (54 crouched)
 }
 
 inline Vector3 GetAbsOrigin(uintptr_t ent) {

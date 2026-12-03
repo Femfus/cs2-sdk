@@ -1,0 +1,181 @@
+#pragma once
+#include <Windows.h>
+#include <cstdint>
+#include "../debug/Log.hpp"
+#include "../memory/Memory.hpp"
+#include "../memory/Pattern.hpp"
+#include "../offsets/patterns.hpp"
+#include "../math/Vector.hpp"
+
+// Engine ray trace (CGameTraceManager::TraceShape), shared by the third-person camera
+// collision and the visibility check.
+//
+// Every piece is read from the call site CAM_Think uses for cam_collision, so it is the
+// game's own working recipe: InitRay, InitTraceResult, InitFilter, the trace manager
+// global, the CTraceFilter vtable and the offset of the fraction in the result. Two
+// older standalone patterns (TRACESHAPE / GAMETRACEMANAGER) are used as a cross-check.
+// If anything doesn't resolve or validate, Ok() stays false and callers fall back.
+//
+// MUST be called on the game thread (CreateMove, OverrideView): the physics query
+// structures are not safe to use from the render thread.
+namespace Trace {
+
+    // masks the game itself passes to its trace filter (client.dll build 2000951)
+    constexpr uint64_t kMaskCamera = 0xC3001;   // CAM_Think camera collision, layer 4
+    constexpr uint64_t kMaskShot   = 0x1C300B;  // bullet trace (client+0x88820B), layer 3
+
+    namespace detail {
+        // CAM_Think collision trace block
+        inline constexpr const char* kSigCamTrace =
+            "E8 ? ? ? ? 48 8B 1D ? ? ? ? 33 C0 48 89 44 24 68 48 89 44 24 70 48 89 44 24 78 "
+            "89 45 90 0F B6 45 99 24 C9 48 C7 45 80 FF FF FF FF 0C 49 48 C7 45 88 FF FF FF FF "
+            "88 45 99 48 8D 05 ? ? ? ? 48 89 44 24 60 C7 45 94 FF FF 00 0F C6 45 98 03 C6 45 A0 00 "
+            "41 B9 04 00 00 00 C6 44 24 20 0F 41 B8 01 30 0C 00 48 8D 4C 24 60 48 8B D6 "
+            "E8 ? ? ? ? 48 8D 45 00 48 8B CB 48 89 44 24 28 4C 8D 4C 24 40 48 8D 44 24 60 "
+            "4C 8D 44 24 30 48 89 44 24 20 48 8D 55 C8 E8 ? ? ? ? F3 0F 10 85 ? ? ? ?";
+        constexpr int kTrInitRay    = 0x00; // call InitRay(ray, float mins_maxs[6])
+        constexpr int kTrMgr        = 0x05; // mov rbx,[rip+X]  -> CGameTraceManager* global
+        constexpr int kTrFilterVt   = 0x3B; // lea rax,[rip+X]  -> CTraceFilter vtable
+        constexpr int kTrInitFilter = 0x6F; // call InitFilter(filter, skip, mask, layer, flags)
+        constexpr int kTrTrace      = 0x98; // call TraceShape(mgr, ray, start, end, filter, trace)
+        constexpr int kTrFraction   = 0xA1; // movss xmm0,[rbp+X] -> trace.fraction (0xAC)
+        // `lea rcx,[rbp+0]; call InitTraceResult` sits just before the block
+        inline constexpr const char* kSigInitTrace = "48 8D 4D 00 E8 ? ? ? ? 48 8B 8F";
+
+        using tInitRay    = void(__fastcall*)(void* ray, const float* minsMaxs);
+        using tInitTrace  = void*(__fastcall*)(void* trace);
+        using tInitFilter = void(__fastcall*)(void* filter, void* skip, uint64_t mask, uint8_t layer, uint8_t flags);
+        using tTraceShape = bool(__fastcall*)(void* mgr, void* ray, const Vector3* start,
+                                              const Vector3* end, void* filter, void* trace);
+
+        inline volatile bool g_ok      = false;
+        inline bool        g_tried     = false;
+        inline uintptr_t   g_mgrGlobal = 0, g_filterVt = 0;
+        inline uint32_t    o_fraction  = 0;
+        inline tInitRay    fInitRay    = nullptr;
+        inline tInitTrace  fInitTrace  = nullptr;
+        inline tInitFilter fInitFilter = nullptr;
+        inline tTraceShape fTraceShape = nullptr;
+        inline volatile LONG g_calls   = 0;   // debug
+
+        inline int32_t Disp(uintptr_t a) { return Read<int32_t>(a); }
+        inline uintptr_t RelAt(uintptr_t a, int off, int len) { return a + len + Disp(a + off); }
+
+        inline uintptr_t FindIn(uintptr_t start, size_t len, const char* sig) {
+            std::vector<int> b = Pattern::Parse(sig);
+            if (b.empty() || b.size() > len) return 0;
+            auto* p = reinterpret_cast<const uint8_t*>(start);
+            for (size_t i = 0; i + b.size() <= len; ++i) {
+                bool ok = true;
+                for (size_t j = 0; j < b.size(); ++j)
+                    if (b[j] != -1 && p[i + j] != (uint8_t)b[j]) { ok = false; break; }
+                if (ok) return start + i;
+            }
+            return 0;
+        }
+
+        // SEH-guarded, POD only. Returns fraction in [0,1]; 1 when nothing was hit.
+        inline float RawFraction(uintptr_t skip, const Vector3* start, const Vector3* end,
+                                 uint64_t mask, uint8_t layer, float half) {
+            __try {
+                void* mgr = *reinterpret_cast<void**>(g_mgrGlobal);
+                if (!mgr) return 1.f;
+                alignas(16) uint8_t ray[0x60]    = {};
+                alignas(16) uint8_t filter[0x80] = {};
+                alignas(16) uint8_t trace[0x200] = {};
+                // mins == maxs makes InitRay build a line ray (type 0), else a hull
+                const float hull[6] = { -half, -half, -half, half, half, half };
+
+                fInitRay(ray, hull);
+                fInitTrace(trace);
+                // same field init CAM_Think does before InitFilter (inlined ctor)
+                *reinterpret_cast<uintptr_t*>(filter + 0x00) = g_filterVt;
+                *reinterpret_cast<int64_t*>(filter + 0x20)   = -1;
+                *reinterpret_cast<int64_t*>(filter + 0x28)   = -1;
+                *reinterpret_cast<uint32_t*>(filter + 0x30)  = 0;
+                *reinterpret_cast<uint32_t*>(filter + 0x34)  = 0x0F00FFFF;
+                filter[0x38] = 3;
+                filter[0x39] = 0x49;
+                filter[0x40] = 0;
+                fInitFilter(filter, reinterpret_cast<void*>(skip), mask, layer, 0x0F);
+
+                fTraceShape(mgr, ray, start, end, filter, trace);
+                InterlockedIncrement(&g_calls);
+                float f = *reinterpret_cast<float*>(trace + o_fraction);
+                if (!(f >= 0.f && f <= 1.f)) return 1.f;
+                return f;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                g_ok = false;
+                return -1.f;
+            }
+        }
+    }
+
+    inline bool Ok() { return detail::g_ok; }
+
+    // Resolves everything once. Safe to call more than once.
+    inline bool Resolve() {
+        using namespace detail;
+        if (g_tried) return g_ok;
+        g_tried = true;
+        g_ok = false;
+
+        uintptr_t m = Pattern::Find("client.dll", kSigCamTrace);
+        if (!m) { Log::Warn("[trace] CAM_Think trace block not found: tracing off"); return false; }
+        uintptr_t it = FindIn(m - 0x100, 0x100, kSigInitTrace);
+        if (!it) { Log::Warn("[trace] InitTraceResult call not found: tracing off"); return false; }
+
+        fInitRay    = reinterpret_cast<tInitRay>(RelAt(m + kTrInitRay, 1, 5));
+        g_mgrGlobal = RelAt(m + kTrMgr, 3, 7);
+        g_filterVt  = RelAt(m + kTrFilterVt, 3, 7);
+        fInitFilter = reinterpret_cast<tInitFilter>(RelAt(m + kTrInitFilter, 1, 5));
+        fTraceShape = reinterpret_cast<tTraceShape>(RelAt(m + kTrTrace, 1, 5));
+        o_fraction  = (uint32_t)Disp(m + kTrFraction);
+        fInitTrace  = reinterpret_cast<tInitTrace>(RelAt(it + 4, 1, 5));
+
+        Pattern::Range img = Pattern::Image("client.dll");
+        auto inCode  = [](uintptr_t p) { return Pattern::InCode("client.dll", p); };
+        auto inImage = [&](uintptr_t p) { return p >= img.begin && p < img.end; };
+        bool ok = inCode((uintptr_t)fInitRay) && inCode((uintptr_t)fInitFilter) &&
+                  inCode((uintptr_t)fTraceShape) && inCode((uintptr_t)fInitTrace) &&
+                  inImage(g_mgrGlobal) && inImage(g_filterVt) &&
+                  o_fraction >= 0x40 && o_fraction < 0x180;
+
+        // cross-check against the older standalone patterns
+        if (ok) {
+            uintptr_t ts = Pattern::Find("client.dll", TRACESHAPE_PATTERN);
+            if (ts && ts != (uintptr_t)fTraceShape) {
+                Log::Warn("[trace] TRACESHAPE_PATTERN (%p) != CAM_Think's TraceShape (%p)", (void*)ts, (void*)fTraceShape);
+                ok = false;
+            }
+            uintptr_t gm = Pattern::Find("client.dll", GAMETRACEMANAGER_PATTERN);
+            if (gm && RelAt(gm, 3, 7) != g_mgrGlobal) {
+                Log::Warn("[trace] GAMETRACEMANAGER_PATTERN global differs from CAM_Think's");
+                ok = false;
+            }
+        }
+        if (!ok) { Log::Warn("[trace] pieces failed validation: tracing off"); return false; }
+        g_ok = true;
+        Log::Ok("[trace] TraceShape=client+0x%llX mgr=client+0x%llX fraction@+0x%X",
+                (unsigned long long)((uintptr_t)fTraceShape - img.begin),
+                (unsigned long long)(g_mgrGlobal - img.begin), o_fraction);
+        return true;
+    }
+
+    // Fraction of the way from start to end before something matching `mask` is hit
+    // (1 = clear). `skip` is ignored by the filter (normally the local pawn).
+    // half = 0 traces a line, otherwise a cube of that half-size.
+    // Returns 1 when tracing is unavailable; an exception turns tracing off for good.
+    inline float Fraction(uintptr_t skip, const Vector3& start, const Vector3& end,
+                          uint64_t mask, uint8_t layer, float half = 0.f) {
+        if (!detail::g_ok) return 1.f;
+        float f = detail::RawFraction(skip, &start, &end, mask, layer, half);
+        if (f < 0.f) {
+            Log::Error("[trace] exception inside TraceShape: tracing disabled");
+            return 1.f;
+        }
+        return f;
+    }
+
+    inline long Calls() { return detail::g_calls; }
+}

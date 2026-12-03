@@ -15,8 +15,15 @@
 #include "../features/Visuals.hpp"
 #include "../features/Movement.hpp"
 #include "../features/ThirdPerson.hpp"
+#include "../features/ClanTag.hpp"
+#include "../features/EntityCache.hpp"
+#include "CreateMove.hpp"
 #include "../memory/Memory.hpp"
 #include "../offsets/offsets.hpp"
+#include "../offsets/Runtime.hpp"
+#include "../offsets/SchemaTable.hpp"
+#include "../interfaces/Schema.hpp"
+#include "../engine/Trace.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -29,6 +36,8 @@ namespace Hooks {
     inline HWND                    g_hWnd              = nullptr;
     inline bool                    g_ImGuiInit         = false;
     inline uintptr_t               g_client_base       = 0;
+    inline volatile bool           g_unloading         = false; // set by the eject thread
+    inline volatile bool           g_cleanedUp         = false; // set by Present once teardown is done
 
     // ---- SDL3 mouse control (CS2 reads the mouse through SDL relative mode) ----
     using tSetRelMouse = bool(__cdecl*)(void* window, bool enabled);
@@ -95,7 +104,12 @@ namespace Hooks {
             if (ri->header.dwType == RIM_TYPEMOUSE) {
                 ri->data.mouse.lLastX = 0;
                 ri->data.mouse.lLastY = 0;
-                ri->data.mouse.usButtonFlags = 0; // also swallow clicks so the menu doesn't shoot
+                // swallow presses so the menu doesn't shoot, but keep releases so a button
+                // held while opening the menu can't get stuck down in the game
+                constexpr USHORT kUpFlags = RI_MOUSE_BUTTON_1_UP | RI_MOUSE_BUTTON_2_UP |
+                    RI_MOUSE_BUTTON_3_UP | RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP;
+                ri->data.mouse.usButtonFlags &= kUpFlags;
+                ri->data.mouse.usButtonData = 0;
             }
         }
         return ret;
@@ -122,7 +136,28 @@ namespace Hooks {
     using tPresent = HRESULT(WINAPI*)(IDXGISwapChain*, UINT, UINT);
     inline tPresent oPresent = nullptr;
 
+    // Runs on the render thread so nothing is torn down while a frame is using it.
+    inline void TeardownOnRenderThread() {
+        Menu::g_open = false;
+        ApplyMenuMouseState(false);
+        if (g_client_base) Glow::ClearAll(g_client_base);
+        Movement::Release(g_client_base);   // never leave jump stuck down after eject
+        if (g_ImGuiInit) {
+            if (g_oWndProc) SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)g_oWndProc);
+            ImGui_ImplDX11_Shutdown();
+            ImGui_ImplWin32_Shutdown();
+            ImGui::DestroyContext();
+            g_ImGuiInit = false;
+        }
+        if (g_pRenderTargetView) { g_pRenderTargetView->Release(); g_pRenderTargetView = nullptr; }
+        g_cleanedUp = true;
+    }
+
     HRESULT WINAPI hkPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
+        if (g_unloading) {
+            if (!g_cleanedUp) TeardownOnRenderThread();
+            return oPresent(pSwapChain, SyncInterval, Flags);
+        }
         if (!g_ImGuiInit) {
             pSwapChain->GetDevice(__uuidof(ID3D11Device), (void**)&g_pDevice);
             g_pDevice->GetImmediateContext(&g_pContext);
@@ -159,8 +194,8 @@ namespace Hooks {
 
         // ---- run features ----
         g_client_base = GetModuleBase("client.dll");
-        uintptr_t local_pawn = g_client_base
-            ? Read<uintptr_t>(g_client_base + offsets::client::dwLocalPlayerPawn) : 0;
+        EntityCache::Update(g_client_base);          // the one entity-list walk per frame
+        uintptr_t local_pawn = EntityCache::g_localPawn;
 
         Matrix4x4 vm = g_client_base
             ? Read<Matrix4x4>(g_client_base + offsets::client::dwViewMatrix)
@@ -192,9 +227,17 @@ namespace Hooks {
 
         // glow (each frame); clear once when switched off
         static bool s_prevGlow = false;
-        if (g_cfg.glow_enabled) Glow::Run(g_client_base, local_pawn);
+        static bool s_prevGlowTeam = false;
+        if (g_cfg.glow_enabled) {
+            // team glow switched off: clear everyone once, Run re-applies enemies this frame
+            if (s_prevGlowTeam && !g_cfg.glow_team) Glow::ClearAll(g_client_base);
+            Glow::Run(g_client_base, local_pawn);
+        }
         else if (s_prevGlow)    Glow::ClearAll(g_client_base);
         s_prevGlow = g_cfg.glow_enabled;
+        s_prevGlowTeam = g_cfg.glow_team;
+
+        ClanTag::Tick();
 
         // ---- ImGui frame ----
         ImGui_ImplDX11_NewFrame();
@@ -206,7 +249,7 @@ namespace Hooks {
         Menu::Render();
 
         ImGui::Render();
-        g_pContext->OMSetRenderTargets(1, &g_pRenderTargetView, nullptr);
+        if (g_pRenderTargetView) g_pContext->OMSetRenderTargets(1, &g_pRenderTargetView, nullptr);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
         return oPresent(pSwapChain, SyncInterval, Flags);
@@ -219,8 +262,15 @@ namespace Hooks {
     HRESULT WINAPI hkResizeBuffers(IDXGISwapChain* pSwapChain, UINT bc, UINT w, UINT h,
                                     DXGI_FORMAT fmt, UINT flags)
     {
+        // not initialised yet (or tearing down): nothing of ours references the back buffer
+        if (!g_pDevice || !g_pContext || g_unloading)
+            return oResizeBuffers(pSwapChain, bc, w, h, fmt, flags);
+
+        // unbind our RTV first, otherwise ResizeBuffers fails with DXGI_ERROR_INVALID_CALL
+        g_pContext->OMSetRenderTargets(0, nullptr, nullptr);
         if (g_pRenderTargetView) { g_pRenderTargetView->Release(); g_pRenderTargetView = nullptr; }
         HRESULT hr = oResizeBuffers(pSwapChain, bc, w, h, fmt, flags);
+        if (FAILED(hr)) { Log::Error("ResizeBuffers failed: 0x%08X", (unsigned)hr); return hr; }
         ID3D11Texture2D* pBackBuffer = nullptr;
         pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&pBackBuffer);
         if (pBackBuffer) {
@@ -232,6 +282,12 @@ namespace Hooks {
 
     // ---- Setup: create a temporary DX11 device to get the swap chain vtable ----
     inline bool Init() {
+        // Resolve everything features read before any hook can run them.
+        Offsets::Resolve();        // client.dll globals by signature (offsets/Runtime.hpp)
+        Schema::Init();            // schema system, waits for client.dll's bindings
+        SchemaTable::Apply();      // field offsets by class/field name
+        Trace::Resolve();          // engine trace (camera collision + visibility)
+
         WNDCLASSEXA wc = { sizeof(wc), 0, DefWindowProcA, 0, 0, GetModuleHandleA(nullptr),
                            nullptr, nullptr, nullptr, nullptr, "tmp_dx11", nullptr };
         RegisterClassExA(&wc);
@@ -261,10 +317,22 @@ namespace Hooks {
         // vtable[8] = Present,  vtable[13] = ResizeBuffers
         Log::Info("swapchain vtable=%p  Present=%p  ResizeBuffers=%p", (void*)vtable, vtable[8], vtable[13]);
 
+        auto cleanupTmp = [&] {
+            pCtx->Release(); pDev->Release(); pSC->Release();
+            DestroyWindow(hw); UnregisterClassA("tmp_dx11", wc.hInstance);
+        };
+
         MH_STATUS st = MH_Initialize();
-        if (st != MH_OK) Log::Error("MH_Initialize: %s", MH_StatusToString(st));
+        if (st != MH_OK) {
+            Log::Error("MH_Initialize: %s", MH_StatusToString(st));
+            cleanupTmp(); return false;
+        }
         st = MH_CreateHook(vtable[8],  &hkPresent,       reinterpret_cast<void**>(&oPresent));
-        if (st != MH_OK) Log::Error("hook Present: %s", MH_StatusToString(st));
+        if (st != MH_OK) {
+            // without Present nothing works (menu, ESP, teardown), so bail out
+            Log::Error("hook Present: %s", MH_StatusToString(st));
+            MH_Uninitialize(); cleanupTmp(); return false;
+        }
         st = MH_CreateHook(vtable[13], &hkResizeBuffers,  reinterpret_cast<void**>(&oResizeBuffers));
         if (st != MH_OK) Log::Error("hook ResizeBuffers: %s", MH_StatusToString(st));
 
@@ -298,28 +366,31 @@ namespace Hooks {
             }
         }
         if (!ThirdPerson::Install()) Log::Warn("third person unavailable");
+        CreateMove::Install();
         st = MH_EnableHook(MH_ALL_HOOKS);
-        if (st != MH_OK) Log::Error("MH_EnableHook: %s", MH_StatusToString(st));
-
-        pCtx->Release(); pDev->Release(); pSC->Release();
-        DestroyWindow(hw); UnregisterClassA("tmp_dx11", wc.hInstance);
+        cleanupTmp();
+        if (st != MH_OK) {
+            Log::Error("MH_EnableHook: %s", MH_StatusToString(st));
+            MH_Uninitialize(); return false;
+        }
         return true;
     }
 
+    // Called from the eject thread. Teardown that touches ImGui, the window or SDL is
+    // handed to the render thread; this thread only waits and then removes the hooks.
     inline void Shutdown() {
-        Menu::g_open = false;
-        ApplyMenuMouseState(false);
-        if (g_client_base) Glow::ClearAll(g_client_base);
-        Movement::Release(g_client_base);   // never leave jump stuck down after eject
-        ThirdPerson::Shutdown();
-        MH_DisableHook(MH_ALL_HOOKS);
-        MH_Uninitialize();
-        if (g_ImGuiInit) {
-            if (g_oWndProc) SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)g_oWndProc);
-            ImGui_ImplDX11_Shutdown();
-            ImGui_ImplWin32_Shutdown();
-            ImGui::DestroyContext();
+        g_unloading = true;
+        for (int i = 0; i < 40 && !g_cleanedUp; ++i) Sleep(50); // up to 2 s for a frame
+        if (!g_cleanedUp) {
+            Log::Warn("no frame presented during unload; tearing down from the eject thread");
+            TeardownOnRenderThread();
         }
-        if (g_pRenderTargetView) g_pRenderTargetView->Release();
+        ThirdPerson::Shutdown();
+        Movement::g_active = false;           // CreateMove stops pressing jump
+        MH_DisableHook(MH_ALL_HOOKS);
+        Sleep(50);
+        Movement::Release(GetModuleBase("client.dll")); // in case a tick pressed it meanwhile
+        Sleep(200); // let calls that were already inside a hook return before code is freed
+        MH_Uninitialize();
     }
 }

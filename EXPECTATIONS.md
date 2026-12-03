@@ -4,13 +4,19 @@ Written before any in-game test. Treat everything under "Confidence" as a guess 
 
 ## What the console should show on a healthy run
 
-1. On injection: `injected`, then `client.dll at 0x...`, then `swapchain vtable=...`, then `SDL3.dll=... rel=... hide=...` with no zero pointers, then `hooks installed`.
+1. On injection: `injected`, then `client.dll at 0x...`, then:
+   - six `[offsets]` lines, each `same via ...`, ending `OK [offsets] 6/6 resolved, all equal the built-in defaults`. After a game update some may say `CHANGED` (fine: the scan found the new place) or `DEFAULT (signature failed)` (that global is now a guess).
+   - `OK [schema] client.dll scope=... class layout: 2026 ...` then `OK [schema] 30/30 field offsets resolved, all equal the built-in defaults`. Any `moved 0x.. -> 0x..` line is the schema correcting a stale offset.
+   - `OK [trace] TraceShape=client+0xA19830 ... fraction@+0xAC`.
+   - `swapchain vtable=...`, `SDL3.dll=... rel=... hide=...` with no zero pointers, `[tp] ready`, `[createmove] hooked`, then `hooks installed`.
 2. Within a frame or two: `first Present: ... wndproc_hooked=yes`. If this never appears, the Present hook is not firing.
 3. Once per second, four `INFO` lines. In a match with bots/players you want:
    - `entlist` non-null, `controllers` > 0, `pawns` > 0
    - `local_pawn` non-null, `hp` 1..100, `team` 2 or 3
    - `viewmatrix_abs_sum` clearly above 0, `on_screen` > 0 when someone is in view
    - `head_bones_ok` equal to `alive_others`
+   - `cache players=N alive=M` with M equal to `alive_others`; `offsets=6/6 schema=30/30 trace=ok`
+   - with ESP "Visible check" or aimbot "Visible only" on: `vis checked` equal to the alive players and `age` under ~50 ms. `calls` keeps rising. `visible` changes as people walk behind walls.
 4. In the main menu (no map loaded): `local_pawn=0x0` and a WARN about no local pawn. This is normal.
 
 The first WARN line tells you which layer broke; layers are checked in dependency order.
@@ -24,24 +30,32 @@ The first WARN line tells you which layer broke; layers are checked in dependenc
 | Client offsets (`dwEntityList`, `dwLocalPlayerPawn`, `dwViewMatrix`, ...) | High, but only until the next game update | Straight from a2x/cs2-dumper, hex verified. Any CS2 patch makes them stale. |
 | Schema offsets (`m_iHealth` 0x34C, `m_iTeamNum` 0x3E7, `m_hPlayerPawn` 0x92C, scene node 0x330, abs origin 0xC8) | High, same caveat | From the dumper's `client_dll.hpp` |
 | Mouse release via SDL3 hooks | Medium | Correct API per SDL3's exports, but never run. Calling SDL from the render thread is unusual. |
-| Entity chunk lookup `list + 0x10 + 8*(idx>>9)`, stride 0x78 | Medium | Matches common public code, but I changed it from the old formula without testing |
+| Entity chunk lookup `list + 0x10 + 8*(idx>>9)`, stride 0x70 | Medium | Matches common public code, but I changed it from the old formula without testing |
 | Box ESP + health bar | Medium | Depends on the two rows above plus W2S |
 | Skeleton ESP | Low | Bone array at `modelState + 0x80` is NOT in the schema, and bone indices are a guess per model |
 | Glow | Medium-low | Field offsets are from the schema, but CS2 may need the glow to be re-asserted each frame, and `m_iGlowType = 3` is from memory |
 | Aimbot | Low | Writes `dwViewAngles` directly; see below |
+| Runtime offset scan (`offsets/Runtime.hpp`) | High | Every signature was run by the real C++ resolver against the on-disk client.dll (build 2000951): all six resolve to the dumper values, each signature matches once |
+| Schema walker | Medium-high | Vtable indices (13, 2) read from schemasystem.dll's disassembly; class/field layout checked on client.dll's schema data. Never run against the live schema system. Fails closed to the built-in offsets |
+| Local pawn via controller handle | High | Same path as the game's own GetLocalPawn (client+0x96AC20) |
+| Entity cache | High | Same reads as before, done once per frame |
+| Visibility check | Medium | Trace pieces are the camera's (already working); mask 0x1C300B is the game's bullet trace. Unverified: whether that mask also stops on player hulls (a 24-unit tolerance covers both cases) |
+| Config profiles | High | Round-trip, malformed, partial and overlong files tested natively |
 
 ## What I expect to break, in likely order
 
-1. **Skeleton looks like spaghetti or is missing.** The bone array offset and indices (head=5, etc.) are unverified. Boxes and health bars should still work, and `head_bones_ok` will show 0.
+1. **Skeleton looks like spaghetti or is missing.** The bone array offset and indices (head=7, etc.) are unverified. Boxes and health bars should still work, and `head_bones_ok` will show 0.
 2. **Glow does nothing or flickers.** The game may overwrite the glow properties every frame, or the glow type value may be wrong. The console cannot detect this; you have to look.
 3. **Aimbot jitters, does nothing, or fights the game.** CS2 uses subtick input, so the view angles at `dwViewAngles` may be rewritten from the input system each tick. If the camera does not move at all, writing there is not enough and the right approach is to modify the usercmd in a CreateMove hook (the CUserCMD structs are already in `interfaces/`). Pitch/yaw sign conventions may also be flipped, which shows up as aiming at the opposite side.
 4. **Mouse still moves the camera with the menu open.** The cursor may appear but the camera still rotates, if the game reads input some other way than SDL relative mode. The console prints the SDL focus window on each open/close; if that pointer is `0x0`, the release call was skipped.
-5. **Names show the literal word "player".** Name rendering is still a placeholder. The offset exists (`m_iszPlayerName` 0x6FC on the controller) but is not used yet.
-6. **Everything is empty after a CS2 update.** Re-run the dumper values into `offsets/offsets.hpp` and `features/EntityList.hpp`.
+5. **Names are blank or garbled.** Names now come from `m_iszPlayerName` (0x6FC on the controller, schema-resolved) via the entity cache. The END-key slot dump prints the same field, so compare the two.
+6. **Everything is empty after a CS2 update.** This should now mostly fix itself (signatures + schema). Check the `[offsets]` / `[schema]` lines: only entries marked `DEFAULT` or `not found` need new values in `offsets/offsets.hpp`, `offsets/Runtime.hpp` (signatures) or `offsets/SchemaTable.hpp`.
+7. **ESP colours everyone as hidden / nobody as hidden.** `vis checked=0`: CreateMove isn't running or no consumer is on. Everyone hidden in plain view: the tolerance or mask is wrong for player hulls; say so and paste one `vis` line.
 
 ## Things that could crash the game
 
-- Writing to stale pointers (glow, aimbot) is not SEH-guarded; only reads are. A wrong glow offset can corrupt memory rather than fail quietly.
+- Writes are SEH-guarded (an invalid address fails quietly), but a wrong offset into a valid object still corrupts that object. The schema walker makes a wrong glow/entity offset much less likely.
+- The engine trace is called from CreateMove. If it ever faults, the console prints `[trace] exception inside TraceShape: tracing disabled` and camera collision + visibility switch off instead of crashing.
 - Ejecting with INSERT while a hook is mid-call. There is a 200 ms drain delay, but it is not a guarantee.
 - The console window has its close button removed on purpose: closing it would kill CS2.
 

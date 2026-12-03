@@ -1,0 +1,293 @@
+#pragma once
+#include <Windows.h>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <string>
+#include <vector>
+#include <map>
+#include <algorithm>
+#include <charconv>
+#include "../Config.hpp"
+#include "../debug/Log.hpp"
+
+// JSON config profiles: %APPDATA%\MollySDK\configs\<name>.json
+//
+// One flat object, one key per Config field. Loading starts from the defaults and
+// applies every key it recognises with the right type, so a profile saved by an older
+// build still loads (new fields get their defaults) and unknown keys are ignored.
+// A file that doesn't parse leaves the current settings untouched.
+namespace ConfigIO {
+
+    // Every Config field, in menu order. Add new fields here.
+#define CFG_FIELDS(X)                                                                         \
+    X(esp_enabled) X(esp_boxes) X(esp_box_style) X(esp_box_corner) X(esp_box_outline)          \
+    X(esp_box_inline) X(esp_skeleton) X(esp_health_bar) X(esp_armor_bar) X(esp_name)            \
+    X(esp_col_enemy) X(esp_col_team) X(esp_vis_check) X(esp_col_hidden)                         \
+    X(glow_enabled) X(glow_team) X(glow_col_enemy) X(glow_col_team) X(glow_range)               \
+    X(aimbot_enabled) X(aimbot_team_check) X(aimbot_no_nade) X(aimbot_fov) X(aimbot_smooth)     \
+    X(aimbot_key) X(aimbot_vis_only) X(aimbot_draw_fov) X(aimbot_fov_col)                       \
+    X(bhop_enabled) X(bhop_key)                                                                 \
+    X(thirdperson_enabled) X(thirdperson_key) X(thirdperson_dist)                               \
+    X(aa_enabled) X(aa_pitch) X(aa_yaw) X(aa_yaw_offset) X(aa_jitter) X(aa_spin_speed)          \
+    X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
+
+    constexpr int kVersion = 1;
+    constexpr size_t kMaxName = 32;
+
+    // ---------------------------------------------------------------- JSON value
+    struct Value {
+        enum Type { Null, Bool, Number, String, Array } type = Null;
+        bool b = false;
+        double num = 0.0;
+        std::string str;
+        std::vector<double> arr;
+    };
+    using Object = std::map<std::string, Value>;
+
+    namespace detail {
+        // ---- writer ----
+        inline void Esc(std::string& o, const char* s) {
+            o += '"';
+            for (; *s; ++s) {
+                unsigned char c = (unsigned char)*s;
+                if (c == '"' || c == '\\') { o += '\\'; o += (char)c; }
+                else if (c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); o += b; }
+                else o += (char)c;
+            }
+            o += '"';
+        }
+        // shortest text that reads back to the exact same value
+        inline void Num(std::string& o, int v)   { o += std::to_string(v); }
+        inline void Num(std::string& o, float v) {
+            if (!(v == v) || v > 3.4e38f || v < -3.4e38f) v = 0.f;   // JSON has no NaN/inf
+            char b[32];
+            auto r = std::to_chars(b, b + sizeof(b), v);
+            o.append(b, r.ptr);
+        }
+        inline void Put(std::string& o, const bool& v)  { o += v ? "true" : "false"; }
+        inline void Put(std::string& o, const int& v)   { Num(o, v); }
+        inline void Put(std::string& o, const float& v) { Num(o, v); }
+        inline void Put(std::string& o, const float (&v)[4]) {
+            o += '[';
+            for (int i = 0; i < 4; ++i) { if (i) o += ", "; Num(o, v[i]); }
+            o += ']';
+        }
+        template<size_t N> inline void Put(std::string& o, const char (&v)[N]) { Esc(o, v); }
+
+        // ---- reader (recursive descent, flat object only) ----
+        struct Parser {
+            const char* p; const char* end;
+            void Ws() { while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) ++p; }
+            bool Eat(char c) { Ws(); if (p < end && *p == c) { ++p; return true; } return false; }
+            bool Str(std::string& out) {
+                if (!Eat('"')) return false;
+                while (p < end && *p != '"') {
+                    if (*p == '\\') {
+                        if (++p >= end) return false;
+                        char c = *p++;
+                        switch (c) {
+                            case 'n': out += '\n'; break; case 't': out += '\t'; break;
+                            case 'r': out += '\r'; break; case 'b': out += '\b'; break;
+                            case 'f': out += '\f'; break;
+                            case 'u': {
+                                if (end - p < 4) return false;
+                                char h[5] = { p[0], p[1], p[2], p[3], 0 }; p += 4;
+                                unsigned v = (unsigned)strtoul(h, nullptr, 16);
+                                if (v < 0x80) out += (char)v; else out += '?';
+                                break;
+                            }
+                            default: out += c; break;   // \" \\ \/
+                        }
+                    } else out += *p++;
+                }
+                return Eat('"');
+            }
+            bool Number(double& v) {
+                Ws();
+                char* e = nullptr;
+                v = strtod(p, &e);
+                if (e == p || e > end) return false;
+                p = e; return true;
+            }
+            bool Lit(const char* w) {
+                size_t n = strlen(w);
+                if ((size_t)(end - p) < n || strncmp(p, w, n)) return false;
+                p += n; return true;
+            }
+            bool Val(Value& v) {
+                Ws();
+                if (p >= end) return false;
+                if (*p == '"') { v.type = Value::String; return Str(v.str); }
+                if (*p == '[') {
+                    ++p; v.type = Value::Array;
+                    if (Eat(']')) return true;
+                    do { double d; if (!Number(d)) return false; v.arr.push_back(d); } while (Eat(','));
+                    return Eat(']');
+                }
+                if (Lit("true"))  { v.type = Value::Bool; v.b = true;  return true; }
+                if (Lit("false")) { v.type = Value::Bool; v.b = false; return true; }
+                if (Lit("null"))  { v.type = Value::Null; return true; }
+                v.type = Value::Number; return Number(v.num);
+            }
+            bool Obj(Object& o) {
+                if (!Eat('{')) return false;
+                if (Eat('}')) return true;
+                do {
+                    std::string k; Value v;
+                    if (!Str(k) || !Eat(':') || !Val(v)) return false;
+                    o[k] = std::move(v);
+                } while (Eat(','));
+                if (!Eat('}')) return false;
+                Ws();
+                return p == end;
+            }
+        };
+
+        // ---- typed getters: only apply a key whose type fits ----
+        inline void Get(const Object& o, const char* k, bool& v) {
+            auto it = o.find(k); if (it != o.end() && it->second.type == Value::Bool) v = it->second.b;
+        }
+        inline void Get(const Object& o, const char* k, int& v) {
+            auto it = o.find(k); if (it != o.end() && it->second.type == Value::Number) v = (int)it->second.num;
+        }
+        inline void Get(const Object& o, const char* k, float& v) {
+            auto it = o.find(k); if (it != o.end() && it->second.type == Value::Number) v = (float)it->second.num;
+        }
+        inline void Get(const Object& o, const char* k, float (&v)[4]) {
+            auto it = o.find(k);
+            if (it == o.end() || it->second.type != Value::Array || it->second.arr.size() != 4) return;
+            for (int i = 0; i < 4; ++i) v[i] = (float)it->second.arr[i];
+        }
+        template<size_t N> inline void Get(const Object& o, const char* k, char (&v)[N]) {
+            auto it = o.find(k);
+            if (it == o.end() || it->second.type != Value::String) return;
+            strncpy_s(v, N, it->second.str.c_str(), _TRUNCATE);
+        }
+
+        inline std::string ReadFile(const std::string& path, bool& ok) {
+            ok = false;
+            FILE* f = nullptr;
+            if (fopen_s(&f, path.c_str(), "rb") || !f) return {};
+            std::string s;
+            char buf[4096]; size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+                s.append(buf, n);
+                if (s.size() > (1u << 20)) { fclose(f); return {}; }   // 1 MB: not a config
+            }
+            fclose(f);
+            ok = true;
+            return s;
+        }
+    }
+
+    // ---------------------------------------------------------------- API
+
+    // %APPDATA%\MollySDK\configs (created on demand). Empty if APPDATA is missing.
+    inline std::string Dir() {
+        char app[MAX_PATH] = {};
+        DWORD n = GetEnvironmentVariableA("APPDATA", app, MAX_PATH);
+        if (!n || n >= MAX_PATH) return {};
+        std::string root = std::string(app) + "\\MollySDK";
+        CreateDirectoryA(root.c_str(), nullptr);
+        std::string dir = root + "\\configs";
+        CreateDirectoryA(dir.c_str(), nullptr);
+        return dir;
+    }
+
+    // Letters, digits, space, '-' and '_' only, 1..32 chars, not just spaces.
+    inline bool ValidName(const char* name) {
+        size_t n = strlen(name);
+        if (n == 0 || n > kMaxName) return false;
+        bool any = false;
+        for (size_t i = 0; i < n; ++i) {
+            char c = name[i];
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                      c == '-' || c == '_' || c == ' ';
+            if (!ok) return false;
+            if (c != ' ') any = true;
+        }
+        return any && name[0] != ' ' && name[n - 1] != ' ';
+    }
+
+    inline std::string PathFor(const char* name) { return Dir() + "\\" + name + ".json"; }
+
+    inline std::string Serialize(const Config& c) {
+        std::string o = "{\n  \"version\": ";
+        detail::Num(o, kVersion);
+#define CFG_PUT(f) o += ",\n  \"" #f "\": "; detail::Put(o, c.f);
+        CFG_FIELDS(CFG_PUT)
+#undef CFG_PUT
+        o += "\n}\n";
+        return o;
+    }
+
+    // Parses into `out` (starting from defaults). False, with err set, if the text isn't a
+    // JSON object; `out` is then unspecified.
+    inline bool Deserialize(const std::string& text, Config& out, std::string& err) {
+        Object obj;
+        detail::Parser ps{ text.data(), text.data() + text.size() };
+        if (!ps.Obj(obj)) { err = "not a valid config file"; return false; }
+        out = Config{};
+#define CFG_GET(f) detail::Get(obj, #f, out.f);
+        CFG_FIELDS(CFG_GET)
+#undef CFG_GET
+        return true;
+    }
+
+    // Profile names (without .json), sorted.
+    inline std::vector<std::string> List() {
+        std::vector<std::string> out;
+        std::string dir = Dir();
+        if (dir.empty()) return out;
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA((dir + "\\*.json").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) return out;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::string n = fd.cFileName;
+            if (n.size() > 5) n.resize(n.size() - 5);
+            if (ValidName(n.c_str())) out.push_back(n);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
+    // Write to <name>.json.tmp, then replace, so a crash mid-save never leaves a half file.
+    inline bool Save(const char* name, std::string& err) {
+        if (!ValidName(name)) { err = "use letters, digits, space, - or _ (max 32)"; return false; }
+        if (Dir().empty())    { err = "APPDATA not set"; return false; }
+        std::string path = PathFor(name), tmp = path + ".tmp", text = Serialize(g_cfg);
+        FILE* f = nullptr;
+        if (fopen_s(&f, tmp.c_str(), "wb") || !f) { err = "cannot write " + tmp; return false; }
+        bool wrote = fwrite(text.data(), 1, text.size(), f) == text.size();
+        wrote = (fclose(f) == 0) && wrote;
+        if (!wrote || !MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileA(tmp.c_str());
+            err = "cannot write " + path;
+            return false;
+        }
+        Log::Ok("[config] saved \"%s\" (%s)", name, path.c_str());
+        return true;
+    }
+
+    inline bool Load(const char* name, std::string& err) {
+        if (!ValidName(name)) { err = "invalid name"; return false; }
+        bool ok = false;
+        std::string text = detail::ReadFile(PathFor(name), ok);
+        if (!ok) { err = "cannot read " + PathFor(name); return false; }
+        Config tmp;
+        if (!Deserialize(text, tmp, err)) { Log::Warn("[config] \"%s\": %s", name, err.c_str()); return false; }
+        g_cfg = tmp;
+        Log::Ok("[config] loaded \"%s\"", name);
+        return true;
+    }
+
+    inline bool Remove(const char* name, std::string& err) {
+        if (!ValidName(name)) { err = "invalid name"; return false; }
+        if (!DeleteFileA(PathFor(name).c_str())) { err = "cannot delete"; return false; }
+        Log::Info("[config] deleted \"%s\"", name);
+        return true;
+    }
+}

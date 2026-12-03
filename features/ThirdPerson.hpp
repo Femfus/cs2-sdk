@@ -15,6 +15,7 @@
 #include "../offsets/offsets.hpp"
 #include "../offsets/patterns.hpp"
 #include "../math/Vector.hpp"
+#include "../engine/Trace.hpp"
 #include "EntityList.hpp"
 
 // ============================================================================
@@ -42,10 +43,8 @@
 // own code (kSigTpCmd). A game update that moves them is picked up
 // automatically. If that code changes shape, Install fails closed.
 //
-// Camera collision copies the trace that CAM_Think uses for cam_collision
-// (InitRay / InitTraceResult / InitFilter / TraceShape). All of these are read from
-// that call site (kSigCamTrace), so it is the game's own working recipe.
-// If any piece doesn't resolve, collision is turned off and the plain distance is used.
+// Camera collision uses engine/Trace.hpp, which copies the trace CAM_Think uses for
+// cam_collision. If tracing doesn't resolve, the plain distance is used.
 // ============================================================================
 
 namespace ThirdPerson {
@@ -80,33 +79,11 @@ namespace ThirdPerson {
         constexpr int kTpState     = 0x7F; // mov dword [r8+X],0    -> cam state (0x6A8)
         constexpr int kTpVfunc     = 0xA0; // call [r8+X]           -> pawn vfunc (0x9D8)
 
-        // CAM_Think collision trace block (client+0xB5CD0B on 14201)
-        inline constexpr const char* kSigCamTrace =
-            "E8 ? ? ? ? 48 8B 1D ? ? ? ? 33 C0 48 89 44 24 68 48 89 44 24 70 48 89 44 24 78 "
-            "89 45 90 0F B6 45 99 24 C9 48 C7 45 80 FF FF FF FF 0C 49 48 C7 45 88 FF FF FF FF "
-            "88 45 99 48 8D 05 ? ? ? ? 48 89 44 24 60 C7 45 94 FF FF 00 0F C6 45 98 03 C6 45 A0 00 "
-            "41 B9 04 00 00 00 C6 44 24 20 0F 41 B8 01 30 0C 00 48 8D 4C 24 60 48 8B D6 "
-            "E8 ? ? ? ? 48 8D 45 00 48 8B CB 48 89 44 24 28 4C 8D 4C 24 40 48 8D 44 24 60 "
-            "4C 8D 44 24 30 48 89 44 24 20 48 8D 55 C8 E8 ? ? ? ? F3 0F 10 85 ? ? ? ?";
-        constexpr int kTrInitRay    = 0x00; // call InitRay(ray, float mins_maxs[6])
-        constexpr int kTrMgr        = 0x05; // mov rbx,[rip+X]  -> CGameTraceManager* global
-        constexpr int kTrFilterVt   = 0x3B; // lea rax,[rip+X]  -> CTraceFilter vtable
-        constexpr int kTrInitFilter = 0x6F; // call InitFilter(filter, pawn, mask, 4, 0xF)
-        constexpr int kTrTrace      = 0x98; // call TraceShape(mgr, ray, start, end, filter, trace)
-        constexpr int kTrFraction   = 0xA1; // movss xmm0,[rbp+X] -> trace.fraction (0xAC)
-        // `lea rcx,[rbp+0]; call InitTraceResult` sits just before the block
-        inline constexpr const char* kSigInitTrace = "48 8D 4D 00 E8 ? ? ? ? 48 8B 8F";
-
         // sanity check that the OverrideView match is the one that writes CViewSetup origin/angles
         inline constexpr const char* kSigOvBody = "F2 0F 11 87 A0 04 00 00 F3 0F 11 97 A8 04 00 00";
 
         using tOverrideView = void(__fastcall*)(void* clientMode, void* viewSetup);
         using tSetTpVfunc   = void(__fastcall*)(void* pawn, bool thirdPerson);
-        using tInitRay      = void(__fastcall*)(void* ray, const float* minsMaxs);
-        using tInitTrace    = void*(__fastcall*)(void* trace);
-        using tInitFilter   = void(__fastcall*)(void* filter, void* skip, uint64_t mask, uint8_t layer, uint8_t flags);
-        using tTraceShape   = bool(__fastcall*)(void* mgr, void* ray, const Vector3* start,
-                                                const Vector3* end, void* filter, void* trace);
 
         inline bool          g_ready      = false;   // Install succeeded
         inline void*         g_target     = nullptr; // OverrideView address
@@ -115,15 +92,6 @@ namespace ThirdPerson {
         inline uintptr_t g_client = 0, g_textBeg = 0, g_textEnd = 0;
         inline uintptr_t g_input  = 0;               // CCSGOInput* (slot 0)
         inline uint32_t  o_inTP = 0, o_camAng = 0, o_state = 0, o_viewAng = 0, o_vfunc = 0;
-
-        // collision
-        inline bool        g_traceOk   = false;
-        inline uintptr_t   g_mgrGlobal = 0, g_filterVt = 0;
-        inline uint32_t    o_fraction  = 0;
-        inline tInitRay    fInitRay    = nullptr;
-        inline tInitTrace  fInitTrace  = nullptr;
-        inline tInitFilter fInitFilter = nullptr;
-        inline tTraceShape fTraceShape = nullptr;
 
         // state shared between Tick (Present thread) and the hook (game thread)
         inline std::atomic<bool> g_want{ false };
@@ -171,83 +139,7 @@ namespace ThirdPerson {
             return false;
         }
 
-        inline void ResolveCollision() {
-            g_traceOk = false;
-            uintptr_t m = Pattern::Find("client.dll", kSigCamTrace);
-            if (!m) { Log::Warn("[tp] CAM_Think trace block not found: collision off (fixed distance)"); return; }
-            uintptr_t it = FindIn(m - 0x100, 0x100, kSigInitTrace);
-            if (!it) { Log::Warn("[tp] InitTraceResult call not found: collision off"); return; }
-
-            fInitRay    = reinterpret_cast<tInitRay>(RelAt(m + kTrInitRay, 1, 5));
-            g_mgrGlobal = RelAt(m + kTrMgr, 3, 7);
-            g_filterVt  = RelAt(m + kTrFilterVt, 3, 7);
-            fInitFilter = reinterpret_cast<tInitFilter>(RelAt(m + kTrInitFilter, 1, 5));
-            fTraceShape = reinterpret_cast<tTraceShape>(RelAt(m + kTrTrace, 1, 5));
-            o_fraction  = (uint32_t)Disp(m + kTrFraction);
-            fInitTrace  = reinterpret_cast<tInitTrace>(RelAt(it + 4, 1, 5));
-
-            bool ok = InText((uintptr_t)fInitRay) && InText((uintptr_t)fInitFilter) &&
-                      InText((uintptr_t)fTraceShape) && InText((uintptr_t)fInitTrace) &&
-                      InImage(g_mgrGlobal) && InImage(g_filterVt) &&
-                      o_fraction >= 0x40 && o_fraction < 0x180;
-
-            // cross-check against the older standalone patterns (match on 14201)
-            if (ok) {
-                uintptr_t ts = Pattern::Find("client.dll", TRACESHAPE_PATTERN);
-                if (ts && ts != (uintptr_t)fTraceShape) {
-                    Log::Warn("[tp] TRACESHAPE_PATTERN (%p) != CAM_Think's TraceShape (%p)", (void*)ts, (void*)fTraceShape);
-                    ok = false;
-                }
-                uintptr_t gm = Pattern::Find("client.dll", GAMETRACEMANAGER_PATTERN);
-                if (gm && RelAt(gm, 3, 7) != g_mgrGlobal) {
-                    Log::Warn("[tp] GAMETRACEMANAGER_PATTERN global differs from CAM_Think's");
-                    ok = false;
-                }
-            }
-            if (!ok) { Log::Warn("[tp] collision pieces failed validation: collision off"); return; }
-            g_traceOk = true;
-            Log::Ok("[tp] collision: TraceShape=client+0x%llX mgr=client+0x%llX fraction@+0x%X",
-                    (unsigned long long)((uintptr_t)fTraceShape - g_client),
-                    (unsigned long long)(g_mgrGlobal - g_client), o_fraction);
-        }
-
         // ---- game-thread helpers (SEH-guarded, no C++ unwinding inside) ----
-
-        // returns trace fraction in [0,1]; 1 = nothing hit (or tracing unavailable)
-        inline float TraceFraction(uintptr_t pawn, const Vector3* start, const Vector3* end) {
-            if (!g_traceOk) return 1.f;
-            __try {
-                void* mgr = *reinterpret_cast<void**>(g_mgrGlobal);
-                if (!mgr) return 1.f;
-                alignas(16) uint8_t ray[0x60]    = {};
-                alignas(16) uint8_t filter[0x80] = {};
-                alignas(16) uint8_t trace[0x200] = {};
-                const float h = 6.f;
-                const float hull[6] = { -h, -h, -h, h, h, h };
-
-                fInitRay(ray, hull);
-                fInitTrace(trace);
-                // same field init CAM_Think does before InitFilter (inlined ctor)
-                *reinterpret_cast<uintptr_t*>(filter + 0x00) = g_filterVt;
-                *reinterpret_cast<int64_t*>(filter + 0x20)   = -1;
-                *reinterpret_cast<int64_t*>(filter + 0x28)   = -1;
-                *reinterpret_cast<uint32_t*>(filter + 0x30)  = 0;
-                *reinterpret_cast<uint32_t*>(filter + 0x34)  = 0x0F00FFFF;
-                filter[0x38] = 3;
-                filter[0x39] = 0x49;
-                filter[0x40] = 0;
-                fInitFilter(filter, reinterpret_cast<void*>(pawn), 0xC3001, 4, 0x0F);
-
-                fTraceShape(mgr, ray, start, end, filter, trace);
-                float f = *reinterpret_cast<float*>(trace + o_fraction);
-                if (!(f >= 0.f && f <= 1.f)) return 1.f;
-                return f;
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-                g_traceOk = false;
-                Log::Error("[tp] exception in camera trace: collision disabled");
-                return 1.f;
-            }
-        }
 
         // the pawn vfunc the thirdperson/firstperson commands call (viewmodel/visibility switch)
         inline void CallPawnSwitch(uintptr_t pawn, bool tp) {
@@ -286,7 +178,7 @@ namespace ThirdPerson {
 
         // runs on the game thread at the start of every OverrideView
         inline void OnOverrideView() {
-            uintptr_t pawn  = Read<uintptr_t>(g_client + offsets::client::dwLocalPlayerPawn);
+            uintptr_t pawn  = GetLocalPawn(g_client);
             bool      alive = pawn && IsAlive(pawn);
             bool      want  = g_want.load() && alive && !g_shutdown.load();
 
@@ -310,11 +202,11 @@ namespace ThirdPerson {
             float want_dist = (std::clamp)(g_cfg.thirdperson_dist, 30.f, 400.f);
             float dist = want_dist;
 
-            if (g_traceOk) {
+            if (Trace::Ok()) {
                 Vector3 eye = GetAbsOrigin(pawn) + Read<Vector3>(pawn + EO::m_vecViewOffset);
                 Vector3 fwd; AngleForward(va.x, va.y, fwd);
                 Vector3 end = eye - fwd * want_dist;
-                float frac = TraceFraction(pawn, &eye, &end);
+                float frac = Trace::Fraction(pawn, eye, end, Trace::kMaskCamera, 4, 6.f);
                 dist = want_dist * frac;
             }
             // snap in when blocked, ease back out when clear
@@ -383,7 +275,7 @@ namespace ThirdPerson {
         }
 
         // 3) collision (optional)
-        ResolveCollision();
+        Trace::Resolve();
 
         MH_STATUS st = MH_CreateHook(reinterpret_cast<void*>(ov), reinterpret_cast<void*>(&hkOverrideView),
                                      reinterpret_cast<void**>(&oOverrideView));
@@ -396,7 +288,7 @@ namespace ThirdPerson {
         Log::Ok("[tp] ready: OverrideView=client+0x%llX input=client+0x%llX inTP=+0x%X cam=+0x%X "
                 "state=+0x%X viewang=+0x%X pawnvf=+0x%X collision=%s",
                 (unsigned long long)(ov - g_client), (unsigned long long)(g_input - g_client),
-                o_inTP, o_camAng, o_state, o_viewAng, o_vfunc, g_traceOk ? "on" : "off");
+                o_inTP, o_camAng, o_state, o_viewAng, o_vfunc, Trace::Ok() ? "on" : "off");
         return true;
     }
 
