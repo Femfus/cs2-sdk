@@ -447,13 +447,14 @@ CreateMove.
   game thread, R4).
 
 ### Logging and threads
-- [ ] **O11. Non-blocking log.** `Log::Write` does `fprintf` + `fflush` to the console
-  window on whatever thread calls it, including the render thread. Console writes can
-  stall for a long time when the window is busy, moved or selected.
-  - It also has no lock, so a render-thread line and a game-thread line can interleave
-    mid-line.
-  - Push formatted lines into a lock-free ring buffer; a background thread writes them.
-  - The once-a-second report then costs a memcpy. Lua's `print` (Phase 6) uses the same path.
+- [x] **O11. Non-blocking log.** Done: `Log::Write` only formats the line and appends it
+  to a queue (short critical section); a writer thread does the console + file I/O and
+  flushes once per batch.
+  - Measured before: the once-a-second status block made the profiler's `debug` zone
+    peak at 1-7 ms (`debug 77 (3010)`), while all real features stayed under 50 us.
+  - The queue is capped at 4096 lines; if the writer stalls, new lines are dropped
+    instead of growing memory. `Shutdown` writes everything still queued.
+  - Lua's `print` (Phase 6) uses the same path.
 - [ ] **O12. Input syscalls.** About 6 `GetAsyncKeyState` calls per frame and 2 per tick
   (each one is a syscall). They go away with R6.
 
