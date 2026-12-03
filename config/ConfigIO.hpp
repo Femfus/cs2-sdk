@@ -284,6 +284,14 @@ namespace ConfigIO {
         return true;
     }
 
+    // Profile "autoload" is applied at injection if it exists, so settings survive
+    // re-injecting (save your setup under that name in the Misc tab).
+    inline void AutoLoad() {
+        if (GetFileAttributesA(PathFor("autoload").c_str()) == INVALID_FILE_ATTRIBUTES) return;
+        std::string err;
+        if (!Load("autoload", err)) Log::Warn("[config] autoload failed: %s", err.c_str());
+    }
+
     inline bool Remove(const char* name, std::string& err) {
         if (!ValidName(name)) { err = "invalid name"; return false; }
         if (!DeleteFileA(PathFor(name).c_str())) { err = "cannot delete"; return false; }

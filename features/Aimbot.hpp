@@ -10,6 +10,7 @@
 #include "EntityCache.hpp"
 #include "AntiAim.hpp"          // RefreshCrc, FixMovement, StripViewDeltas, Normalize
 #include "../engine/Visibility.hpp"
+#include "../input/Input.hpp"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -75,7 +76,7 @@ namespace Aimbot {
 
     inline bool Allowed(uintptr_t client_base, uintptr_t local_pawn) {
         if (!g_cfg.aimbot_enabled || !local_pawn || !IsAlive(local_pawn)) return false;
-        if (!(GetAsyncKeyState(g_cfg.aimbot_key) & 0x8000)) return false;
+        if (!Input::Down(g_cfg.aimbot_key)) return false;   // focus-gated
         // don't fight the throw when a grenade is out
         if (g_cfg.aimbot_no_nade &&
             IsGrenadeDef(GetWeaponDefIndex(GetActiveWeapon(client_base, local_pawn)))) return false;

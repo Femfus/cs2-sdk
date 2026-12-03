@@ -56,19 +56,20 @@ the rest of the console checklist.
     non-player entities whose pawn handle is 0. Handles are now validated like the game does
     (identity `+0x10` must hold the same handle, index 0 rejected), so those no longer count
     as players.
-- [~] Bone array and bone indices. Checked offline; the self-test checks the pose in game.
+- [x] Bone array and bone indices. Confirmed in game (2026-12-03): self-test 4/4 plausible skeletons, aimbot lands on the head.
   - Array: the game's own bone lookup (`client+0xAAA035`) reads `[node+0x1C0]`
     (`m_modelState 0x140 + 0x80`) with 32-byte entries (position, then rotation). Same as the SDK.
   - Indices: read from the skeleton of every agent model in `pak01`. All 78 player agents
     share the same first 23 bones. 17 of the 18 SDK constants were right; `CHEST` was 23
     (`wpnPivot`, the weapon pivot) and is now 5 (`spine_3`). That fixes the skeleton's
     chest/shoulder lines and the box bounds that used it.
-- [~] Glow writes stick: Glow now counts, each frame, whether last frame's values were
+- [x] Glow writes stick. Confirmed in game (2026-12-03): 98% of values kept between frames and enemies visibly glow.
+  Glow counts, each frame, whether last frame's values were
   still there. The self-test reports kept vs reset; then look whether enemies glow.
-- [~] Player names (`m_iszPlayerName` via the entity cache): the self-test checks they're readable.
+- [x] Player names (`m_iszPlayerName` via the entity cache): confirmed in game, 4/4 readable and drawn by ESP.
 - [x] Startup lines: `[offsets] 6/6`, `[schema] 30/30`, `[trace]` OK. Confirmed in game.
 - [x] CreateMove ticking, per-tick bhop jumping, third person with collision: confirmed in game.
-- [~] Visibility: the self-test checks every alive player is traced and fresh; then walk behind a wall.
+- [x] Visibility: confirmed in game, a bot behind a wall gets the hidden colour while the one in front does not.
 - [ ] Anti-aim on an `-insecure` server: the sent angles are accepted and movement still follows the camera.
 - [x] Debug console with per-layer diagnostics
 - [x] Menu releases / restores the SDL3 mouse correctly
@@ -88,8 +89,8 @@ the rest of the console checklist.
 
 Each item says what's wrong with the current way and what replaces it.
 
-### R1. Aimbot through the usercmd `[~]` (highest priority)
-- **Status (2026-12-03):** silent aim confirmed in game (aimed ticks counted, bot killed twice); normal mode still to test. `Aimbot::OnCreateMove` runs after
+### R1. Aimbot through the usercmd `[x]` (highest priority)
+- **Status (2026-12-03):** done and tested in game: silent aim kills without moving the camera; normal mode glides onto the head at the same speed at 60 fps and uncapped. `Aimbot::OnCreateMove` runs after
   the original, writes the base command and every input-history entry's angles, strips subtick
   mouse deltas and refreshes the CRC. Normal mode also writes `dwViewAngles`; smoothing is scaled by
   real time because CreateMove fires every frame plus every tick (measured: calls/s = fps + 64); "Silent aim" only aims ticks with attack held and fixes movement. Present keeps the
@@ -141,7 +142,13 @@ Each item says what's wrong with the current way and what replaces it.
   fraction was found, from the game's own code) and compare it to the target pawn. Trace
   to hitboxes from R2 instead of eye and mid-body.
 
-### R6. One input layer instead of `GetAsyncKeyState` everywhere `[ ]`
+### R6. One input layer instead of `GetAsyncKeyState` everywhere `[~]`
+- **Status (2026-12-03):** `input/Input.hpp` done and tested in game. Keys and buttons are
+  recorded from `hkWndProc` and `hkGetRawInputData` (press counters, so 5 ms taps are never
+  missed: 20/20 menu toggles vs. missed taps before), everything reads "up" without focus,
+  and polling is the fallback until the first message arrives. All `GetAsyncKeyState`
+  call sites (menu, aimbot, bhop, third person, HOME/END, INSERT eject) use it.
+  Still open: bindings as data (hold / toggle / always) for the keybind widget.
 - **Now:** the menu toggle, aimbot, bhop, third person and debug keys each poll
   `GetAsyncKeyState`. Only some check game focus; the aimbot key works while alt-tabbed.
 - **Better:** track key and mouse state in the WndProc / raw-input hooks that already

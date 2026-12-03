@@ -15,6 +15,7 @@
 #include "../offsets/SchemaTable.hpp"
 #include "SelfTest.hpp"
 #include "Profile.hpp"
+#include "../input/Input.hpp"
 
 // Once-per-second health report of every layer the features depend on.
 // Read it top to bottom: the first line that looks wrong is the layer that broke.
@@ -55,11 +56,10 @@ namespace Debug {
         SelfTest::Tick();   // Phase 0 checklist: auto once in a match, then on HOME
 
         // END = dump now; also dumps once, 3s after the local pawn first appears
-        static bool endLast = false, autoDumped = false;
+        static bool autoDumped = false;
+        static Input::Edge endKey;
         static ULONGLONG pawnSeen = 0;
-        bool endNow = (GetAsyncKeyState(VK_END) & 0x8000) != 0;
-        if (endNow && !endLast && client_base) DumpSlots(client_base, local_pawn);
-        endLast = endNow;
+        if (endKey.Pressed(VK_END) && client_base) DumpSlots(client_base, local_pawn);
         if (local_pawn && !pawnSeen) pawnSeen = GetTickCount64();
         if (!local_pawn) { pawnSeen = 0; autoDumped = false; }
         if (pawnSeen && !autoDumped && GetTickCount64() - pawnSeen > 3000) {
@@ -127,10 +127,14 @@ namespace Debug {
                   AntiAim::g_sentPitch, AntiAim::g_sentYaw,
                   g_cfg.aimbot_enabled ? "on" : "off", g_cfg.aimbot_silent ? " (silent)" : "",
                   (long)Aimbot::g_aimTicks, Aimbot::g_target);
+        Log::Info("input: %s  focused=%s  lmb=%s (msg presses %u)  delete presses %u",
+                  Input::Fallback() ? "polling (no messages yet)" : "messages",
+                  Input::Focused() ? "yes" : "no", Input::Down(VK_LBUTTON) ? "down" : "up",
+                  Input::Presses(VK_LBUTTON), Input::Presses(VK_DELETE));
         Log::Info("bhop=%s  on_ground=%s  key=%s  holding_jump=%s  jumps=%d",
                   g_cfg.bhop_enabled ? "on" : "off",
                   Movement::OnGround(local_pawn) ? "yes" : "no",
-                  (GetAsyncKeyState(g_cfg.bhop_key) & 0x8000) ? "down" : "up",
+                  Input::Down(g_cfg.bhop_key) ? "down" : "up",
                   Movement::g_holding ? "yes" : "no", Movement::g_jumps);
         Log::Info("local_pawn=%p  hp=%d  life=%d  team=%d  in_ctrl_list=%s  origin=(%.0f %.0f %.0f)",
                   (void*)local_pawn,

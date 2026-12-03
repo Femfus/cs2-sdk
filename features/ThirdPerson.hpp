@@ -1,4 +1,5 @@
 #pragma once
+#include "../input/Input.hpp"
 #include <Windows.h>
 #include <MinHook.h>
 #include <cstdint>
@@ -299,14 +300,12 @@ namespace ThirdPerson {
         using namespace detail;
         if (!g_ready) return;
 
-        static bool s_prevDown = false;
-        bool down = (GetAsyncKeyState(g_cfg.thirdperson_key) & 0x8000) != 0;
-        if (down && !s_prevDown && !menuOpen && g_cfg.thirdperson_enabled) {
+        static Input::Edge s_key;
+        if (s_key.Pressed(g_cfg.thirdperson_key) && !menuOpen && g_cfg.thirdperson_enabled) {
             DWORD pid = 0;
             GetWindowThreadProcessId(GetForegroundWindow(), &pid);
             if (pid == GetCurrentProcessId()) g_toggled = !g_toggled;
         }
-        s_prevDown = down;
 
         g_want = g_cfg.thirdperson_enabled && g_toggled && !g_shutdown.load();
         // also re-assert the bool here so a CAM_Think reset between OverrideView and the draw

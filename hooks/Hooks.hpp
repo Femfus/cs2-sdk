@@ -19,6 +19,7 @@
 #include "../features/ClanTag.hpp"
 #include "../features/EntityCache.hpp"
 #include "CreateMove.hpp"
+#include "../input/Input.hpp"
 #include "../memory/Memory.hpp"
 #include "../offsets/offsets.hpp"
 #include "../offsets/Runtime.hpp"
@@ -100,6 +101,9 @@ namespace Hooks {
 
     UINT WINAPI hkGetRawInputData(HRAWINPUT h, UINT cmd, LPVOID data, PUINT sz, UINT hdr) {
         UINT ret = oGetRawInputData(h, cmd, data, sz, hdr);
+        if (data && cmd == RID_INPUT && ret != (UINT)-1 &&
+            reinterpret_cast<RAWINPUT*>(data)->header.dwType == RIM_TYPEMOUSE)
+            Input::OnRawMouse(reinterpret_cast<RAWINPUT*>(data)->data.mouse.usButtonFlags);  // before the menu swallows it
         if (Menu::g_open && data && cmd == RID_INPUT) {
             RAWINPUT* ri = reinterpret_cast<RAWINPUT*>(data);
             if (ri->header.dwType == RIM_TYPEMOUSE) {
@@ -119,6 +123,7 @@ namespace Hooks {
     // ---- WndProc ----
     inline WNDPROC g_oWndProc = nullptr;
     LRESULT WINAPI hkWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
+        Input::OnWndProc(msg, wp, lp);   // ROADMAP R6: record every key/button, even ones we swallow
         if (Menu::g_open) {
             ImGui_ImplWin32_WndProcHandler(hWnd, msg, wp, lp);
             // keep mouse input away from the game; let keyboard through so WASD still works
@@ -187,6 +192,7 @@ namespace Hooks {
             ImGui_ImplDX11_Init(g_pDevice, g_pContext);
 
             // hook WndProc so ImGui gets keyboard/mouse
+            Input::g_hwnd = g_hWnd;
             g_oWndProc = (WNDPROC)SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc);
 
             g_screenW = (int)sd.BufferDesc.Width;

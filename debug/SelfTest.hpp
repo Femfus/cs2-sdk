@@ -1,4 +1,5 @@
 #pragma once
+#include "../input/Input.hpp"
 #include <Windows.h>
 #include <cmath>
 #include <cstdarg>
@@ -194,11 +195,10 @@ namespace SelfTest {
     // Call once per frame from Debug::Tick.
     inline void Tick() {
 #if SDK_DEBUG_CONSOLE
-        static bool homeLast = false, autoRan = false;
+        static bool autoRan = false;
+        static Input::Edge home;
         static ULONGLONG readySince = 0;
-        bool home = (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;
-        if (home && !homeLast) Run();
-        homeLast = home;
+        if (home.Pressed(VK_HOME)) Run();
 
         // "In a match" = we are on T or CT. In the main menu the background scene has a
         // local pawn on team 0 and non-player entities in the controller slots, so neither

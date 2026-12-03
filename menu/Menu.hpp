@@ -9,6 +9,7 @@
 #include "../features/AntiAim.hpp"
 #include "../config/ConfigIO.hpp"
 #include "../engine/Trace.hpp"
+#include "../input/Input.hpp"
 #include <string>
 #include <vector>
 
@@ -18,10 +19,8 @@ namespace Menu {
 
     // Call once per frame; Delete toggles the menu
     inline void HandleToggle() {
-        static bool last = false;
-        bool cur = (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0;
-        if (cur && !last) g_open = !g_open;
-        last = cur;
+        static Input::Edge del;
+        if (del.Pressed(VK_DELETE)) g_open = !g_open;
     }
 
     // Flat dark theme + embedded Inter font. Call once after ImGui::CreateContext().

@@ -1,4 +1,5 @@
 #pragma once
+#include "../input/Input.hpp"
 #include <Windows.h>
 #include "../Config.hpp"
 #include "../memory/Memory.hpp"
@@ -30,7 +31,7 @@ namespace Movement {
 
     inline bool WantJump(uintptr_t local_pawn) {
         if (!g_cfg.bhop_enabled || !local_pawn) return false;
-        if (!(GetAsyncKeyState(g_cfg.bhop_key) & 0x8000)) return false;
+        if (!Input::Down(g_cfg.bhop_key)) return false;
         return OnGround(local_pawn);
     }
 
@@ -47,7 +48,7 @@ namespace Movement {
     // One decision step: press jump on the ground, release in the air.
     inline void Step(uintptr_t client_base, uintptr_t local_pawn, bool active) {
         if (!client_base) return;
-        bool keyHeld = (GetAsyncKeyState(g_cfg.bhop_key) & 0x8000) != 0;
+        bool keyHeld = Input::Down(g_cfg.bhop_key);
         bool alive   = local_pawn && Read<uint8_t>(local_pawn + EO::m_lifeState) == 0;
 
         if (!g_cfg.bhop_enabled || !active || !keyHeld || !alive) {
