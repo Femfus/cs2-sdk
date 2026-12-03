@@ -18,6 +18,11 @@ Written before any in-game test. Treat everything under "Confidence" as a guess 
    - `cache players=N alive=M` with M equal to `alive_others`; `offsets=6/6 schema=30/30 trace=ok`
    - with ESP "Visible check" or aimbot "Visible only" on: `vis checked` equal to the alive players and `age` under ~50 ms. `calls` keeps rising. `visible` changes as people walk behind walls.
 4. In the main menu (no map loaded): `local_pawn=0x0` and a WARN about no local pawn. This is normal.
+5. About 10 seconds after you're in a match with other players: a block starting
+   `==== Phase 0 self-test` with one `[PASS]` / `[FAIL]` / `[WAIT]` / `[CHECK]` line per
+   Phase 0 item. Press **HOME** to run it again, e.g. after turning on glow or "Visible check".
+   - `[WAIT]` just means "not testable yet" (no bots alive, feature off); the line says what to do.
+   - `[CHECK]` means the numbers look right and the rest needs your eyes (does glow show, does `visible` drop behind a wall).
 
 The first WARN line tells you which layer broke; layers are checked in dependency order.
 
@@ -32,8 +37,8 @@ The first WARN line tells you which layer broke; layers are checked in dependenc
 | Mouse release via SDL3 hooks | Medium | Correct API per SDL3's exports, but never run. Calling SDL from the render thread is unusual. |
 | Entity chunk lookup `list + 0x10 + 8*(idx>>9)`, stride 0x70 | Medium | Matches common public code, but I changed it from the old formula without testing |
 | Box ESP + health bar | Medium | Depends on the two rows above plus W2S |
-| Skeleton ESP | Low | Bone array at `modelState + 0x80` is NOT in the schema, and bone indices are a guess per model |
-| Glow | Medium-low | Field offsets are from the schema, but CS2 may need the glow to be re-asserted each frame, and `m_iGlowType = 3` is from memory |
+| Skeleton ESP | Medium-high | Bone array (`modelState + 0x80`, 32-byte entries) matches the game's own bone lookup; indices read from all 78 agent skeletons. `CHEST` was wrong (weapon pivot) and is fixed. The self-test checks the pose in game |
+| Glow | Medium-low | Field offsets are from the schema, but CS2 may reset the glow every frame, and `m_iGlowType = 3` is from memory. The self-test now measures whether our values survive a frame |
 | Aimbot | Low | Writes `dwViewAngles` directly; see below |
 | Runtime offset scan (`offsets/Runtime.hpp`) | High | Every signature was run by the real C++ resolver against the on-disk client.dll (build 2000951): all six resolve to the dumper values, each signature matches once |
 | Schema walker | Medium-high | Vtable indices (13, 2) read from schemasystem.dll's disassembly; class/field layout checked on client.dll's schema data. Never run against the live schema system. Fails closed to the built-in offsets |
@@ -44,8 +49,8 @@ The first WARN line tells you which layer broke; layers are checked in dependenc
 
 ## What I expect to break, in likely order
 
-1. **Skeleton looks like spaghetti or is missing.** The bone array offset and indices (head=7, etc.) are unverified. Boxes and health bars should still work, and `head_bones_ok` will show 0.
-2. **Glow does nothing or flickers.** The game may overwrite the glow properties every frame, or the glow type value may be wrong. The console cannot detect this; you have to look.
+1. **Skeleton looks like spaghetti or is missing.** Less likely now (both the array and the indices were checked against the game files). If the self-test's bones line FAILs, its reason ("no bone array", "head not above the feet", ...) says which part is wrong. A few failures for players planting, on ladders or dying are normal.
+2. **Glow does nothing or flickers.** The self-test's glow line tells the two causes apart: "the game resets our values" (FAIL) means glow must be applied elsewhere (ROADMAP R4); "values stay put" (CHECK) but nothing glows means the glow type or another field is wrong.
 3. **Aimbot jitters, does nothing, or fights the game.** CS2 uses subtick input, so the view angles at `dwViewAngles` may be rewritten from the input system each tick. If the camera does not move at all, writing there is not enough and the right approach is to modify the usercmd in a CreateMove hook (the CUserCMD structs are already in `interfaces/`). Pitch/yaw sign conventions may also be flipped, which shows up as aiming at the opposite side.
 4. **Mouse still moves the camera with the menu open.** The cursor may appear but the camera still rotates, if the game reads input some other way than SDL relative mode. The console prints the SDL focus window on each open/close; if that pointer is `0x0`, the release call was skipped.
 5. **Names are blank or garbled.** Names now come from `m_iszPlayerName` (0x6FC on the controller, schema-resolved) via the entity cache. The END-key slot dump prints the same field, so compare the two.
@@ -65,4 +70,9 @@ This is an internal cheat. Running it on VAC-secured servers or matchmaking risk
 
 ## How to report back
 
-Paste the console output from one healthy second (the four INFO lines plus any WARN) and say which of ESP boxes, skeleton, glow, aimbot, menu mouse did or did not work. That is enough to pinpoint which row of the table above was wrong.
+Paste:
+1. the start-up lines (`[offsets]`, `[schema]`, `[trace]`),
+2. the self-test block (run it once more with HOME after turning on glow and "Visible check"),
+3. one second of the regular INFO lines,
+
+and say which of ESP boxes, skeleton, glow, aimbot and menu mouse did or did not work. That is enough to pinpoint which row of the table above was wrong.

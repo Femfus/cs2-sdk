@@ -35,15 +35,41 @@ namespace Glow {
         Write<bool>(g + GP::m_bGlowing,             enable);
     }
 
+    // Phase 0 check: does the game keep our values between frames? Before each rewrite we
+    // look at what we wrote last frame. "kept" = still ours, "reset" = the game changed it
+    // (then glow must be applied elsewhere, see ROADMAP R4). Read by the debug self-test.
+    inline long g_kept  = 0;
+    inline long g_reset = 0;
+    namespace detail {
+        inline uintptr_t g_lastPawn[65]  = {};
+        inline uint32_t  g_lastColor[65] = {};
+    }
+
     inline void Run(uintptr_t /*client_base*/, uintptr_t local_pawn) {
         if (!g_cfg.glow_enabled) return;
         if (!local_pawn) return; // no team to compare against (main menu / loading)
 
+        bool seen[65] = {};
         for (const CachedPlayer& pl : EntityCache::Alive()) {
             if (!pl.enemy && !g_cfg.glow_team) continue;
             const float* col = pl.enemy ? g_cfg.glow_col_enemy : g_cfg.glow_col_team;
-            SetGlow(pl.pawn, true, PackColor(col), g_cfg.glow_range);
+            uint32_t color = PackColor(col);
+            int s = pl.slot;
+            if (s > 0 && s <= 64) {
+                seen[s] = true;
+                if (detail::g_lastPawn[s] == pl.pawn && detail::g_lastColor[s] == color) {
+                    uintptr_t g = pl.pawn + EO::m_Glow;
+                    bool still = Read<int32_t>(g + GP::m_iGlowType) == 3 &&
+                                 Read<bool>(g + GP::m_bGlowing) &&
+                                 Read<uint32_t>(g + GP::m_glowColorOverride) == color;
+                    ++(still ? g_kept : g_reset);
+                }
+                detail::g_lastPawn[s] = pl.pawn;
+                detail::g_lastColor[s] = color;
+            }
+            SetGlow(pl.pawn, true, color, g_cfg.glow_range);
         }
+        for (int s = 1; s <= 64; ++s) if (!seen[s]) detail::g_lastPawn[s] = 0;
     }
 
     // Walks the entity list itself (not the cache): it also runs during eject, after the

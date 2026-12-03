@@ -44,16 +44,31 @@ The phases are:
 
 ## Phase 0: Verify in game
 
-Blocks the rest. `EXPECTATIONS.md` has the console checklist.
+Blocks the rest. Inject, join a match with bots, and wait 10 seconds: the **self-test**
+(`debug/SelfTest.hpp`) prints one PASS / FAIL / WAIT / CHECK line per item below. Press
+**HOME** to run it again (e.g. after turning glow or visibility on). `EXPECTATIONS.md` has
+the rest of the console checklist.
 
-- [~] Entity iteration finds other players (`alive_others > 0`). Checked offline: the chunk/stride
-  formula is exactly the game's own `GetEntityByIndex` (`list+0x10`, `idx>>9`, stride `0x70`).
-- [ ] Bone array (`modelState + 0x80`) and bone indices. Neither is a schema field: still a guess.
-  Fixed properly by R2.
-- [ ] Glow writes stick (game may reset them; may need the game thread, see R4).
-- [~] Player names (`m_iszPlayerName` via the entity cache): implemented, confirm in game.
-- [ ] Startup lines: `[offsets] 6/6`, `[schema] 30/30`, `[trace]` OK in the live game.
-- [ ] Visibility: `vis checked` matches alive players; walls flip `visible`.
+- [x] Self-test in the console: one line per Phase 0 item, auto once per match + HOME
+- [x] Entity iteration finds other players. Confirmed in game (first run, 2026-12-03): the bot
+  showed up as `alive_others=1`, with its head bone found.
+  - The first run also showed that the main menu's background scene fills slots 2–12 with
+    non-player entities whose pawn handle is 0. Handles are now validated like the game does
+    (identity `+0x10` must hold the same handle, index 0 rejected), so those no longer count
+    as players.
+- [~] Bone array and bone indices. Checked offline; the self-test checks the pose in game.
+  - Array: the game's own bone lookup (`client+0xAAA035`) reads `[node+0x1C0]`
+    (`m_modelState 0x140 + 0x80`) with 32-byte entries (position, then rotation). Same as the SDK.
+  - Indices: read from the skeleton of every agent model in `pak01`. All 78 player agents
+    share the same first 23 bones. 17 of the 18 SDK constants were right; `CHEST` was 23
+    (`wpnPivot`, the weapon pivot) and is now 5 (`spine_3`). That fixes the skeleton's
+    chest/shoulder lines and the box bounds that used it.
+- [~] Glow writes stick: Glow now counts, each frame, whether last frame's values were
+  still there. The self-test reports kept vs reset; then look whether enemies glow.
+- [~] Player names (`m_iszPlayerName` via the entity cache): the self-test checks they're readable.
+- [x] Startup lines: `[offsets] 6/6`, `[schema] 30/30`, `[trace]` OK. Confirmed in game.
+- [x] CreateMove ticking, per-tick bhop jumping, third person with collision: confirmed in game.
+- [~] Visibility: the self-test checks every alive player is traced and fresh; then walk behind a wall.
 - [ ] Anti-aim on an `-insecure` server: the sent angles are accepted and movement still follows the camera.
 - [x] Debug console with per-layer diagnostics
 - [x] Menu releases / restores the SDL3 mouse correctly

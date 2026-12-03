@@ -13,6 +13,7 @@
 #include "../engine/Visibility.hpp"
 #include "../offsets/Runtime.hpp"
 #include "../offsets/SchemaTable.hpp"
+#include "SelfTest.hpp"
 
 // Once-per-second health report of every layer the features depend on.
 // Read it top to bottom: the first line that looks wrong is the layer that broke.
@@ -49,6 +50,8 @@ namespace Debug {
         static ULONGLONG last = 0;
         static int frames = 0;
         ++frames;
+
+        SelfTest::Tick();   // Phase 0 checklist: auto once in a match, then on HOME
 
         // END = dump now; also dumps once, 3s after the local pawn first appears
         static bool endLast = false, autoDumped = false;

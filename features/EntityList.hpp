@@ -4,16 +4,21 @@
 #include "../offsets/Runtime.hpp"
 #include "../math/Vector.hpp"
 
-// ---- bone indices for CS2 default player model ----
-// Adjust if skeleton looks wrong on a specific model variant.
-// Indices for the current CS2 default player skeleton (a2x / IMXNOOBX mapping, 2026).
-// HEAD was 6 on older builds; it is 7 now (6 is the neck). Elbows (10/14) are the
-// slots between the verified shoulder (9/13) and hand (11/15).
+// ---- bone indices for CS2 player models ----
+// Read from the m_modelSkeleton bone list of every agent model in pak01 (build 2000951):
+// all 78 player agents share these first 23 bones, in this order:
+//   0 root_motion  1 pelvis  2 spine_0  3 spine_1  4 spine_2  5 spine_3  6 neck_0  7 head_0
+//   8 clavicle_L  9 arm_upper_L  10 arm_lower_L  11 hand_L
+//  12 clavicle_R 13 arm_upper_R  14 arm_lower_R  15 hand_R  16 jiggle_primary
+//  17 leg_upper_L 18 leg_lower_L 19 ankle_L  20 leg_upper_R 21 leg_lower_R 22 ankle_R
+//  23 wpnPivot  24 wpn ...
+// The parent links agree (spine_0 -> pelvis, head_0 -> neck_0, clavicles -> spine_3,
+// legs -> pelvis). R2 replaces these constants with a lookup by name.
 namespace Bones {
     constexpr int PELVIS     = 1;
     constexpr int SPINE_1    = 3;
     constexpr int SPINE_2    = 4;
-    constexpr int CHEST      = 23;
+    constexpr int CHEST      = 5;   // spine_3 (was 23 = wpnPivot, the weapon pivot)
     constexpr int NECK       = 6;
     constexpr int HEAD       = 7;
 
@@ -86,21 +91,40 @@ namespace EO { // entity offsets
 
 // ---- entity list traversal (CS2 entity system) ----
 // list + 0x10 holds the chunk pointer array; each chunk is 512 CEntityIdentity of 0x70 bytes
-inline uintptr_t GetEntityByIndex(uintptr_t client_base, int index) {
+// CEntityIdentity of an entity index (0x70 bytes each): +0x00 entity pointer,
+// +0x10 the entity's full handle (index | serial << 15).
+inline uintptr_t GetIdentity(uintptr_t client_base, int index) {
     index &= 0x7FFF;
     uintptr_t list = Read<uintptr_t>(client_base + offsets::client::dwEntityList);
     if (!list) return 0;
     uintptr_t chunk = Read<uintptr_t>(list + 0x10 + 8 * (index >> 9));
     if (!chunk) return 0;
-    return Read<uintptr_t>(chunk + (index & 0x1FF) * 0x70); // CEntityIdentity size (was 0x78 on older builds)
+    return chunk + (index & 0x1FF) * 0x70; // CEntityIdentity size (was 0x78 on older builds)
+}
+
+inline uintptr_t GetEntityByIndex(uintptr_t client_base, int index) {
+    uintptr_t id = GetIdentity(client_base, index);
+    return id ? Read<uintptr_t>(id) : 0;
+}
+
+// Resolve an entity handle the way the game does (client.dll compares identity+0x10 with
+// the full handle in ~2000 places, build 2000951): the handle is only valid if that slot
+// still holds the same handle, i.e. same index AND same serial. This rejects empty (0),
+// invalid (0xFFFFFFFF), stale (entity freed and slot reused) and garbage handles. Index 0
+// is the world entity, never a player or a weapon.
+inline uintptr_t GetEntityFromHandle(uintptr_t client_base, uint32_t handle) {
+    if (handle == 0xFFFFFFFF) return 0;
+    int index = (int)(handle & 0x7FFF);
+    if (index == 0) return 0;
+    uintptr_t id = GetIdentity(client_base, index);
+    if (!id || Read<uint32_t>(id + 0x10) != handle) return 0;
+    return Read<uintptr_t>(id);
 }
 
 // Resolve a player controller's pawn through its handle
 inline uintptr_t GetPawnFromController(uintptr_t client_base, uintptr_t controller) {
     if (!controller) return 0;
-    uint32_t handle = Read<uint32_t>(controller + EO::m_hPlayerPawn);
-    if (handle == 0xFFFFFFFF) return 0;
-    return GetEntityByIndex(client_base, (int)(handle & 0x7FFF));
+    return GetEntityFromHandle(client_base, Read<uint32_t>(controller + EO::m_hPlayerPawn));
 }
 
 // ---- local player ----
@@ -133,9 +157,7 @@ namespace WO {
 inline uintptr_t GetActiveWeapon(uintptr_t client_base, uintptr_t pawn) {
     uintptr_t ws = Read<uintptr_t>(pawn + WO::m_pWeaponServices);
     if (!ws) return 0;
-    uint32_t h = Read<uint32_t>(ws + WO::m_hActiveWeapon);
-    if (h == 0xFFFFFFFF) return 0;
-    return GetEntityByIndex(client_base, (int)(h & 0x7FFF));
+    return GetEntityFromHandle(client_base, Read<uint32_t>(ws + WO::m_hActiveWeapon));
 }
 
 inline int GetWeaponDefIndex(uintptr_t weapon) {
@@ -174,7 +196,10 @@ inline Vector3 GetAbsOrigin(uintptr_t ent) {
     return Read<Vector3>(node + EO::m_vecAbsOrigin);
 }
 
-// CTransform is 32 bytes: 16-byte position (vec4) + 16-byte quaternion
+// CTransform is 32 bytes: 16-byte position (vec4) + 16-byte quaternion.
+// Layout checked against the game's own bone lookup (client+0xAAA035, build 2000951): it
+// reads [node + 0x1C0] (= m_modelState 0x140 + 0x80) and indexes it with bone << 5, after
+// asking the game to compute world-space bones for that node.
 inline bool GetBonePos(uintptr_t ent, int bone, Vector3& out) {
     uintptr_t node = Read<uintptr_t>(ent + EO::m_pGameSceneNode);
     if (!node) return false;
