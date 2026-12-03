@@ -199,11 +199,51 @@ before planning those. Signatures named below all still match the current build.
 - [x] Bhop (to be reworked by R3)
 - [ ] Auto-strafe: legit (mouse-driven) and directional (WASD-driven) [R3]
 - [ ] Edge jump, long jump, mini jump [R3]
-- [ ] Jump bug and edge bug [R3; research: whether CS2 movement still allows them]
 - [ ] Quick stop (counter-strafe on key release) and slow walk [R3]
 - [ ] Auto duck in air for longer jumps [R3]
 - [ ] Movement recorder / playback (record a route or a jump line, replay it) [R3]
 - [ ] Velocity / stamina graph and key-strokes overlay (Visuals; render only)
+
+#### Movement prediction and tricks
+Edge bugs, pixel surfs and head surfs all depend on one thing: knowing where you'll be in
+the next few ticks. Build that once (M0) and every trick below becomes "predict, then pick
+the input that works".
+- [ ] **M0. Movement prediction**
+  - Predict your own position, velocity and on-ground state N ticks ahead (8–32 ticks is
+    enough for every trick here).
+  - Preferred: run the game's own movement code on a copy of your state
+    (`RUNCOMMAND_PATTERN` matches) and restore it afterwards, so the prediction matches the
+    server exactly.
+  - Fallback: our own CS2 movement simulation (gravity, air acceleration, friction, step
+    size, hull traces with `Trace`). Needs a hull trace, not only the line ray
+    `Trace.hpp` builds today (`InitRay` with mins ≠ maxs) [trace].
+  - Research: how subtick moves (`CSubtickMoveStep`) change the result. Predictions may need
+    to run per subtick step, not per tick.
+  - [R3, O3 `TickContext`]
+- [ ] **Jump bug**: crouch / un-crouch in the tick you'd hit the ground and jump instead
+  to keep speed and avoid fall damage [M0; research: whether CS2 still allows it]
+- [ ] **Edge bug**
+  - Assist: on a key, predict ahead and pick the combination (duck / no duck, a small strafe
+    change) that lands you exactly on the edge of a surface, so the fall turns into
+    horizontal speed.
+  - Show "edge bug possible" and a hit indicator, plus a counter / sound when one lands.
+  - Auto mode (fully automatic) and assist mode (only fixes the last tick).
+  - [M0; research: whether CS2's movement still produces edge bugs]
+- [ ] **Pixel surf**
+  - Detect a pixel-surf spot: a surface edge where your hull can stay in the air while
+    sliding (the prediction shows zero vertical speed over several ticks).
+  - Assist: hold the inputs that keep you on it; release when you choose.
+  - Finder overlay: mark pixel-surf spots near you on screen (scan edges with hull traces,
+    cache per map).
+  - [M0, hull trace; research: whether CS2's collision still has them]
+- [ ] **Head surf**: stay on top of a moving player's head.
+  - Each tick, aim the move inputs at their predicted head position and match their speed
+    so you don't slide off.
+  - Same steering as the block-bot / head-stand bot in Exploits; build it once and share it.
+  - [M0, R3]
+- [ ] **Ladder glide / ladder jump** helpers [M0]
+- [ ] **Trick overlay**: predicted path line, landing point, "possible" indicators for each
+  trick, and a session counter (edge bugs, pixel surfs, jump bugs hit).
 
 ### Visuals (Visuals tab)
 - [x] Box ESP (full / cornered, borders), health + armor bars, skeleton, names, visible-check colour
@@ -298,7 +338,7 @@ they're the easiest to spot; several need research before they're planned.
   - Target picker: nearest teammate / enemy, or the one under the crosshair. [R3 move path, R6]
 - [ ] **Follow-bot**: walk after a chosen player at a set distance (uses the same steering
   as block-bot).
-- [ ] **Head-stand bot**: jump onto a player's head and ride it.
+- [ ] **Head-stand bot**: jump onto a player's head and ride it (uses head surf from Movement).
 - [ ] Teabag / crouch spam and spin while dead or idle [R3]
 - [ ] Moonwalk / slide walk (leg animation trick) [research: animation is server-driven in CS2]
 - [ ] Kill-say and chat spam with templates (`{name}`, `{weapon}`) (game event + chat command)
