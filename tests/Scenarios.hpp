@@ -157,6 +157,18 @@ namespace Tests {
         ++st.placeTries;
     }
 
+    // The case for the in-game overlay (tests/Overlay.hpp): name, weapon @ distance, params.
+    inline void OverlayCase(const Run& r, const RageState& st) {
+        const RageCase& c = *st.cases[st.ci];
+        int want = st.shots > 0 ? st.shots : c.shots;
+        float hc = r.Param("hc", nullptr) ? r.ParamF("hc", 0.f) : c.hc;
+        char desc[64], params[80];
+        snprintf(desc, sizeof(desc), "%s @ %.0f u", c.item + 7, c.dist);
+        snprintf(params, sizeof(params), "rcs %d  \xC2\xB7  nospread %d  \xC2\xB7  hc %.0f",
+                 r.ParamI("rcs", 1) ? 1 : 0, r.ParamI("nospread", 0), hc);
+        TestOverlay::SetCase((int)st.ci, (int)st.cases.size(), c.name, desc, params, want, ShotLog::g_count);
+    }
+
     inline void BuildRage(Run& r, bool quick) {
         auto st = std::make_shared<RageState>();
         const char* list = r.Param("cases", quick ? "ak800" : "ak300,ak800,ak1500,deagle800,awp1500");
@@ -274,6 +286,7 @@ namespace Tests {
         //   replace one), give it, select it through the user command (g_weaponSelect)
         r.steps.push_back({ "weapon", [st](Run& r) -> Res {
             const RageCase& c = *st->cases[st->ci];
+            if (r.First()) OverlayCase(r, *st);           // the overlay's case panel
             g_cfg.rage_enabled = false;
             int def = GetWeaponDefIndex(GetActiveWeapon(r.client, r.local));
             if (def == c.def) { g_weaponSelect = 0; return Next; }
