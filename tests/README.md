@@ -1,0 +1,173 @@
+# In-game tests
+
+Automated checks that run inside CS2 instead of testing by hand: the DLL sets up the
+server with console commands, places a bot, sets the SDK config from code, fires, and
+prints one machine-readable `[PASS]` / `[FAIL]` line per check. No menu clicks and no
+screenshots are needed to judge a result.
+
+Everything here is compiled only with `SDK_TESTS`, which defaults to `SDK_DEBUG_CONSOLE`
+(`tests/Tests.hpp`). A release build (`SDK_DEBUG_CONSOLE 0`) carries none of it.
+
+## The standard loop
+
+```
+edit -> cmake --build build -> python tests/run.py <scenario> [key=value ...]
+```
+
+`tests/run.py`:
+
+1. checks that CS2 runs with `-insecure` (it never launches CS2 and never injects into a
+   game without it; exit code 2);
+2. makes sure the current build is injected: an older build of ours is ejected through
+   the trigger file and the new one injected with `build/bin/sdk_inject.exe` (a plain
+   `LoadLibraryA` injector, `tests/inject.cpp`, built with the SDK). The DLL is copied to
+   `%TEMP%\MollySDK\cs2_internal_<time>.dll` first, so the build output is never locked
+   by the game. If a copy that does not answer is loaded (an old build or a manually
+   mapped one: `log.txt` is live but there is no `loaded.txt`), it stops and asks you to
+   eject it with INSERT (exit code 3);
+3. writes the request to the trigger file, prints the run's `[test]` lines as they come
+   and exits when the `DONE` line appears: 0 = every check passed, 1 = a check failed,
+   4 = timeout.
+
+Options: `--timeout=S` (default 240), `--no-inject` (use what is loaded), `--reinject`,
+`--eject` (unload and exit), `--abort` (stop the running test).
+
+The game must be in a map (offline with bots is fine; `rage` loads `de_nuke` itself when
+its spot isn't usable). CS2 does not need to be focused: while a test runs, the per-tick
+features run unfocused and `engine_no_focus_sleep 0` keeps the frame rate up. Commands
+that go through the game's input (`slot1`, `use`, `drop`) do nothing while unfocused, so
+the scenarios avoid them: weapons are switched through the user command's
+`weaponselect` and removed with `ent_fire <class> kill`.
+
+## Triggers and output
+
+| Trigger | What it does |
+|---|---|
+| **F6** (in game) | run `rage` |
+| **F7** (in game) | abort the running test |
+| `%APPDATA%\MollySDK\tests\run.txt` | one line: `<scenario> [key=value ...]`, `abort` or `eject`. Polled every 250 ms, deleted when read |
+
+- Every line goes to the debug console and `%APPDATA%\MollySDK\log.txt` with a `[test]` tag.
+- Each run writes `%APPDATA%\MollySDK\tests\results\<scenario>-<yyyymmdd-hhmmss>.txt`.
+- The last line of a run is always `DONE <scenario> pass=N fail=M result=<file>`.
+- `%APPDATA%\MollySDK\tests\loaded.txt` exists while a build with tests is injected
+  (pid + build time); it is deleted on unload.
+- The scenario's SDK config is a copy: the player's config is put back in memory at the
+  end. `autoload.json` on disk is never touched.
+
+## Scenarios
+
+| Name | Time | What it does |
+|---|---|---|
+| `smoke` | < 1 s | Console commands work (`setang` moves the view), the aim punch, the server hit counter and the engine trace resolve |
+| `rage_quick` | ~4 s | `rage` with the AK at 800 units, 15 shots |
+| `rage` | ~35 s | The ragebot against one standing bot; cases below |
+| `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot) |
+| `cmd` | < 1 s | Sends one console line: `cmd c=sv_cheats+1` (`+` = space) |
+
+### `rage`
+
+Setup (console): `bot_kick`, `sv_cheats 1`, endless warmup (`mp_warmup_pausetimer 1;
+mp_warmup_start`: after a round ends hits do nothing), respawn on death, `bot_stop 1`,
+`bot_dont_shoot 1`, `sv_infinite_ammo 1`, `weapon_accuracy_nospread <nospread>`,
+`host_timescale <timescale>`, damage scales head x0.05 / body x0.02 (hits rarely kill and
+the health drop tells head from body). Then it stands on the spot (de_nuke, Outside,
+1,775 units clear; `spot=here` = where you stand), adds one enemy bot and for each case:
+gives the weapon (another gun in that slot is removed first), puts the bot `dist` units in front (`setpos_player`), waits until it is
+still, turns the ragebot on until N shots are fired and resolved. The ragebot config
+for the run: head only, no multipoint, autofire + auto-scope, FOV 180, recoil
+compensation `rcs`. At the end the damage scales, nospread and timescale go back to the
+defaults; the bot stays.
+
+| Case | Weapon | Distance | Shots | Default hit chance |
+|---|---|---|---|---|
+| `ak300` / `ak800` / `ak1500` | AK-47, full auto | 300 / 800 / 1500 | 20 | 0 (raw spray) |
+| `deagle800` | Desert Eagle | 800 | 10 | 0 |
+| `awp1500` | AWP, scoped | 1500 | 5 | 60 |
+| `ssg1500` | SSG 08, scoped | 1500 | 5 | 60 |
+
+Snipers default to hit chance 60 (the menu's default): with 0 the ragebot fires the
+moment the scope is up, before scoped accuracy has recovered (0/5 AWP hits measured).
+
+Parameters: `cases=ak300,ak800,...` (default all but `ssg1500`), `shots=N` (all cases),
+`rcs=0|1` (default 1), `nospread=0|1` (default 0), `hc=X` (all cases), `hitboxes=<bits>`
+(default 1 = head), `multipoint=1`, `spot=nuke|here`, `verbose=1` (one line per shot),
+`timescale=X` (default 1; **2 broke the hit rate**: client prediction and the server
+disagree, so don't use it for measurements).
+
+The table:
+
+```
+case       shots  hits   hit%  head% nofire |  occl moved recoil spread resolv  unkn |   hc%  punch    lat t   cost us
+ak800         20    11    55%    36%      1 |     0     0      0      9      0     0 |    59   8.01      1-1     5/119
+```
+
+- `shots` fired and resolved, `hits` confirmed by the server, `head%` of the hits that did
+  not kill (health drop >= 5 with the test damage scales).
+- `nofire`: presses that did not fire (the weapon was not ready after all).
+- miss reasons, see below; `hc%` the exact hit chance of the bullet's real direction
+  (sent angles + aim punch) averaged; `punch` the average aim punch in degrees;
+  `lat t` press-to-hit ticks (min-max); `cost us` the ragebot's time per CreateMove call
+  (average / worst) during the case.
+
+### How a shot is resolved (`features/ShotLog.hpp`)
+
+- **Hit**: the local player's `m_pBulletServices -> m_totalHitsOnServer` (the server's
+  count of our bullets that hit a player) goes up. A rise is given to the most recent
+  fired shot pressed at least one tick earlier. Offline the answer comes back 1 tick
+  after the press, against 6+ ticks between AK shots; `lat t` shows it, and the checks
+  fail if it ever exceeds 8 ticks.
+- **Fired**: the weapon's `m_nNextPrimaryAttackTick` moved within 4 ticks of the press.
+- **Miss**: fired, no hit within 16 ticks. Reason, first match wins:
+  - `occlusion`: the trace eye -> aimed point did not reach the target at the press;
+  - `lagcomp/moved`: the target moved > 2 units between press and resolution, or was
+    moving > 10 u/s at the press;
+  - `recoil`: the bullet's centre line (sent angles + aim punch) misses every hitbox
+    capsule and the punch is > 0.05 deg;
+  - `spread`: the centre line is on a capsule and the weapon has spread: the random
+    spread took it off;
+  - `resolver`: the target's eye yaw changed > 15 deg while it stood still (mostly n/a
+    against `bot_stop` bots);
+  - `unknown`: none of these.
+
+Not used yet: the game-event listener (`player_hurt` / `bullet_impact`). The hit
+counter and health are enough for these tests; impacts would let `spread` vs `unknown`
+be told apart exactly.
+
+### Thresholds
+
+Checks per case: all shots fired and resolved; at most 25 % of presses did not fire;
+press-to-hit latency <= 8 ticks (or the hit pairing above can't be trusted); and, with
+`rcs=1`, a minimum hit rate:
+
+| Case | spread on | `nospread=1` |
+|---|---|---|
+| ak300 | 70 % | 90 % |
+| ak800 | 35 % | 90 % |
+| ak1500 | 30 % | 90 % |
+| deagle800 | 20 % | 90 % |
+| awp1500 / ssg1500 | 20 % | 80 % |
+
+`nospread=1` isolates recoil: with recoil compensation working every gun lands every
+shot on the head (measured 100 %), so 90 % catches a broken punch read. With spread on
+the floors are regression guards set well under the measured rates (ROADMAP "Testing");
+5 sniper shots make one miss 20 %, so those are loose. `rcs=0` runs report but do not
+check the hit rate.
+
+## Adding a scenario
+
+1. Write `BuildX(Run& r)` in `tests/Scenarios.hpp`: push steps
+   `{ "name", [](Run& r) -> Res { ... }, timeoutMs }`. A step is called once per game tick
+   until it returns `Next`; `Wait` = call again next tick (fails after `timeoutMs`);
+   `Fail` (or `r.Failf("why")`) stops the run. `r.First()` is true on a step's first call,
+   `r.StepMs()` is the time in the step, `r.Goto(i)` jumps.
+2. In a step: `r.Cmd("...")` sends a console line, `g_cfg.x = ...` sets the config (the
+   player's comes back at the end), `r.Out(...)` prints and goes into the result file,
+   `r.AddCheck(pass, "...")` is a check line, `r.Param("key", "default")` reads
+   `key=value` from the request. State shared between steps goes in a
+   `std::make_shared<...>()` captured by the lambdas. `r.cleanup` lists console lines
+   sent at the end, also after a failure.
+3. Add it to `BuildScenario` and `ScenarioList`, and to the table above.
+
+Steps run on the game thread inside CreateMove, after the ragebot: never block or sleep
+in one, return `Wait` instead.

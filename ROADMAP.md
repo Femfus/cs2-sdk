@@ -35,7 +35,11 @@ The phases are:
 | Bones + hitboxes | `features/Skeleton.hpp` | Names, parents and hitbox capsules read from the model (R2) |
 | Glow | `features/Glow.hpp` | Working (written from the render thread, see R4) |
 | Legit aimbot + FOV circle | `features/Aimbot.hpp`, `features/Visuals.hpp` | Per tick in CreateMove, normal or silent (R1) |
-| Ragebot core | `features/Ragebot.hpp` | Hitscan + multipoint, autofire, auto-scope, hit chance. Not tested in game yet |
+| Ragebot core | `features/Ragebot.hpp` | Hitscan + multipoint, autofire, auto-scope, hit chance, recoil compensation. Measured in game by `tests/` |
+| Aim punch (recoil) | `features/AimPunch.hpp` | The game's own GetAimPunch, found by signature and checked against the schema at load |
+| Console commands | `engine/Console.hpp` | `ExecuteClientCmd` through the engine interface, checked at load |
+| Shot log (hit / miss + reason) | `features/ShotLog.hpp` | Server hit counter per shot; used by the tests |
+| In-game tests | `tests/` (`Tests.hpp`, `Scenarios.hpp`, `run.py`, `README.md`) | `python tests/run.py <scenario>`; see "Testing" |
 | Bhop | `features/Movement.hpp` | Per tick, edits `IN_JUMP` in the usercmd (R3) |
 | Anti-aim (pitch / yaw / jitter / spin) | `features/AntiAim.hpp` | Edits the usercmd and refreshes the CRC. Tested on `-insecure` |
 | Clan tag animations | `features/ClanTag.hpp` | Preview only: no way to send it yet |
@@ -123,8 +127,9 @@ Each item says what's wrong with the current way and what replaces it.
   smoothing per tick. A silent-aim option comes nearly for free.
 - **Note for RCS:** `m_aimPunchAngle` no longer exists in the schema. Punch now lives
   behind `C_CSPlayerPawn::m_pAimPunchServices` (0x1598), and
-  `CPlayer_CameraServices::m_vecCsViewPunchAngle` is the view-punch side. Reverse the
-  aim-punch service before planning RCS.
+  `CPlayer_CameraServices::m_vecCsViewPunchAngle` is the view-punch side. **Answered
+  2026-12-04:** `features/AimPunch.hpp` calls the game's own GetAimPunch (see Ragebot,
+  recoil compensation); the legit RCS can use the same call.
 - **Unblocks:** per-weapon settings, hitbox selection, RCS, triggerbot, ragebot.
 
 ### R2. Bones and hitboxes by name `[x]`
@@ -377,12 +382,46 @@ before planning those. Signatures named below all still match the current build.
     the AK. Profiler `ragebot`: avg 12-16 us, max 118-134 us per tick (more than the
     estimate: the traces cost more than 10 us there, plus the hit chance on firing ticks).
     **Found:** at ~1,200 units the AK sprayed 126 shots at a bot's head without a hit: the
-    ragebot has no recoil compensation, so after the first shot of a spray the bullets
-    climb above the head. Needs recoil compensation (aim angle minus the aim punch x
-    `weapon_recoil_scale`), and the hit chance should then include the punch.
-  - **To do before ticking it:** recoil compensation (above), then test in game properly
-    (shot timing per weapon, release on semi-autos, auto-scope, partly covered players,
-    FOV 180 behind you, menu open, anti-aim/bhop together).
+    ragebot had no recoil compensation, so after the first shot of a spray the bullets
+    climbed above the head.
+  - [x] **Recoil compensation (2026-12-04).** Aim = target angle - aim punch; the hit
+    chance is evaluated along sent angles + punch (the bullet's real direction). Menu:
+    "Recoil compensation" in the Ragebot group (config `rage_rcs`, default on).
+    - **The punch:** `C_CSPlayerPawn::m_pAimPunchServices` (schema, 0x1598) ->
+      `CCSPlayer_AimPunchServices` (size 0xE8: `m_predictableBaseTick` 0x48,
+      `..TickInterpAmount` 0x4C, `m_predictableBaseAngle` 0x50, `..AngleVel` 0x5C,
+      `m_unpredictableBaseTick` 0xA0, `m_unpredictableBaseAngle` 0xA4). The value is
+      interpolated between ticks, so instead of re-implementing that the SDK calls the
+      game's own pawn wrapper `GetAimPunch(pawn, QAngle* out, bool)` (client+0x8CCEB0,
+      build 2000951, pattern matches once). It is the function the shot-info builder
+      (client+0x80D450) uses for `angles += punch` before FX_FireBullets.
+    - **Checked at load, fails closed** (RCS off, one warning, `rcs=UNAVAILABLE` on the
+      `ragebot` line): the pattern matches once, its `mov rcx,[rcx+disp32]` equals the
+      schema's `m_pAimPunchServices`, and the service function it calls reads the schema's
+      tick / interp / angle / velocity fields. Calls are SEH-guarded, |angle| > 90 rejected.
+    - **`weapon_recoil_scale`:** the cvar is gone from CS2 (the string is in no module);
+      the returned punch already has the scale in it (a full AK spray peaks at ~-10 deg
+      pitch). No x2.
+    - **Measured** with `tests/run.py rage` (de_nuke, standing bot, head only, hit chance 0
+      for AK / Deagle and 60 for snipers, 20 / 10 / 5 shots), hit rate rcs off -> on:
+
+      | Case | spread on | `weapon_accuracy_nospread 1` |
+      |---|---|---|
+      | AK 300 units (full auto) | 10 % -> 80-90 % | 10 % -> 90-100 % |
+      | AK 800 | 5-10 % -> 55 % | 10 % -> 90-100 % |
+      | AK 1,500 | 0-5 % -> 30-55 % | 5 % -> 90-100 % |
+      | Deagle 800 (as fast as it fires) | 10 % -> 40-50 % | 10-20 % -> 100 % |
+      | AWP 1,500 scoped | 40-80 % -> 40-80 % | 80-100 % -> 80-100 % |
+      | SSG 08 1,500 scoped | 40-80 % -> 60 % | 80-100 % -> 80-100 % |
+
+      Ranges are over 2-3 runs. With nospread every remaining AK / Deagle miss was gone
+      once the bot was given time to settle after a respawn (the 90 % runs had 2
+      "occlusion" misses from that). With spread on, every miss with RCS is "spread"
+      (the centre line was on the head). Snipers fire one shot with no punch, so RCS
+      changes nothing for them; their misses are scoped inaccuracy at 1,500 units.
+      Ragebot cost during the runs: 1-5 us average, max 14-197 us per tick.
+  - **Still to test in game:** release on semi-autos, partly covered players, FOV 180
+    behind you, menu open, anti-aim / bhop together, moving targets, multipoint.
 - [ ] Autowall / penetration (`HANDLEBULLETPENETRATION_PATTERN`) and minimum damage, with an override key [R2, R6]
 - [~] **Hit chance** (spread simulation from the weapon's inaccuracy). Written 2026-12-04, not tested in game.
   - **Design:** before autofire presses attack, simulate 128 bullets around the aim angle
@@ -408,12 +447,14 @@ before planning those. Signatures named below all still match the current build.
     GetInaccuracy vtable+0xCF8`), the vtable check passed for the AK, USP-S and Deagle (no
     warning), and the AK standing at a head ~1,200 units away gave 55-61 %, the Deagle 82 %:
     plausible numbers. Shots were held back as expected around the 60 % line.
-  - **Unverified:** the getters' values in other states (moving / scoped / crouched), that
-    the % matches what lands (can't be judged until recoil is compensated), the revolver and Negev special cases (which
-    item each check is for was inferred from CS:GO's source), and the cost (estimated 5-30
-    us on ticks the weapon can fire). Not modelled: recoil (the ragebot has no recoil
-    compensation yet, so spraying misses after the first shots), shotgun pellet patterns,
-    walls between the eye and the other capsules.
+  - **Checked with the tests (2026-12-04):** the % matches what lands. The shot log takes
+    the exact hit chance of each shot's real direction; over the `rage` cases the average
+    is within ~10 points of the measured hit rate (AK 300: 93 % vs 80-90 %, AK 800: 59 %
+    vs 55 %, AK 1,500: 40 % vs 30-55 %, nospread: 100 % vs 100 %). Snipers at 1,500 units:
+    ~50-57 % predicted, 60-80 % landed (5 shots each, noisy).
+  - **Unverified:** the getters' values while moving / crouched, the revolver and Negev
+    special cases (which item each check is for was inferred from CS:GO's source). Not
+    modelled: shotgun pellet patterns, walls between the eye and the other capsules.
   - Needs auto-stop to be useful while moving: moving inaccuracy keeps the chance low.
 - [ ] Auto-stop (quick stop / full stop), auto-scope, auto-revolver-style cocking where it applies [R3]
 - [ ] Body-aim conditions (lethal, in air, after N misses) and safe point [R2]
@@ -834,6 +875,34 @@ A versioned table, `sdk.api_version = 1`. Names below are proposals.
 - [ ] Script-to-script messaging (`sdk.shared` table) if more than one script needs the same
   state.
 - [ ] Script marketplace / sharing: out of scope until the safe tier (L5) has been tested.
+
+## Testing
+
+In-game checks instead of testing by hand: `tests/` (compiled with `SDK_TESTS`, on in
+debug-console builds). The loop is **edit -> `cmake --build build` -> `python
+tests/run.py <scenario>`**: the script checks CS2 runs with `-insecure`, injects the new
+build (ejecting the old one), runs the scenario through
+`%APPDATA%\MollySDK\tests\run.txt` and exits non-zero on any `[FAIL]`. Results go to
+`%APPDATA%\MollySDK\tests\results\`. In game: F6 runs `rage`, F7 aborts.
+`tests/README.md` has the scenarios, parameters, thresholds and how to add one.
+
+- [x] Runner: named scenarios as step lists, one step per game tick from CreateMove (never
+  blocks), condition waits with timeouts, the player's config restored in memory at the
+  end, cleanup console lines, `DONE <scenario> pass=N fail=M` in `log.txt`.
+- [x] Console commands: `Source2EngineToClient001` vtable[51] = `ExecuteClientCmd`
+  (engine2+0x738D0, build 2000951); checked at load that it reaches tier0's
+  `CCommandBuffer::AddText` (else the tests are off, one log line).
+- [x] Shot log (`features/ShotLog.hpp`): hit = the server's
+  `CCSPlayer_BulletServices::m_totalHitsOnServer` going up (1 tick after the shot,
+  offline), miss reasons occlusion / moved / recoil / spread / resolver / unknown.
+- [x] `rage`: AK 300 / 800 / 1,500, Deagle 800, AWP and SSG 1,500 against a standing bot on
+  de_nuke, ~35 s; `smoke` (< 1 s), `rage_quick` (~4 s), `probe`, `cmd`.
+- [ ] Game events (`player_hurt`, `bullet_impact`): exact damage, hitgroup and impact
+  points, to tell spread from unknown misses for sure.
+- [ ] Scenarios for moving targets (lag compensation), anti-aim targets (resolver), the
+  legit aimbot, bhop and anti-aim.
+- `host_timescale 2` was tried and broke the hit rate (client and server disagree); the
+  tests run at 1.
 
 ## Notes
 
