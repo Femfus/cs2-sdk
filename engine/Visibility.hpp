@@ -9,6 +9,7 @@
 #include "../features/EntityCache.hpp"
 #include "../features/Skeleton.hpp"
 #include "Trace.hpp"
+#include "TickContext.hpp"
 
 // Per-player line-of-sight, computed on the game thread and read anywhere (ROADMAP R5).
 //
@@ -134,13 +135,12 @@ namespace Visibility {
     }
 
     // Game thread only (called from the CreateMove hook).
-    inline void Update() {
+    inline void Update(const TickContext& ctx) {
         if (!Trace::Ok() || !Wanted()) return;
-        uintptr_t cb    = Offsets::ClientBase();
-        uintptr_t local = GetLocalPawn(cb);
-        if (!local || !IsAlive(local)) return;   // results go stale -> Unknown
+        uintptr_t local = ctx.pawn;
+        if (!local || !ctx.alive) return;   // results go stale -> Unknown
 
-        Vector3 eye = GetAbsOrigin(local) + Read<Vector3>(local + EO::m_vecViewOffset);
+        const Vector3& eye = ctx.eye;
         if (eye.IsZero()) return;
 
         uint8_t localTeam = Read<uint8_t>(local + EO::m_iTeamNum);

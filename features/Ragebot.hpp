@@ -13,8 +13,10 @@
 #include "EntityList.hpp"
 #include "EntityCache.hpp"
 #include "Skeleton.hpp"
-#include "AntiAim.hpp"          // button bits, RefreshCrc, SaveFake, PressesSeh, CmdTickSeh
-#include "Aimbot.hpp"           // CalcAngle, FOVDist, Clamp, WriteCmdSeh, FixMoveSeh
+#include "AntiAim.hpp"          // SaveFake, g_stop
+#include "Aimbot.hpp"           // CalcAngle, FOVDist, Clamp
+#include "../engine/UserCmd.hpp"
+#include "../engine/TickContext.hpp"
 #include "AimPunch.hpp"         // recoil compensation
 #include "../engine/Trace.hpp"
 #include "../engine/Visibility.hpp"
@@ -36,9 +38,10 @@
 //      The first visible point wins. See "cost" below for the budget and the shortcuts.
 //   3. Shoot: when the weapon can fire this tick (next primary attack tick <= tick base,
 //      clip > 0, not reloading) and the hit chance is met, the command presses IN_ATTACK
-//      (button value, changed mask, a press step at when = 0) and is aimed through the
-//      silent path (base + input history angles, movement fix, SaveFake, CRC). The tick
-//      after a press releases (with a release step), so semi-automatic weapons fire again.
+//      (UserCmd::Cmd::Press: button value, changed mask, a press step at when = 0) and is
+//      aimed through the silent path (base + input history angles, movement fix,
+//      SaveFake; the CRC once at the end of hkCreateMove). The tick after a press
+//      releases (with a release step), so semi-automatic weapons fire again.
 //      Snipers press IN_ATTACK2 first when unscoped.
 //   Recoil compensation (rage_rcs): the bullet leaves along eye angles + the aim punch
 //      (features/AimPunch.hpp, read through the game's own function), so the command is
@@ -227,12 +230,12 @@ namespace Ragebot {
     inline bool IsSniperDef(int d) { return d == 9 || d == 40 || d == 11 || d == 38; }  // AWP SSG G3SG1 SCAR-20
 
     // Can the weapon fire on this tick? Unknown fields count as "yes".
-    inline bool CanFire(uintptr_t client_base, uintptr_t weapon) {
+    // ctrl: the local player controller (its tick base).
+    inline bool CanFire(uintptr_t ctrl, uintptr_t weapon) {
         if (!weapon) return false;
         if (m_iClip1 && Read<int32_t>(weapon + m_iClip1) <= 0) return false;
         if (m_bInReload && Read<bool>(weapon + m_bInReload)) return false;
         if (m_nNextPrimaryAttackTick && m_nTickBase) {
-            uintptr_t ctrl = GetLocalController(client_base);
             if (ctrl) {
                 int next = Read<int32_t>(weapon + m_nNextPrimaryAttackTick);
                 int base = (int)Read<uint32_t>(ctrl + m_nTickBase);
@@ -651,79 +654,6 @@ namespace Ragebot {
         return r;
     }
 
-    // ---- buttons ----
-    // A button step (press or release) at `when`, in time order, from a spare step object.
-    // False if there is none: the button bits alone then act one tick later.
-    inline bool AddStep(CBaseUserCmdPB* base, uint64_t button, bool pressed, float when) {
-        auto& f = base->subtick_moves;
-        auto* rep = f.rep;
-        int n = f.current_size;
-        if (!rep || n < 0 || n > 64) return false;
-        for (int i = 0; i < n; ++i) {
-            CSubtickMoveStep* st = rep->elements[i];
-            if (st && st->button == button && st->pressed == pressed) return true;   // already there (game or an earlier call)
-        }
-        if (n >= rep->allocated_size || n >= f.total_size) {
-            // No spare object. Measured: the first call of a tick has one, but the game's
-            // later calls on the same command take it back for their own mouse step, and
-            // the press was lost (the last call is what gets sent). Then the button goes
-            // onto a step that has no button yet (a mouse step), at that step's time; its
-            // view deltas stay (the aimed path strips them anyway).
-            for (int i = 0; i < n; ++i) {
-                CSubtickMoveStep* m = rep->elements[i];
-                if (!m || m->button) continue;
-                m->has_bits |= CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED | CSUBTICKMOVESTEP_BITS_WHEN;
-                m->button  = button;
-                m->pressed = pressed;
-                return true;
-            }
-            return false;
-        }
-        CSubtickMoveStep* st = rep->elements[n];
-        if (!st) return false;
-        st->has_bits = CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED | CSUBTICKMOVESTEP_BITS_WHEN;
-        st->button  = button;
-        st->pressed = pressed;
-        st->when    = when;
-        st->analog_forward_delta = st->analog_left_delta = 0.f;
-        st->pitch_delta = st->yaw_delta = 0.f;
-        int pos = n;
-        while (pos > 0 && rep->elements[pos - 1] && rep->elements[pos - 1]->when > when) {
-            rep->elements[pos] = rep->elements[pos - 1];
-            --pos;
-        }
-        rep->elements[pos] = st;
-        f.current_size = n + 1;
-        return true;
-    }
-
-    // press: value + changed bit and a press step at 0. release: value bit off, changed bit
-    // on (the last command held it) and a release step at 0. Returns true if it wrote.
-    inline bool ButtonSeh(void* cmd, uint64_t button, bool press, volatile bool& touched) {
-        __try {
-            uintptr_t c = reinterpret_cast<uintptr_t>(cmd);
-            auto* base = *reinterpret_cast<CBaseUserCmdPB**>(c + AntiAim::kCmdBase);
-            if (!base) return false;
-            auto* value   = reinterpret_cast<uint64_t*>(c + AntiAim::kCmdButtonValue);
-            auto* changed = reinterpret_cast<uint64_t*>(c + AntiAim::kCmdButtonChanged);
-            touched = true;
-            if (press) *value |= button; else *value &= ~button;
-            *changed |= button;
-            AddStep(base, button, press, 0.f);
-            if (press && button == AntiAim::IN_ATTACK) {
-                // the shot's history entry: the game sets this when the player clicks
-                auto* pb = reinterpret_cast<CSGOUserCmdPB*>(c + 0x10);
-                if (pb->attack1_start_history_index < 0 && pb->input_history.current_size > 0) {
-                    pb->attack1_start_history_index = 0;
-                    pb->has_bits |= CSGOUSERCMDPB_BITS_ATTACK1_START_HISTORY_INDEX;
-                }
-            }
-            return true;
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            return touched;
-        }
-    }
-
     // ---- per tick state ----
     inline int     g_tick       = -1;
     inline bool    g_pressNow   = false;   // this tick presses attack
@@ -746,23 +676,21 @@ namespace Ragebot {
 
     // Called from hkCreateMove after the original, before anti-aim. Returns true if the
     // command was aimed (silently): the caller then skips the key sync like for silent aim.
-    inline bool OnCreateMove(void* input, void* cmd, bool active) {
-        if (!g_cfg.rage_enabled || !active || AntiAim::g_stop || !input || !cmd) {
+    inline bool OnCreateMove(TickContext& ctx) {
+        UserCmd::Cmd& cmd = ctx.cmd;
+        if (!g_cfg.rage_enabled || !ctx.active || AntiAim::g_stop || !cmd.Ok()) {
             // a press of ours must still be let go, or the server keeps "holding" attack
-            if ((g_pressNow || g_scopeNow) && cmd) {
-                volatile bool t = false;
-                if (g_pressNow) ButtonSeh(cmd, AntiAim::IN_ATTACK, false, t);
-                if (g_scopeNow) ButtonSeh(cmd, AntiAim::IN_ATTACK2, false, t);
-                if (t && input) AntiAim::RefreshCrc(input, cmd);
+            if ((g_pressNow || g_scopeNow) && cmd.cmd) {
+                if (g_pressNow) cmd.Release(UserCmd::IN_ATTACK);
+                if (g_scopeNow) cmd.Release(UserCmd::IN_ATTACK2);
             }
             Reset();
             return false;
         }
-        uintptr_t client_base = Offsets::ClientBase();
-        uintptr_t local = GetLocalPawn(client_base);
-        if (!local || !IsAlive(local)) { Reset(); return false; }
+        uintptr_t local = ctx.pawn;
+        if (!local || !ctx.alive) { Reset(); return false; }
 
-        int tick = AntiAim::CmdTickSeh(cmd);
+        int tick = ctx.tick;
         bool userAttack = false;
         if (tick != g_tick) {
             // ---- new tick: decide ----
@@ -772,11 +700,11 @@ namespace Ragebot {
             if (g_scopeWait > 0) --g_scopeWait;
             g_target = 0;
 
-            uintptr_t weapon = GetActiveWeapon(client_base, local);
-            int def = GetWeaponDefIndex(weapon);
+            uintptr_t weapon = ctx.weapon;
+            int def = ctx.weaponDef;
             if (KeyActive() && IsGunDef(def) && Trace::Ok()) {
-                Vector3 eye  = GetAbsOrigin(local) + Read<Vector3>(local + EO::m_vecViewOffset);
-                Vector3 view = Read<Vector3>(client_base + offsets::client::dwViewAngles);
+                const Vector3& eye  = ctx.eye;
+                const Vector3& view = ctx.view;
                 int traces = 0, reused = 0;
                 Result r = Scan(local, eye, view, traces, reused);
                 InterlockedIncrement(&g_scans);
@@ -801,7 +729,7 @@ namespace Ragebot {
                                 g_scopeNow = true; g_scopeWait = 24;
                                 InterlockedIncrement(&g_scopes);
                             }
-                        } else if (g_cfg.rage_autofire && !g_pressPrev && CanFire(client_base, weapon)) {
+                        } else if (g_cfg.rage_autofire && !g_pressPrev && CanFire(ctx.controller, weapon)) {
                             Vector3 bullet = ang + punch;   // where the bullet really goes (before spread)
                             if (HitChanceOk(weapon, r.pawn, eye, bullet)) {
                                 g_pressNow = true;
@@ -820,27 +748,27 @@ namespace Ragebot {
         }
 
         // ---- every call on this command: apply the decision ----
-        volatile bool touched = false;
-        if (g_scopeNow)                   ButtonSeh(cmd, AntiAim::IN_ATTACK2, true,  touched);
-        else if (g_scopePrev)             ButtonSeh(cmd, AntiAim::IN_ATTACK2, false, touched);
-        if (g_pressNow)                   ButtonSeh(cmd, AntiAim::IN_ATTACK,  true,  touched);
+        // (press / release: value, changed and a step at when = 0, deduplicated, onto a
+        // button-less step when no spare object is left: UserCmd::Cmd::Button)
+        if (g_scopeNow)                   cmd.Press(UserCmd::IN_ATTACK2);
+        else if (g_scopePrev)             cmd.Release(UserCmd::IN_ATTACK2);
+        if (g_pressNow)                   cmd.Press(UserCmd::IN_ATTACK);
         else if (g_pressPrev) {
             // let go, unless the player holds attack themselves
-            if (!Input::Down(VK_LBUTTON)) ButtonSeh(cmd, AntiAim::IN_ATTACK, false, touched);
+            if (!Input::Down(VK_LBUTTON)) cmd.Release(UserCmd::IN_ATTACK);
         }
         // aim every shot: ours, or the player's own click while a target is found
-        userAttack = AntiAim::PressesSeh(cmd, AntiAim::IN_ATTACK);
+        userAttack = cmd.Presses(UserCmd::IN_ATTACK);
         bool aim = g_target != 0 && (g_pressNow || userAttack);
         if (aim) {
-            Vector3 view = Read<Vector3>(client_base + offsets::client::dwViewAngles);
-            float realYaw = 0.f;
-            if (Aimbot::WriteCmdSeh(cmd, g_aimAng, realYaw, touched)) {
-                Aimbot::FixMoveSeh(cmd, realYaw, g_aimAng.y);
-                AntiAim::SaveFake(view.x, view.y, g_aimAng.x, g_aimAng.y);
+            // base + input history angles, mouse deltas stripped, movement rotated back
+            Vector3 real;
+            if (cmd.SetViewAngles(g_aimAng.x, g_aimAng.y, UserCmd::ViewHistory | UserCmd::ViewStrip, &real)) {
+                cmd.FixMovement(real.y, g_aimAng.y);
+                AntiAim::SaveFake(ctx.view.x, ctx.view.y, g_aimAng.x, g_aimAng.y);
                 g_aimNow = true;
             }
         }
-        if (touched) AntiAim::RefreshCrc(input, cmd);
         return aim && g_aimNow;
     }
 

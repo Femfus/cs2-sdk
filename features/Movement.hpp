@@ -6,15 +6,16 @@
 #include "../memory/Memory.hpp"
 #include "../interfaces/CUserCMD.hpp"
 #include "EntityList.hpp"
-#include "AntiAim.hpp"          // RefreshCrc
 #include "../engine/Trace.hpp"
+#include "../engine/UserCmd.hpp"
+#include "../engine/TickContext.hpp"
 
 // Bunny hop (ROADMAP R3): edits the jump button in the command being sent.
 //
 // Runs on the game thread right after the original CreateMove has built the command.
 // While the bhop key is held: on the ground the command presses jump, in the air it
 // lets go of jump, so every landing is a fresh press. When the landing is predicted
-// inside the coming tick, the press goes into that air tick instead (see ApplySeh). Nothing global is written: the
+// inside the coming tick, the press goes into that air tick instead (see Apply). Nothing global is written: the
 // edit only lives in this one command, so opening the menu, alt-tab or eject need no
 // clean-up (the next command is the game's own again).
 namespace Movement {
@@ -22,12 +23,7 @@ namespace Movement {
     inline uintptr_t m_fFlags     = 0x3F4;  // C_BaseEntity, uint32 (schema-resolved)
     constexpr uint32_t FL_ONGROUND = 1u << 0;
 
-    constexpr uint64_t IN_JUMP = 1ull << 1;
-
-    // ---- CUserCmd (verified, see hooks/CreateMove.hpp) ----
-    constexpr size_t kCmdBase          = 0x10 + offsetof(CSGOUserCmdPB, base);
-    constexpr size_t kCmdButtonValue   = 0x60;   // buttons held
-    constexpr size_t kCmdButtonChanged = 0x68;   // buttons that changed since the last command
+    constexpr uint64_t IN_JUMP = UserCmd::IN_JUMP;
 
     // Set from Present each frame: game focused and menu closed.
     inline volatile bool g_active = false;
@@ -69,87 +65,6 @@ namespace Movement {
         return (Read<uint32_t>(pawn + m_fFlags) & FL_ONGROUND) != 0;
     }
 
-    // ---- subtick steps ----
-    // Measured in game: the movement code starts each tick with the buttons of the
-    // previous command and only changes them at the command's subtick steps. Setting
-    // IN_JUMP in the button state alone therefore jumped one tick late every time (the
-    // first grounded tick starts with jump up and has no step that presses it). A press
-    // step at the start of the tick makes the jump happen on the landing tick itself.
-    //
-    // The step list is a protobuf RepeatedPtrField: Clear() keeps the message objects
-    // (allocated_size) and only resets current_size, so a spare one can be reused
-    // without allocating. If there is no spare, only the button state is set (the jump
-    // then comes one tick later). The game rebuilds the list on every call, so the step
-    // is added again each time.
-    inline bool AddJumpStep(CBaseUserCmdPB* base) {
-        auto& f = base->subtick_moves;
-        auto* rep = f.rep;
-        int n = f.current_size;
-        if (n < 0 || n > 64) return false;
-        for (int i = 0; i < n; ++i) {
-            CSubtickMoveStep* st = rep ? rep->elements[i] : nullptr;
-            if (st && st->button == IN_JUMP && st->pressed) return true;   // the game's own press
-        }
-        if (!rep || n >= rep->allocated_size || n >= f.total_size) return false;
-        CSubtickMoveStep* st = rep->elements[n];
-        if (!st) return false;
-        st->has_bits = CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED | CSUBTICKMOVESTEP_BITS_WHEN;
-        st->button  = IN_JUMP;
-        st->pressed = true;
-        st->when    = 0.f;
-        st->analog_forward_delta = st->analog_left_delta = 0.f;
-        st->pitch_delta = st->yaw_delta = 0.f;
-        // steps are in time order: move it to the front
-        for (int i = n; i > 0; --i) rep->elements[i] = rep->elements[i - 1];
-        rep->elements[0] = st;
-        f.current_size = n + 1;
-        return true;
-    }
-
-    // A jump step (press or release) at `when` (fraction of the tick), kept in time order.
-    inline bool AddStep(CBaseUserCmdPB* base, bool pressed, float when) {
-        auto& f = base->subtick_moves;
-        auto* rep = f.rep;
-        int n = f.current_size;
-        if (!rep || n < 0 || n > 64 || n >= rep->allocated_size || n >= f.total_size) return false;
-        CSubtickMoveStep* st = rep->elements[n];
-        if (!st) return false;
-        st->has_bits = CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED | CSUBTICKMOVESTEP_BITS_WHEN;
-        st->button  = IN_JUMP;
-        st->pressed = pressed;
-        st->when    = when;
-        st->analog_forward_delta = st->analog_left_delta = 0.f;
-        st->pitch_delta = st->yaw_delta = 0.f;
-        int pos = n;
-        while (pos > 0 && rep->elements[pos - 1] && rep->elements[pos - 1]->when > when) {
-            rep->elements[pos] = rep->elements[pos - 1];
-            --pos;
-        }
-        rep->elements[pos] = st;
-        f.current_size = n + 1;
-        return true;
-    }
-
-    // In the air: drop jump steps the game added. A press while airborne is used up in
-    // the air and, with the key held, the landing would never see a fresh press
-    // (measured: pressing in the last air tick stopped the bhop for good).
-    inline void RemoveJumpSteps(CBaseUserCmdPB* base) {
-        auto& f = base->subtick_moves;
-        auto* rep = f.rep;
-        int n = f.current_size;
-        if (!rep || n <= 0 || n > 64) return;
-        CSubtickMoveStep* removed[64]; int nr = 0, w = 0;
-        for (int i = 0; i < n; ++i) {
-            CSubtickMoveStep* st = rep->elements[i];
-            if (st && st->button == IN_JUMP) removed[nr++] = st;
-            else rep->elements[w++] = st;
-        }
-        if (!nr) return;
-        // keep the removed objects allocated behind the live ones, so nothing leaks
-        for (int i = 0; i < nr; ++i) rep->elements[w + i] = removed[i];
-        f.current_size = w;
-    }
-
     // One decision per tick. CreateMove also runs on frames inside a tick (same command,
     // same client_tick), and the client predicts the partial tick in between: right after
     // the press the pawn already reads as airborne. Deciding again on those calls would
@@ -174,93 +89,83 @@ namespace Movement {
     inline float g_when = 0.f;
     inline bool  g_airPressed = false;   // last tick pressed in the air for a predicted landing
 
-    // True if the game's own command has a jump press step (a fresh key press this tick).
-    inline bool HasJumpPress(CBaseUserCmdPB* base) {
-        auto& f = base->subtick_moves;
-        int n = f.current_size;
-        if (!f.rep || n <= 0 || n > 64) return false;
-        for (int i = 0; i < n; ++i) {
-            CSubtickMoveStep* st = f.rep->elements[i];
-            if (st && st->button == IN_JUMP && st->pressed) return true;
-        }
-        return false;
-    }
-
-    // Writes the jump decision into the finished command. Returns true if it edited it,
-    // including a fault after the first write (the CRC must be refreshed either way).
-    inline bool ApplySeh(void* cmd, uintptr_t pawn) {
-        volatile bool touched = false;
-        __try {
-            uintptr_t c = reinterpret_cast<uintptr_t>(cmd);
-            auto* base = *reinterpret_cast<CBaseUserCmdPB**>(c + kCmdBase);
-            if (!base) return false;
-            if (base->client_tick != g_tick) {
-                // First tick after bhop was idle (menu just closed, window refocused) with the
-                // key already held: the last command was the game's own and held jump, so a
-                // press step is no new press. Measured before this: closing the menu with
-                // space held left the player standing (a press step every tick, no jump)
-                // until the key was let go. A release + press step at the same time did not
-                // help reliably either (one of three tries stayed on the ground), so jump is
-                // let go for this one tick and pressed on the next (measured: 4 of 4 menu
-                // closes jumped 2 ticks later).
-                bool heldBefore = g_tick < 0 &&
-                    (*reinterpret_cast<uint64_t*>(c + kCmdButtonValue) & IN_JUMP) && !HasJumpPress(base);
-                g_tick = base->client_tick;
-                if (heldBefore) {
+    // Writes the jump decision into the finished command.
+    inline void Apply(TickContext& ctx) {
+        UserCmd::Cmd& cmd = ctx.cmd;
+        if (ctx.tick < 0) return;   // no readable command
+        if (ctx.tick != g_tick) {
+            // First tick after bhop was idle (menu just closed, window refocused) with the
+            // key already held: the last command was the game's own and held jump, so a
+            // press step is no new press. Measured before this: closing the menu with
+            // space held left the player standing (a press step every tick, no jump)
+            // until the key was let go. A release + press step at the same time did not
+            // help reliably either (one of three tries stayed on the ground), so jump is
+            // let go for this one tick and pressed on the next (measured: 4 of 4 menu
+            // closes jumped 2 ticks later).
+            bool heldBefore = g_tick < 0 && (cmd.Buttons() & IN_JUMP) && !cmd.HasStep(IN_JUMP, true);
+            g_tick = ctx.tick;
+            if (heldBefore) {
+                g_mode = Release;
+                g_airPressed = false;
+            } else if (OnGround(ctx.pawn)) {
+                g_mode = g_airPressed ? Repress : PressGround;
+                g_airPressed = false;
+            } else {
+                float f = PredictLandFrac(ctx.pawn);
+                if (f >= 0.f && f < 0.9f) {
+                    g_mode = PressAir;
+                    g_when = f - 0.1f < 0.f ? 0.f : (f - 0.1f > 0.99f ? 0.99f : f - 0.1f);
+                    g_airPressed = true;
+                } else {
                     g_mode = Release;
                     g_airPressed = false;
-                } else if (OnGround(pawn)) {
-                    g_mode = g_airPressed ? Repress : PressGround;
-                    g_airPressed = false;
-                } else {
-                    float f = PredictLandFrac(pawn);
-                    if (f >= 0.f && f < 0.9f) {
-                        g_mode = PressAir;
-                        g_when = f - 0.1f < 0.f ? 0.f : (f - 0.1f > 0.99f ? 0.99f : f - 0.1f);
-                        g_airPressed = true;
-                    } else {
-                        g_mode = Release;
-                        g_airPressed = false;
-                    }
                 }
-                bool press = g_mode != Release;
-                if (press && !g_press) ++g_jumps;
-                g_press = press;
             }
-            // The protobuf copy (buttons_pb) is still empty at this point: the game fills
-            // it from these two fields when it serialises the command.
-            auto* value   = reinterpret_cast<uint64_t*>(c + kCmdButtonValue);
-            auto* changed = reinterpret_cast<uint64_t*>(c + kCmdButtonChanged);
-            touched = true;
-            if (g_press) {
-                *value   |= IN_JUMP;
-                *changed |= IN_JUMP;
-            } else {
-                *value   &= ~IN_JUMP;
-                *changed &= ~IN_JUMP;
-            }
-            switch (g_mode) {
-                case PressGround: AddJumpStep(base); break;
-                case PressAir:    RemoveJumpSteps(base); AddStep(base, true, g_when); break;
-                case Repress:     RemoveJumpSteps(base); AddStep(base, false, 0.f); AddStep(base, true, 0.f); break;
-                default:          RemoveJumpSteps(base); break;
-            }
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            return touched;
+            bool press = g_mode != Release;
+            if (press && !g_press) ++g_jumps;
+            g_press = press;
         }
-        return true;
+        // The button state: held + changed on a press tick, neither otherwise.
+        cmd.SetButtonBits(IN_JUMP, g_press, g_press);
+        // Subtick steps. Measured in game: the movement code starts each tick with the
+        // buttons of the previous command and only changes them at the command's subtick
+        // steps. Setting IN_JUMP in the button state alone therefore jumped one tick late
+        // every time (the first grounded tick starts with jump up and has no step that
+        // presses it). A press step at the start of the tick makes the jump happen on the
+        // landing tick itself. It comes from a spare step object (UserCmd::Raw::AddStep);
+        // if there is none, only the button state is set (the jump then comes one tick
+        // later). The game rebuilds the list on every call, so the step is added each time.
+        //
+        // In the air the jump steps the game added are dropped: a press while airborne is
+        // used up in the air and, with the key held, the landing would never see a fresh
+        // press (measured: pressing in the last air tick stopped the bhop for good).
+        switch (g_mode) {
+            case PressGround:   // the game's own press counts; else one at the very front (when = 0)
+                cmd.AddStep(IN_JUMP, true, 0.f, UserCmd::StepDedupe | UserCmd::StepFront);
+                break;
+            case PressAir:
+                cmd.RemoveSteps(IN_JUMP);
+                cmd.AddStep(IN_JUMP, true, g_when);
+                break;
+            case Repress:
+                cmd.RemoveSteps(IN_JUMP);
+                cmd.AddStep(IN_JUMP, false, 0.f);
+                cmd.AddStep(IN_JUMP, true, 0.f);
+                break;
+            default:
+                cmd.RemoveSteps(IN_JUMP);
+                break;
+        }
     }
 
-    // Called from hkCreateMove after the original, before aimbot / anti-aim (they refresh
-    // the CRC again if they edit the command too).
-    inline void OnCreateMove(void* input, void* cmd, bool active) {
-        if (!g_cfg.bhop_enabled || !active || !input || !cmd || !(Input::Down(g_cfg.bhop_key) || g_testHold)) {
+    // Called from hkCreateMove after the original, before aimbot / anti-aim (the CRC is
+    // refreshed once at the end of hkCreateMove).
+    inline void OnCreateMove(TickContext& ctx) {
+        if (!g_cfg.bhop_enabled || !ctx.active || !ctx.cmd.Ok() || !(Input::Down(g_cfg.bhop_key) || g_testHold)) {
             g_tick = -1; g_press = false; g_airPressed = false;   // the game's own command goes out untouched
             return;
         }
-        uintptr_t pawn = GetLocalPawn(Offsets::ClientBase());
-        if (!pawn || !IsAlive(pawn)) return;
-
-        if (ApplySeh(cmd, pawn)) AntiAim::RefreshCrc(input, cmd);
+        if (!ctx.pawn || !ctx.alive) return;
+        Apply(ctx);
     }
 }

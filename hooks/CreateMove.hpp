@@ -18,23 +18,10 @@
 
 // CCSGOInput::CreateMove (client.dll, verified on the 2026-11 build):
 //   void* CreateMove(CCSGOInput* input, int slot, CUserCmd* cmd)
-// Runs once per game tick on the game thread. Features that must act per tick
-// (bhop, aimbot, anti-aim, later strafe) hook in here instead of Present.
-//
-// CUserCmd layout (checked against the binary's own field accesses):
-//   +0x10 CSGOUserCmdPB  (has_bits @+0x20, input_history @+0x28, base @+0x40)
-//   +0x58 CInButtonState (value @+0x60, changed @+0x68, scroll @+0x70)
-namespace CUserCmdLayout {
-    constexpr size_t kCsgoCmd       = 0x10;
-    constexpr size_t kButtonValue   = 0x60;
-    constexpr size_t kButtonChanged = 0x68;
-    constexpr size_t kButtonScroll  = 0x70;
-}
-static_assert(offsetof(CSGOUserCmdPB, has_bits) == 0x10, "CSGOUserCmdPB layout changed");
-static_assert(offsetof(CSGOUserCmdPB, base) == 0x30, "CSGOUserCmdPB layout changed");
-static_assert(offsetof(CSGOUserCmdPB, attack1_start_history_index) == 0x3C, "CSGOUserCmdPB layout changed");
-static_assert(offsetof(CBaseUserCmdPB, buttons_pb) == 0x38, "CBaseUserCmdPB layout changed");
-static_assert(offsetof(CBaseUserCmdPB, viewangles) == 0x40, "CBaseUserCmdPB layout changed");
+// Runs once per game tick on the game thread, and again on every frame inside the tick
+// on the same command. Features that must act per tick (bhop, aimbot, anti-aim, later
+// strafe) hook in here instead of Present. The command layout and every edit of it:
+// engine/UserCmd.hpp; what the features get per call: engine/TickContext.hpp (O3).
 
 namespace CreateMove {
 
@@ -59,44 +46,49 @@ namespace CreateMove {
         int64_t t0 = pzTick ? Profile::Now() : 0;
         int64_t pre = pzTick ? Profile::Now() - t0 : 0;
         void* ret = oCreateMove(input, slot, cmd);
-        AntiAim::FixStaleCmd(Offsets::ClientBase(), input, cmd);   // command started from the last fake angles
         int64_t t1 = pzTick ? Profile::Now() : 0;
+
+        // One context for the whole call (ROADMAP O3): local player, eye, view, weapon,
+        // tick and the command, read once here instead of by each feature.
+        // g_active (menu closed + focused) is refreshed by Present, which may stop while the
+        // game keeps ticking (minimized): check focus here too.
+        // A test run (tests/) drives the game from a shell: it runs unfocused too.
         static int s_lastTick = -1;
         TickContext ctx;
         ctx.Build(input, cmd, (Movement::g_active && Input::Focused()) || Tests::Active(), s_lastTick);
-        Tests::PreCmd(ctx);   // keys a test run holds, before any feature reads the command
-        // Post-original: edit the finished command (buttons, angles, movement); each
-        // feature that edits it refreshes the CRC, so the last edit is always covered.
+        AntiAim::FixStaleCmd(ctx);   // command started from the last fake angles
+        Tests::PreCmd(ctx);          // keys a test run holds, before any feature reads the command
+
+        // Post-original: edit the finished command (buttons, angles, movement) through
+        // ctx.cmd; the CRC is refreshed once at the end (ctx.cmd.Finish).
         // Bhop first: it only touches the jump button, which anti-aim's movement fix keeps.
         // Aimbot before anti-aim: anti-aim skips ticks where attack is pressed, so shots keep the aim.
-        // g_active (menu closed + focused) is refreshed by Present, which may stop while the
-        // game keeps ticking (minimized): check focus here too
-        // A test run (tests/) drives the game from a shell: it runs unfocused too.
-        bool active = (Movement::g_active && Input::Focused()) || Tests::Active();
-        { Profile::Scope z(pzBhop); Movement::OnCreateMove(input, cmd, active); }
+        { Profile::Scope z(pzBhop); Movement::OnCreateMove(ctx); }
         bool silentAimed = false;
         // Ragebot (when enabled) instead of the legit aimbot: Aimbot::Allowed is false then.
         {
             Profile::Scope z(pzRage);
             int64_t r0 = Tests::Active() ? Profile::Now() : 0;
-            silentAimed = Ragebot::OnCreateMove(input, cmd, active);
+            silentAimed = Ragebot::OnCreateMove(ctx);
             if (r0) Tests::AddRageCost(Profile::Now() - r0);
         }
         // tests: shot log + the running scenario's step (after the ragebot decided)
         Tests::OnCreateMove(ctx);
         Tests::ApplyCmd(ctx);
         if (!g_cfg.rage_enabled)
-        { Profile::Scope z(pzAim); silentAimed = Aimbot::OnCreateMove(input, cmd, active) && g_cfg.aimbot_silent; }
+        { Profile::Scope z(pzAim); silentAimed = Aimbot::OnCreateMove(ctx) && g_cfg.aimbot_silent; }
         {
             Profile::Scope z(pzAA);
-            if (active) AntiAim::Run(input, cmd);
+            if (ctx.active) AntiAim::Run(ctx);
             else AntiAim::g_active = false;
             // movement keys not rotated this tick: undo the last rotated command's keys
-            if (!silentAimed && !AntiAim::g_active) AntiAim::SyncKeys(input, cmd);
+            if (!silentAimed && !AntiAim::g_active) ctx.cmd.SyncKeys();
         }
+        // One CRC refresh for every edit above. Each edit sets the dirty flag before its
+        // first write, so an edit a fault cut short is covered too.
+        ctx.cmd.Finish();
         // Line-of-sight for ESP / aimbot: the engine trace must run on the game thread.
-        { Profile::Scope z(pzVis); Visibility::Update(); }
-        ctx.cmd.Finish();   // the CRC, if the context's own edits (tests) changed the command
+        { Profile::Scope z(pzVis); Visibility::Update(ctx); }
         if (pzTick) pzTick->Add(pre + (Profile::Now() - t1), true);
         return ret;
     }

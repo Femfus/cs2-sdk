@@ -337,7 +337,9 @@ namespace UserCmd {
         // value says "back". Measured with W held for 0.7 s: Backward, Jitter 40 and 180 and
         // Spin 45 walk 157-169 units straight ahead with sv_quantize_movement_input 1, like
         // anti-aim off. With 0, Spin is still about 10 deg off (the analog value seems to
-        // carry over from the previous command's frame); jitter is fine.
+        // carry over from the previous command's frame); jitter is fine. (tests/run.py
+        // antiaim checks this.) The player standing still with yaw Backward was a different
+        // bug: fake angles leaking into the camera, see AntiAim::RestoreView.
         inline void FixMovement(uintptr_t c, CBaseUserCmdPB* base, float realYaw, float sentYaw) {
             float delta = (sentYaw - realYaw) * (3.14159265f / 180.f);
             Rot r{ cosf(delta), sinf(delta) };

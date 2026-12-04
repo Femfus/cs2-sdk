@@ -11,6 +11,7 @@
 #include "Skeleton.hpp"
 #include "Ragebot.hpp"
 #include "../engine/Visibility.hpp"
+#include "../engine/TickContext.hpp"
 
 // Shot log: every ragebot attack press, resolved to hit / miss, with a best-effort miss
 // reason. Used by the in-game tests (tests/), reusable for hit markers / "body aim after
@@ -160,8 +161,10 @@ namespace ShotLog {
         else                                                       s.reason = RUnknown;
     }
 
-    // Once per tick, after Ragebot::OnCreateMove. `tick` = the command's client_tick.
-    inline void Tick(int tick, uintptr_t client_base, uintptr_t local) {
+    // Once per tick, after Ragebot::OnCreateMove.
+    inline void Tick(const TickContext& ctx) {
+        int tick = ctx.tick;
+        uintptr_t client_base = ctx.client, local = ctx.pawn;
         if (!g_enabled || tick == g_lastTick || !local) return;
         int dt = g_lastTick >= 0 ? tick - g_lastTick : 1;
         if (dt <= 0 || dt > 64) dt = 1;
@@ -203,7 +206,7 @@ namespace ShotLog {
                 s.centreAim = LineHits(s.in.pawn, s.in.eye, s.in.ang, range);
                 // exact hit chance along the bullet's real direction (sent + punch); this
                 // also refreshes the weapon's spread / inaccuracy
-                uintptr_t w = GetActiveWeapon(client_base, local);
+                uintptr_t w = ctx.weapon;
                 int hcSave = Ragebot::g_hc;
                 s.hc = -1;
                 if (w && s.in.pawn) {
@@ -217,7 +220,7 @@ namespace ShotLog {
         }
 
         // fired? the weapon's next attack tick moved forward
-        uintptr_t w = GetActiveWeapon(client_base, local);
+        uintptr_t w = ctx.weapon;
         int na = (w && m_nNextPrimaryAttackTick) ? Read<int32_t>(w + m_nNextPrimaryAttackTick) : 0;
         bool firedNow = w && w == g_lastWeapon && na > g_lastNextAttack;
         g_lastWeapon = w; g_lastNextAttack = na;

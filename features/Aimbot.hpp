@@ -9,7 +9,9 @@
 #include "EntityList.hpp"
 #include "Skeleton.hpp"
 #include "EntityCache.hpp"
-#include "AntiAim.hpp"          // RefreshCrc, FixMovement, StripViewDeltas, Normalize
+#include "AntiAim.hpp"          // SaveFake, g_stop
+#include "../engine/UserCmd.hpp"
+#include "../engine/TickContext.hpp"
 #include "../engine/Visibility.hpp"
 #include "../input/Input.hpp"
 
@@ -90,16 +92,23 @@ namespace Aimbot {
 
     // cmdAttack: the command being built presses attack. With the default key (left mouse)
     // that is the key too: a tap released before this CreateMove call still fires.
-    inline bool Allowed(uintptr_t client_base, uintptr_t local_pawn, bool cmdAttack = false) {
-        if (!g_cfg.aimbot_enabled || !local_pawn || !IsAlive(local_pawn)) return false;
+    // weaponDef: the active weapon's definition index (read only when needed if < -1).
+    inline bool AllowedFor(uintptr_t client_base, uintptr_t local_pawn, bool alive, int weaponDef, bool cmdAttack) {
+        if (!g_cfg.aimbot_enabled || !local_pawn || !alive) return false;
         if (g_cfg.rage_enabled) return false;   // the ragebot replaces it while on
         bool keyDown = Input::Down(g_cfg.aimbot_key) ||                       // focus-gated
                        (cmdAttack && g_cfg.aimbot_key == VK_LBUTTON && Input::Focused());
         if (!keyDown) return false;
         // don't fight the throw when a grenade is out
-        if (g_cfg.aimbot_no_nade &&
-            IsGrenadeDef(GetWeaponDefIndex(GetActiveWeapon(client_base, local_pawn)))) return false;
+        if (g_cfg.aimbot_no_nade) {
+            if (weaponDef < -1) weaponDef = GetWeaponDefIndex(GetActiveWeapon(client_base, local_pawn));
+            if (IsGrenadeDef(weaponDef)) return false;
+        }
         return true;
+    }
+    // Present fallback (no TickContext there).
+    inline bool Allowed(uintptr_t client_base, uintptr_t local_pawn, bool cmdAttack = false) {
+        return AllowedFor(client_base, local_pawn, local_pawn && IsAlive(local_pawn), -2, cmdAttack);
     }
 
     // ---- debug (read by Debug::Tick) ----
@@ -129,65 +138,20 @@ namespace Aimbot {
         return outSlot != 0;
     }
 
-    // Writes the angles into the base command and every input history entry. `touched` is
-    // set before the first write, so a fault halfway still gets the CRC refreshed.
-    inline bool WriteCmdSeh(void* cmd, const Vector3& ang, float& realYawOut, volatile bool& touched) {
-        __try {
-            uintptr_t c = reinterpret_cast<uintptr_t>(cmd);
-            auto* pb   = reinterpret_cast<CSGOUserCmdPB*>(c + 0x10);
-            auto* base = pb->base;
-            if (!base || !base->viewangles) return false;
-            touched = true;
-
-            realYawOut = base->viewangles->y;
-            base->viewangles->x = ang.x;
-            base->viewangles->y = ang.y;
-            base->viewangles->has_bits |= CMSGQANGLE_BITS_X | CMSGQANGLE_BITS_Y;
-            base->has_bits |= CBASEUSERCMDPB_BITS_VIEWANGLES;
-
-            int n = pb->input_history.current_size;
-            auto* rep = pb->input_history.rep;
-            if (rep && n > 0 && n <= 64) {
-                for (int i = 0; i < n; ++i) {
-                    CSGOInputHistoryEntryPB* e = rep->elements[i];
-                    if (!e || !e->view_angles) continue;
-                    e->view_angles->x = ang.x;
-                    e->view_angles->y = ang.y;
-                    e->view_angles->has_bits |= CMSGQANGLE_BITS_X | CMSGQANGLE_BITS_Y;
-                    e->has_bits |= CSGOINPUTHISTORYENTRYPB_BITS_VIEW_ANGLES;
-                }
-            }
-            // the subtick mouse deltas would otherwise re-add the pre-aim movement
-            AntiAim::StripViewDeltas(base);
-            return true;
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            return false;
-        }
-    }
-
-    inline void FixMoveSeh(void* cmd, float realYaw, float sentYaw) {
-        __try {
-            auto* base = *reinterpret_cast<CBaseUserCmdPB**>(reinterpret_cast<uintptr_t>(cmd) + AntiAim::kCmdBase);
-            if (base) AntiAim::FixMovement(cmd, base, realYaw, sentYaw);
-        } __except (EXCEPTION_EXECUTE_HANDLER) {}
-    }
-
     // Called from hkCreateMove after the original (game thread). Returns true if it aimed.
-    inline bool OnCreateMove(void* input, void* cmd, bool active) {
+    inline bool OnCreateMove(TickContext& ctx) {
         g_target = 0;
-        if (!active || AntiAim::g_stop || !input || !cmd) return false;
-        uintptr_t client_base = Offsets::ClientBase();
-        uintptr_t local_pawn  = GetLocalPawn(client_base);
+        if (!ctx.active || AntiAim::g_stop || !ctx.cmd.Ok()) return false;
         // a click pressed and released inside one tick is only in the subtick steps
-        bool attacking = AntiAim::PressesSeh(cmd, AntiAim::IN_ATTACK);
-        if (!Allowed(client_base, local_pawn, attacking)) return false;
+        bool attacking = ctx.cmd.Presses(UserCmd::IN_ATTACK);
+        if (!AllowedFor(ctx.client, ctx.pawn, ctx.alive, ctx.weaponDef, attacking)) return false;
         if (g_cfg.aimbot_silent && !attacking) return false;   // silent only touches shots
 
-        Vector3 cam  = GetAbsOrigin(local_pawn) + Read<Vector3>(local_pawn + EO::m_vecViewOffset);
-        Vector3 view = Read<Vector3>(client_base + offsets::client::dwViewAngles);
+        const Vector3& cam  = ctx.eye;
+        const Vector3& view = ctx.view;
 
         Vector3 target; int slot = 0;
-        if (!PickTarget(local_pawn, cam, view, target, slot)) return false;
+        if (!PickTarget(ctx.pawn, cam, view, target, slot)) return false;
 
         Vector3 aim = target;
         if (!g_cfg.aimbot_silent) {
@@ -208,15 +172,12 @@ namespace Aimbot {
         }
         if (!Clamp(aim)) return false;
 
-        float realYaw = 0.f;
-        volatile bool touched = false;
-        if (!WriteCmdSeh(cmd, aim, realYaw, touched)) {
-            if (touched) AntiAim::RefreshCrc(input, cmd);
-            return false;
-        }
-        if (g_cfg.aimbot_silent) { FixMoveSeh(cmd, realYaw, aim.y); AntiAim::SaveFake(view.x, view.y, aim.x, aim.y); }
-        else                     Write<Vector3>(client_base + offsets::client::dwViewAngles, aim);
-        AntiAim::RefreshCrc(input, cmd);
+        // base + every input history entry (the server uses those for subtick shots), the
+        // subtick mouse deltas stripped (they would re-add the pre-aim movement)
+        Vector3 real;
+        if (!ctx.cmd.SetViewAngles(aim.x, aim.y, UserCmd::ViewHistory | UserCmd::ViewStrip, &real)) return false;
+        if (g_cfg.aimbot_silent) { ctx.cmd.FixMovement(real.y, aim.y); AntiAim::SaveFake(view.x, view.y, aim.x, aim.y); }
+        else                     Write<Vector3>(ctx.client + offsets::client::dwViewAngles, aim);
 
         g_target = slot;
         InterlockedIncrement(&g_aimTicks);

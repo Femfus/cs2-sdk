@@ -281,7 +281,7 @@ namespace Tests {
         int tick = ctx.tick;
         uintptr_t client = ctx.client;
         uintptr_t local  = ctx.pawn;
-        ShotLog::Tick(tick, client, local);
+        ShotLog::Tick(ctx);
 
         std::string req;
         AcquireSRWLockExclusive(&g_reqLock);
