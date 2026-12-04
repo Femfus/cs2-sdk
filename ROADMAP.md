@@ -371,9 +371,18 @@ before planning those. Signatures named below all still match the current build.
     are in; a magenta dot shows the last aim point (debug builds).
   - Done since: the `TEMPLOG` shot line is gone; a profile key that isn't one of the menu's
     6 choices is reset to "Always" on load.
-  - **To do before ticking it:** test in game (shot timing per weapon, release on semi-autos,
-    auto-scope, the resumed scan finding partly covered players) and measure the
-    `ragebot` profiler zone with several enemies.
+  - **First look in game (2026-12-04, Nuke, offline bots, a few minutes only):** the
+    budget holds (`traces` never above 6), centres are reused from the visibility check
+    (`reused=1 traces=0` on a bot in the open), a close bot died to a silent headshot with
+    the AK. Profiler `ragebot`: avg 12-16 us, max 118-134 us per tick (more than the
+    estimate: the traces cost more than 10 us there, plus the hit chance on firing ticks).
+    **Found:** at ~1,200 units the AK sprayed 126 shots at a bot's head without a hit: the
+    ragebot has no recoil compensation, so after the first shot of a spray the bullets
+    climb above the head. Needs recoil compensation (aim angle minus the aim punch x
+    `weapon_recoil_scale`), and the hit chance should then include the punch.
+  - **To do before ticking it:** recoil compensation (above), then test in game properly
+    (shot timing per weapon, release on semi-autos, auto-scope, partly covered players,
+    FOV 180 behind you, menu open, anti-aim/bhop together).
 - [ ] Autowall / penetration (`HANDLEBULLETPENETRATION_PATTERN`) and minimum damage, with an override key [R2, R6]
 - [~] **Hit chance** (spread simulation from the weapon's inaccuracy). Written 2026-12-04, not tested in game.
   - **Design:** before autofire presses attack, simulate 128 bullets around the aim angle
@@ -395,8 +404,12 @@ before planning those. Signatures named below all still match the current build.
     chance stays off for that weapon. The same offsets were checked offline in the vtables
     of C_CSWeaponBase, C_CSWeaponBaseGun and several guns. If anything is missing it fails
     open (shots allowed, one warning in the log).
-  - **Unverified:** everything in game: the getters' values (standing / moving / scoped /
-    crouched), that the % matches what lands, the revolver and Negev special cases (which
+  - **Seen in game (short):** the offsets resolved at load (`GetSpread vtable+0xBD0
+    GetInaccuracy vtable+0xCF8`), the vtable check passed for the AK, USP-S and Deagle (no
+    warning), and the AK standing at a head ~1,200 units away gave 55-61 %, the Deagle 82 %:
+    plausible numbers. Shots were held back as expected around the 60 % line.
+  - **Unverified:** the getters' values in other states (moving / scoped / crouched), that
+    the % matches what lands (can't be judged until recoil is compensated), the revolver and Negev special cases (which
     item each check is for was inferred from CS:GO's source), and the cost (estimated 5-30
     us on ticks the weapon can fire). Not modelled: recoil (the ragebot has no recoil
     compensation yet, so spraying misses after the first shots), shotgun pellet patterns,
