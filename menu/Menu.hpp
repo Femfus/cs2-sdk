@@ -214,6 +214,9 @@ namespace Menu {
         ImGui::Combo("Auto-stop", &g_cfg.rage_autostop, Ragebot::kStopNames);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Stops you when running is what holds the shot back. Quick: just slow enough to be accurate. Full: to a standstill.");
+        ImGui::Checkbox("Slow walk", &g_cfg.rage_slowwalk);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("While a target is in sight and you hold a movement key, keeps you slow enough to shoot accurately without stopping.");
         ImGui::Checkbox("Autowall", &g_cfg.rage_autowall);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Also shoots through walls when the predicted damage reaches the minimum damage.");

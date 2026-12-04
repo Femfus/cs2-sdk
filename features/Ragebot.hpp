@@ -100,6 +100,15 @@
 //      Worst case per tick: kTraceBudget trace units (e.g. 2 traces + 2 autowall calls)
 //      + the sticky point (1 trace + 1 autowall call).
 //
+//   6. Shot-tick accuracy, jump shots, slow walk (PredictAcc, PlanMove; details there). The
+//      hit chance uses the inaccuracy the server will see on the shot tick (after this
+//      command's move: speed, vz, in-air penalty floor), not GetInaccuracy's last-tick value.
+//      A tick that presses jump or lands never fires. In the air the auto-stop counter-
+//      strafes before the apex window when a shot there can pass (scoped SSG 08). Slow walk
+//      (rage_slowwalk) keeps the player under 0.30 x max speed while a target is in sight.
+//      A point failing the hit chance falls back to the best other hitbox (BetterPoint).
+//      Prediction unavailable (schema / vdata checks): GetInaccuracy as before, one line.
+//
 // Hook points: VisibleDamageOk / WallDamageOk (minimum damage, autowall) and
 // HitChanceOk (spread simulation against the target's hitbox capsules, below).
 namespace Ragebot {
@@ -138,6 +147,14 @@ namespace Ragebot {
     inline uintptr_t m_weaponMode             = 0;   // C_CSWeaponBase, int32 (0 primary, 1 secondary)
     inline uintptr_t m_flRecoilIndex          = 0;   // C_CSWeaponBase, float
     inline uintptr_t m_flMaxSpeed             = 0;   // CCSWeaponBaseVData, CFiringModeFloat (2 floats, by m_weaponMode)
+    // shot-tick accuracy (optional: m_fAccuracyPenalty missing = the penalty is taken as
+    // inaccuracy - move - air; m_bIsWalking missing = never walking, the steeper curve)
+    inline uintptr_t m_fAccuracyPenalty       = 0;   // C_CSWeaponBase, float
+    inline uintptr_t m_bIsWalking             = 0;   // C_CSPlayerPawn, bool
+    // CCSWeaponBaseVData (required for the prediction: any missing = prediction off)
+    inline uintptr_t vd_spread = 0, vd_stand = 0, vd_jump = 0, vd_land = 0, vd_move = 0;   // CFiringModeFloat
+    inline uintptr_t vd_jumpInit = 0, vd_jumpApex = 0;                                       // float
+    inline bool      g_predFail = false;   // shot-tick prediction can't work in this build: old behaviour
 
     // Hit chance: the weapon's own spread getters, as virtual calls. Found at load from
     // the client's fire code, which reads them right before FX_FireBullets (client+0x80366B
@@ -214,6 +231,32 @@ namespace Ragebot {
         else     Log::Ok("[ragebot] auto-stop: CCSWeaponBaseVData::m_flMaxSpeed = 0x%X (GetMaxSpeed checked on the first weapon)",
                          (unsigned)m_flMaxSpeed);
 
+        // Shot-tick accuracy (PredictAcc): the vdata accuracy numbers, the penalty and the
+        // walking flag. The weapon -> vdata pointer comes from GetSpread's own body and is
+        // checked per weapon against GetSpread / GetMaxSpeed (AccVData). Missing: the hit
+        // chance uses GetInaccuracy as it is (the old behaviour), one line.
+        m_fAccuracyPenalty = FindField(cswb, 2, "m_fAccuracyPenalty");
+        m_bIsWalking       = FindField(pawn, 2, "m_bIsWalking");
+        auto vdf = [](const char* f) -> uintptr_t {
+            int32_t o = Schema::Offset("CCSWeaponBaseVData", f);
+            return (o > 0 && o < 0x10000) ? (uintptr_t)o : 0;
+        };
+        vd_spread   = vdf("m_flSpread");
+        vd_stand    = vdf("m_flInaccuracyStand");
+        vd_jump     = vdf("m_flInaccuracyJump");
+        vd_land     = vdf("m_flInaccuracyLand");
+        vd_move     = vdf("m_flInaccuracyMove");
+        vd_jumpInit = vdf("m_flInaccuracyJumpInitial");
+        vd_jumpApex = vdf("m_flInaccuracyJumpApex");
+        const char* pwhy = g_stopFail ? "GetInaccuracy / max speed unavailable"
+                         : (!vd_spread || !vd_stand || !vd_jump || !vd_land || !vd_move || !vd_jumpInit || !vd_jumpApex)
+                           ? "a CCSWeaponBaseVData accuracy field is missing from the schema" : nullptr;
+        g_predFail = pwhy != nullptr;
+        if (pwhy) Log::Warn("[ragebot] shot-tick accuracy off (hit chance uses GetInaccuracy as is): %s", pwhy);
+        else      Log::Ok("[ragebot] shot-tick accuracy: vdata Stand 0x%X Jump 0x%X Land 0x%X Move 0x%X JumpInitial 0x%X JumpApex 0x%X",
+                          (unsigned)vd_stand, (unsigned)vd_jump, (unsigned)vd_land, (unsigned)vd_move,
+                          (unsigned)vd_jumpInit, (unsigned)vd_jumpApex);
+
         Autowall::Resolve();   // fails closed: the ragebot stays visible-only
     }
 
@@ -254,9 +297,41 @@ namespace Ragebot {
         bool      wall;      // the point was hidden: shot through a wall (autowall)
         float     dmg;       // predicted damage (-1 = not computed: autowall off)
         int       walls;     // penetration records before the target (wall shots)
+        // shot-tick accuracy (Acc below; pred false = GetInaccuracy as is)
+        bool      pred;      // inacc is the predicted shot-tick inaccuracy
+        bool      air;       // airborne after the press tick (a jump shot)
+        float     vz, pvz;   // vertical speed at CreateMove / predicted after the tick
+        float     pmove, pair;   // predicted move / air terms
+        float     pspeed;    // predicted horizontal speed after the tick
+        bool      fallback;  // the first point failed the hit chance: another hitbox's point (BetterPoint)
     };
     inline ShotInfo      g_shot{};
     inline volatile LONG g_shotSeq = 0;
+
+    // ---- shot-tick accuracy (PredictAcc, below) ----
+    // GetInaccuracy at CreateMove describes the state the previous tick left (velocity,
+    // ground, penalty); the server fires after this command's movement. Acc is this tick's
+    // prediction for the shot; HitChanceOk uses `pred` while `ok` (reset every tick).
+    struct Acc {
+        bool      ok;              // predicted for this tick and `weapon`
+        uintptr_t weapon;
+        float     now, move, air;  // GetInaccuracy and its move / air terms at CreateMove
+        float     base;            // now - move - air: accuracy penalty + turning
+        float     pen;             // penalty added on the shot tick (in-air floor)
+        float     pmove, pair;     // predicted move / air terms
+        float     pred;            // predicted inaccuracy (min 1)
+        float     vz, pvz;         // vertical speed now / after this tick
+        float     speed, pspeed;   // horizontal speed now / after this tick
+        float     vmax;            // GetMaxSpeed (accuracy line 0.34 x vmax)
+        float     modelErr;        // |model - game| of the move + air terms now (checks the vdata numbers)
+        bool      airNext;         // airborne after this tick
+        bool      window;          // airborne after this tick with no air term (the apex window)
+    };
+    inline Acc           g_acc{};
+    inline volatile LONG g_tickHeld  = 0;   // shots held because this tick presses jump or lands
+    inline volatile LONG g_airHeld   = 0;   // air shots held (hit chance off, outside the window)
+    inline volatile LONG g_fallbacks = 0;   // shots on another hitbox after the first point failed the hit chance
+    inline volatile LONG g_airStopTicks = 0, g_slowTicks = 0;
 
     // ---- autowall / minimum damage ----
     constexpr int kAwCost    = 2;     // an autowall call counts as this many traces against kTraceBudget
@@ -576,6 +651,7 @@ namespace Ragebot {
             return true;
         }
         if (inacc > 1.f) inacc = 1.f;   // FX_FireBullets: min(inaccuracy, 1)
+        if (g_acc.ok && g_acc.weapon == weapon) inacc = g_acc.pred;   // the shot tick's, not the last tick's
         g_hcSpread = spread; g_hcInacc = inacc;
         return HitChanceWith(weapon, target, eye, angles, spread, inacc, want, full);
     }
@@ -607,6 +683,7 @@ namespace Ragebot {
     constexpr float kQuickMargin = 1.5f;     // Quick stops this far under 0.34 V
     constexpr float kFullGoal    = 1.f;      // Full: counter-strafe down to this speed
     constexpr float kAccurate    = 0.34f;    // GetInaccuracy's RemapValClamped start
+    constexpr float kPredMargin  = 1.f;      // predicted speed this close under the line counts as above
     enum StopState : int { StopIdle = 0, StopCounter, StopHold };
     inline const char* kStopStateNames[] = { "idle", "counter", "hold" };
 
@@ -742,15 +819,20 @@ namespace Ragebot {
         float vmax = 0.f;
         if (!MaxSpeed(weapon, vmax)) return false;
         g_stopVmax = vmax; g_stopThr = kAccurate * vmax;
+        // the speed the shot would see: predicted after this tick's move when available
+        bool pred = g_acc.ok && g_acc.weapon == weapon;
+        float sp = pred ? g_acc.pspeed : g_speed2D;
         // hit chance off: every shot passes, so only the early stop (orNow) above the line
-        if (!(want > 0.f)) return orNow && g_speed2D >= g_stopThr;
-        if (g_speed2D <= g_stopThr) return false;
+        if (!(want > 0.f)) return orNow && sp >= g_stopThr;
+        if (sp <= g_stopThr) return false;
         uintptr_t fSpread = 0, fInacc = 0;
         float spread = 0.f, inacc = 0.f, move = 0.f, air = 0.f;
         if (!HcGetters(weapon, fSpread, fInacc) || !CallGettersSeh(fSpread, fInacc, weapon, spread, inacc, &move, &air) ||
             !std::isfinite(spread) || !std::isfinite(inacc) || !std::isfinite(move) ||
-            spread < 0.f || spread > 1.f || inacc < 0.f || !(move > 0.f))
+            spread < 0.f || spread > 1.f || inacc < 0.f)
             return false;
+        if (pred) { inacc = g_acc.pred; move = g_acc.pmove; }   // the shot tick's terms
+        if (!(move > 0.f)) return false;
         float still = inacc - move;
         if (still < 0.f) still = 0.f;
         if (inacc > 1.f) inacc = 1.f;
@@ -765,12 +847,14 @@ namespace Ragebot {
 
     // Is the player on the ground above the weapon's accuracy line (0.34 x max speed)?
     // With auto-stop on, such a shot is held even when the hit chance passes or is off
-    // (0 %): stop first, press once under the line. Unknown max speed: no.
+    // (0 %): stop first, press once under the line. Unknown max speed: no. With the shot-tick
+    // prediction the speed is the one after this tick's move (1 u/s margin for the model).
     inline bool StopAbove(uintptr_t weapon) {
         if (!g_stopCan || g_stopFail) return false;
         float vmax = 0.f;
         if (!MaxSpeed(weapon, vmax)) return false;
         g_stopVmax = vmax; g_stopThr = kAccurate * vmax;
+        if (g_acc.ok && g_acc.weapon == weapon) return g_acc.pspeed >= g_stopThr - kPredMargin;
         return g_speed2D >= g_stopThr;
     }
 
@@ -816,22 +900,440 @@ namespace Ragebot {
 
     // Every call of a stopping tick, before the aim: the keys against the velocity (or
     // none), relative to the command's view yaw (the real one: nothing has turned it yet).
+    // The movement keys (one of 8 directions) closest to the world direction (wx, wy) for
+    // the view yaw, and their forward / left values.
+    inline uint64_t KeysToward(float wx, float wy, float yaw, float& fwd, float& left) {
+        uint64_t keys = 0;
+        fwd = left = 0.f;
+        float r = yaw * 0.017453292f, c = cosf(r), s = sinf(r);
+        float wf =  wx * c + wy * s;    // along forward (cos, sin)
+        float wl = -wx * s + wy * c;    // along left (-sin, cos)
+        const float k = 0.38268343f;    // sin 22.5 deg: 8 directions
+        if (wf > k)       { keys |= UserCmd::IN_FORWARD;   fwd  =  1.f; }
+        else if (wf < -k) { keys |= UserCmd::IN_BACK;      fwd  = -1.f; }
+        if (wl > k)       { keys |= UserCmd::IN_MOVELEFT;  left =  1.f; }
+        else if (wl < -k) { keys |= UserCmd::IN_MOVERIGHT; left = -1.f; }
+        return keys;
+    }
+
     inline void StopApply(TickContext& ctx) {
         uint64_t keys = 0;
         float fwd = 0.f, left = 0.f;
         if (g_stopState == StopCounter) {
             Vector3 a;
             float yaw = ctx.cmd.ViewAngles(a) ? a.y : ctx.view.y;
-            float r = yaw * 0.017453292f, c = cosf(r), s = sinf(r);
-            float wf =  g_stopWx * c + g_stopWy * s;    // along forward (cos, sin)
-            float wl = -g_stopWx * s + g_stopWy * c;    // along left (-sin, cos)
-            const float k = 0.38268343f;                // sin 22.5 deg: 8 directions
-            if (wf > k)       { keys |= UserCmd::IN_FORWARD;   fwd  =  1.f; }
-            else if (wf < -k) { keys |= UserCmd::IN_BACK;      fwd  = -1.f; }
-            if (wl > k)       { keys |= UserCmd::IN_MOVELEFT;  left =  1.f; }
-            else if (wl < -k) { keys |= UserCmd::IN_MOVERIGHT; left = -1.f; }
+            keys = KeysToward(g_stopWx, g_stopWy, yaw, fwd, left);
         }
         ctx.cmd.SetMoveKeys(keys, fwd, left);
+    }
+
+    // ---- shot-tick accuracy, jump shots, slow walk ----
+    // (static analysis of build 2000951, notes with the T11 brief)
+    // GetInaccuracy = min(1, P + MOVE + AIR + turning):
+    //   P    m_fAccuracyPenalty. In the air its target is Stand[mode] + Jump[mode] (x
+    //        weapon_air_spread_scale 1), raised to it at once: a floor. Landing adds
+    //        Land[mode] x the fall speed. Decays are ignored here (conservative).
+    //   MOVE InaccuracyMove[mode] x F, F = RemapValClamped(speed2D, 0.34 V, 0.95 V, 0, 1),
+    //        F^0.25 unless m_bIsWalking. Applies in the air too.
+    //   AIR  without a ground entity: r = (sqrt|vz| - sJ/4) (A - B) / (0.75 sJ) + B,
+    //        AIR = r < 0 ? 0 : min(2A, r); A = JumpInitial, B = JumpApex (0 but the Deagle),
+    //        sJ = sqrt(sv_jump_impulse 301.993): AIR = 0 for |vz| <= 18.87 (the apex window,
+    //        3 ticks a jump at sv_gravity 800).
+    // The values GetInaccuracy gives at CreateMove are the previous tick's; the server fires
+    // after this command's movement. So the shot is judged with
+    //   base (= inacc - move - air) + the air penalty floor if airborne after this tick
+    //   + MOVE at the predicted speed after this tick + AIR at vz - 12.5 (gravity, 64 tick).
+    // A tick that presses jump or lands never fires (takeoff: vz ~296 -> AIR ~A; landing:
+    // + Land x fall speed). Cvars are not read: sv_gravity 800, sv_jump_impulse 301.993,
+    // weapon_air_spread_scale 1, sv_airaccelerate 12, sv_air_max_wishspeed 30 (defaults).
+    // Movement this tick (the speed the prediction uses), in priority order:
+    //   ground auto-stop (latched, StopDecide) > air stop > slow walk > the player's own keys.
+    //   Air stop (auto-stop on): counter-strafe in the air in the ticks before the apex window
+    //     so speed2D <= 0.34 V - 2 there (~43 u/s per tick), then no keys + walk (IN_SPEED).
+    //     Only when the shot at the window could pass: the penalty floor of the mode then
+    //     (scoped for a sniper with auto-scope), the weapon ready by then. In practice only
+    //     the scoped SSG 08 qualifies. It never touches jump (bhop keeps priority).
+    //   Slow walk (rage_slowwalk, while a target was seen in the last kStopLatch ticks and
+    //     the player holds movement keys, on the ground): the player's keys only on ticks
+    //     that stay <= 0.30 V after the move (else no keys, or counter when above), walk held.
+    constexpr float kDt            = 1.f / 64.f;
+    constexpr float kGravTick      = 800.f * kDt;     // 12.5 u/s per tick
+    constexpr float kJumpImpulse   = 301.993f;
+    constexpr float kAirAccel      = 12.f;
+    constexpr float kAirWish       = 30.f;
+    constexpr float kAirGoalMargin = 2.f;              // air stop goal: 0.34 V - this
+    constexpr float kSlowFrac      = 0.30f;            // slow walk: speed cap, x V
+    constexpr int   kAirLatch      = 4;
+    constexpr int   kWalkGuard     = 25;               // walking flag: speed < 0.52 V + 25
+
+    // ground / air / keys of this tick, read once at the decision (MotionPre)
+    struct Motion {
+        bool     ok, ground, jump, moveOk, ducked, walkKey;
+        Vector3  vel;
+        float    speed, yaw;
+        uint64_t keys;         // the player's movement keys in this command
+        int      landing;      // -1 not tested yet, 0 no, 1 lands inside this tick
+    };
+    inline Motion g_mo{};
+
+    enum Plan : int { PlanNone = 0, PlanAirStop, PlanSlow };
+    inline const char* kPlanNames[] = { "-", "air-stop", "slow" };
+    inline int      g_plan     = PlanNone;   // this tick's forced movement besides the ground auto-stop
+    inline bool     g_planCounter = false;   // keys against (g_planWx, g_planWy) instead of g_planKeys
+    inline float    g_planWx = 0.f, g_planWy = 0.f;
+    inline uint64_t g_planKeys = 0;          // relative to the view (slow walk: the player's own)
+    inline int      g_airLeft  = 0;          // air stop latch
+    inline int      g_slowLeft = 0;          // slow walk latch (target seen)
+    inline bool     g_walkNow = false, g_walkPrev = false, g_walkRelease = false;   // IN_SPEED held by us
+
+    inline void MotionPre(TickContext& ctx) {
+        Motion& m = g_mo;
+        m = {};
+        m.landing = -1;
+        m.vel = Read<Vector3>(ctx.pawn + Movement::m_vecAbsVelocity);
+        if (!std::isfinite(m.vel.x) || !std::isfinite(m.vel.y) || !std::isfinite(m.vel.z)) m.vel = {};
+        m.speed  = sqrtf(m.vel.x * m.vel.x + m.vel.y * m.vel.y);
+        m.ground = Movement::OnGround(ctx.pawn);
+        uint8_t mt = Read<uint8_t>(ctx.pawn + AntiAim::m_MoveType);
+        m.moveOk = mt != AntiAim::MOVETYPE_NOCLIP && mt != AntiAim::MOVETYPE_OBSERVER && mt != AntiAim::MOVETYPE_LADDER;
+        uint64_t b = ctx.cmd.Buttons();
+        m.jump = ((b & UserCmd::IN_JUMP) && (ctx.cmd.ChangedMask() & UserCmd::IN_JUMP)) ||
+                 ctx.cmd.HasStep(UserCmd::IN_JUMP, true);
+        m.keys    = b & UserCmd::kMoveKeys;
+        m.walkKey = (b & UserCmd::IN_SPEED) != 0;
+        m.ducked  = (Read<uint32_t>(ctx.pawn + Movement::m_fFlags) & (1u << 1)) != 0;   // FL_DUCKING
+        Vector3 a;
+        m.yaw = ctx.cmd.ViewAngles(a) ? a.y : ctx.view.y;
+        m.ok = true;
+    }
+
+    // Lands inside this tick (one hull trace, only asked when airborne and falling).
+    inline bool Landing(uintptr_t pawn) {
+        if (g_mo.landing < 0)
+            g_mo.landing = (!g_mo.ground && g_mo.vel.z - kGravTick * 0.5f < 0.f && Movement::PredictLandFrac(pawn) >= 0.f) ? 1 : 0;
+        return g_mo.landing == 1;
+    }
+
+    // World direction of relative keys for the view yaw (false: no keys / they cancel).
+    inline bool WishDir(uint64_t keys, float yaw, float& wx, float& wy) {
+        float f = ((keys & UserCmd::IN_FORWARD)  ? 1.f : 0.f) - ((keys & UserCmd::IN_BACK)      ? 1.f : 0.f);
+        float l = ((keys & UserCmd::IN_MOVELEFT) ? 1.f : 0.f) - ((keys & UserCmd::IN_MOVERIGHT) ? 1.f : 0.f);
+        if (f == 0.f && l == 0.f) return false;
+        float r = yaw * 0.017453292f, c = cosf(r), s = sinf(r);
+        wx = f * c - l * s; wy = f * s + l * c;
+        float n = sqrtf(wx * wx + wy * wy);
+        wx /= n; wy /= n;
+        return true;
+    }
+
+    // Horizontal speed after one tick with the wish direction (wx, wy) (wish = false: no
+    // input). Ground: the game's WalkMove (friction, accelerate, clamp; the walking factor
+    // is left out, so the result is an upper bound with walk held). Air: AirAccelerate
+    // (no friction, the added speed capped by sv_air_max_wishspeed).
+    inline float PredictMove2D(float vx, float vy, bool ground, bool wish, float wx, float wy, float vmax) {
+        float wishspeed = vmax < 260.f ? vmax : 260.f;
+        if (ground) {
+            float sp = sqrtf(vx * vx + vy * vy);
+            float drop = (sp > 80.f ? sp : 80.f) * 5.2f * kDt;
+            float ns = sp - drop, left = 0.f;
+            if (ns < 0.f) { left = -ns; ns = 0.f; }
+            if (sp > 0.001f) { vx *= ns / sp; vy *= ns / sp; } else { vx = vy = 0.f; }
+            if (wish) {
+                float add = wishspeed - (vx * wx + vy * wy);
+                float rate = 5.5f * (wishspeed > 250.f ? wishspeed : 250.f) * (vmax < 250.f ? vmax / 250.f : 1.f) - left / kDt;
+                if (add > 0.f && rate > 0.f) {
+                    float s = rate * kDt < add ? rate * kDt : add;
+                    vx += wx * s; vy += wy * s;
+                }
+            }
+            float n = sqrtf(vx * vx + vy * vy);
+            return n > wishspeed ? wishspeed : n;
+        }
+        if (wish) {
+            float add = (wishspeed < kAirWish ? wishspeed : kAirWish) - (vx * wx + vy * wy);
+            if (add > 0.f) {
+                float s = kAirAccel * wishspeed * kDt;
+                if (s > add) s = add;
+                vx += wx * s; vy += wy * s;
+            }
+        }
+        return sqrtf(vx * vx + vy * vy);
+    }
+
+    // Speed after this tick with relative keys (the 8-direction wish the server quantizes to).
+    inline float PredictKeys(uint64_t keys, bool ground, float vmax) {
+        float wx = 0.f, wy = 0.f;
+        bool wish = WishDir(keys, g_mo.yaw, wx, wy);
+        return PredictMove2D(g_mo.vel.x, g_mo.vel.y, ground, wish, wx, wy, vmax);
+    }
+
+    // Counter keys against the velocity, if they leave less speed than no keys (else 0).
+    inline uint64_t CounterKeys(bool ground, float vmax, float& wxOut, float& wyOut, float& speedOut) {
+        float sp = g_mo.speed;
+        float none = PredictKeys(0, ground, vmax);
+        speedOut = none;
+        if (sp < 0.1f) return 0;
+        wxOut = -g_mo.vel.x / sp; wyOut = -g_mo.vel.y / sp;
+        float f, l;
+        uint64_t keys = KeysToward(wxOut, wyOut, g_mo.yaw, f, l);
+        if (!keys) return 0;
+        float with = PredictKeys(keys, ground, vmax);
+        if (!(with < none)) return 0;
+        speedOut = with;
+        return keys;
+    }
+
+    // ---- vdata ----
+    inline uint32_t  o_vdata = 0;                  // weapon -> CCSWeaponBaseVData* (from GetSpread's body)
+    inline uintptr_t g_accVt = 0, g_accBadVt = 0;
+    inline bool      g_accBadLogged = false, g_accValLogged = false;
+
+    // The weapon's vdata, after checking: GetSpread (already checked to start with
+    // movsxd rdx,[rcx+m_weaponMode]) goes on with mov rax,[rcx+VDATA] (48 8B 81 disp32), and
+    // vdata->m_flSpread[mode] / m_flMaxSpeed[mode] equal what GetSpread / GetMaxSpeed return.
+    inline uintptr_t AccVData(uintptr_t weapon, int mode, float spread, float vmax) {
+        if (g_predFail || mode < 0 || mode > 1) return 0;
+        uintptr_t fS = 0, fI = 0;
+        if (!HcGetters(weapon, fS, fI)) return 0;
+        uintptr_t vt = Read<uintptr_t>(weapon);
+        if (vt != g_accVt) {
+            if (vt == g_accBadVt) return 0;
+            uint32_t off = (Read<uint8_t>(fS + 7) == 0x48 && Read<uint8_t>(fS + 8) == 0x8B && Read<uint8_t>(fS + 9) == 0x81)
+                           ? Read<uint32_t>(fS + 10) : 0;
+            if (off < 0x100 || off >= 0x10000 || (off & 7) || (o_vdata && off != o_vdata)) {
+                g_accBadVt = vt;
+                if (!g_accBadLogged) {
+                    g_accBadLogged = true;
+                    Log::Warn("[ragebot] shot-tick accuracy: weapon vtable client+0x%llX: vdata pointer not found in GetSpread (0x%X): off for it",
+                              (unsigned long long)(vt - Offsets::ClientBase()), off);
+                }
+                return 0;
+            }
+            if (!o_vdata) Log::Ok("[ragebot] shot-tick accuracy: weapon vdata @ +0x%X (GetSpread)", off);
+            o_vdata = off; g_accVt = vt;
+        }
+        uintptr_t vd = Read<uintptr_t>(weapon + o_vdata);
+        if (!vd) return 0;
+        float s = Read<float>(vd + vd_spread + 4 * mode), v = Read<float>(vd + m_flMaxSpeed + 4 * mode);
+        if (s != spread || v != vmax) {
+            if (!g_accValLogged) {
+                g_accValLogged = true;
+                Log::Warn("[ragebot] shot-tick accuracy: vdata spread/speed %.5f/%.1f != getters %.5f/%.1f (def %d mode %d): off for it",
+                          s, v, spread, vmax, GetWeaponDefIndex(weapon), mode);
+            }
+            return 0;
+        }
+        return vd;
+    }
+
+    struct AccNums { float stand, jump, land, move, jumpInit, jumpApex; };
+    inline bool ReadAccNums(uintptr_t vd, int mode, AccNums& n) {
+        n.stand    = Read<float>(vd + vd_stand + 4 * mode);
+        n.jump     = Read<float>(vd + vd_jump  + 4 * mode);
+        n.land     = Read<float>(vd + vd_land  + 4 * mode);
+        n.move     = Read<float>(vd + vd_move  + 4 * mode);
+        n.jumpInit = Read<float>(vd + vd_jumpInit);
+        n.jumpApex = Read<float>(vd + vd_jumpApex);
+        for (float f : { n.stand, n.jump, n.land, n.move, n.jumpInit, n.jumpApex })
+            if (!std::isfinite(f) || f < 0.f || f > 2.f) return false;
+        return true;
+    }
+
+    inline float AirTerm(float vz, float A, float B) {
+        const float sJ = sqrtf(kJumpImpulse);
+        float r = (sqrtf(fabsf(vz)) - 0.25f * sJ) * (A - B) / (0.75f * sJ) + B;
+        if (r < 0.f) return 0.f;
+        return r < 2.f * A ? r : 2.f * A;
+    }
+    inline float MoveTerm(float speed, float vmax, float M, bool walking) {
+        float lo = kAccurate * vmax, hi = 0.95f * vmax;
+        if (!(speed > lo) || !(hi > lo)) return 0.f;
+        float f = (speed - lo) / (hi - lo);
+        if (f > 1.f) f = 1.f;
+        if (!walking) f = powf(f, 0.25f);
+        return M * f;
+    }
+
+    // This tick's shot-tick prediction into g_acc (ok = false: HitChanceOk falls back to
+    // GetInaccuracy). Call after the movement plan (g_plan / g_stopLeft) is known.
+    // pspeed: the predicted horizontal speed after this tick's move.
+    inline AccNums g_accNums{};   // the weapon's numbers of the current mode (last prediction)
+    inline void PredictAcc(TickContext& ctx, uintptr_t weapon, float pspeed, bool walkHeld) {
+        Acc& a = g_acc;
+        a = {};
+        if (g_predFail || !g_mo.ok || !weapon || !m_weaponMode) return;
+        uintptr_t fS = 0, fI = 0;
+        float spread = 0.f, now = 0.f, move = 0.f, air = 0.f, vmax = 0.f;
+        if (!HcGetters(weapon, fS, fI) || !CallGettersSeh(fS, fI, weapon, spread, now, &move, &air)) return;
+        if (!std::isfinite(spread) || !std::isfinite(now) || !std::isfinite(move) || !std::isfinite(air) ||
+            spread < 0.f || spread > 1.f || now < 0.f || now >= 0.999f || move < 0.f || air < 0.f)
+            return;   // clamped at 1 (or broken): the parts can't be taken apart
+        if (!MaxSpeed(weapon, vmax)) return;
+        int mode = Read<int32_t>(weapon + m_weaponMode);
+        uintptr_t vd = AccVData(weapon, mode, spread, vmax);
+        AccNums n{};
+        if (!vd || !ReadAccNums(vd, mode, n)) return;
+        g_accNums = n;
+        float P = m_fAccuracyPenalty ? Read<float>(weapon + m_fAccuracyPenalty) : -1.f;
+        a.weapon = weapon; a.now = now; a.move = move; a.air = air; a.vmax = vmax;
+        a.base = now - move - air;
+        if (a.base < 0.f) a.base = 0.f;
+        if (!(P >= 0.f && P <= a.base + 0.001f)) P = a.base;   // unreadable: the whole base counts as penalty
+        a.vz = g_mo.vel.z; a.speed = g_mo.speed; a.pspeed = pspeed;
+
+        // the model against the game's own terms now (debug: wrong vdata numbers show here)
+        bool walkingNow = m_bIsWalking && Read<bool>(ctx.pawn + m_bIsWalking);
+        float mNow = MoveTerm(g_mo.speed, vmax, n.move, walkingNow);
+        float aNow = g_mo.ground ? 0.f : AirTerm(g_mo.vel.z, n.jumpInit, n.jumpApex);
+        a.modelErr = fabsf(mNow - move) + fabsf(aNow - air);
+
+        // after this tick: in the air?
+        bool landing = !g_mo.ground && Landing(ctx.pawn);
+        if (g_mo.ground) {
+            a.airNext = g_mo.jump;
+            a.pvz = g_mo.jump ? kJumpImpulse - kGravTick * 0.5f : 0.f;
+        } else {
+            a.airNext = !landing;
+            a.pvz = landing ? 0.f : g_mo.vel.z - kGravTick;
+        }
+        float pen = 0.f;
+        if (a.airNext) {
+            float floor = n.stand + n.jump;   // x weapon_air_spread_scale (1)
+            if (floor > P) pen = floor - P;
+            a.pair = AirTerm(a.pvz, n.jumpInit, n.jumpApex);
+        } else if (landing) {
+            pen = n.land * fabsf(g_mo.vel.z - kGravTick * 0.5f);   // + Land x the fall speed
+        }
+        a.pen = pen;
+        bool walking = (walkHeld || g_mo.walkKey) && !g_mo.ducked && pspeed < 0.52f * vmax + (float)kWalkGuard;
+        a.pmove = MoveTerm(pspeed, vmax, n.move, walking);
+        a.pred = a.base + a.pen + a.pmove + a.pair;
+        if (a.pred > 1.f) a.pred = 1.f;
+        a.window = a.airNext && a.pair <= 0.f;
+        a.ok = true;
+    }
+
+    // This tick's movement plan (before the shot decision). found: a target point this tick.
+    // Returns the predicted horizontal speed after this tick's move.
+    //   stopRun: the ground auto-stop runs this tick (latched): the speed is its own.
+    inline float PlanMove(TickContext& ctx, bool found, bool airWanted, bool stopRun, float vmax) {
+        g_plan = PlanNone; g_planCounter = false; g_planKeys = 0;
+        g_walkNow = false;
+        if (!g_mo.ok || !(vmax > 0.f)) return g_mo.speed;
+        if (stopRun) {
+            // as StopDecide: counter while it leaves less speed than no input, else no input
+            float goal = g_cfg.rage_autostop == StopQuick ? kAccurate * vmax - kQuickMargin : kFullGoal;
+            float pz = fabsf(PredictSpeed(g_mo.speed, vmax, false));
+            if (g_mo.speed > goal && g_mo.speed > 0.1f) {
+                float pc = fabsf(PredictSpeed(g_mo.speed, vmax, true));
+                return pc < pz ? pc : pz;
+            }
+            return pz;
+        }
+        bool stopOn = g_cfg.rage_autostop != StopOff && !g_stopFail;
+        // air stop
+        if (airWanted) g_airLeft = kAirLatch;
+        if (!g_mo.ground && g_mo.moveOk && stopOn && g_airLeft > 0) {
+            if (!airWanted) --g_airLeft;
+            g_plan = PlanAirStop;
+            float goal = kAccurate * vmax - kAirGoalMargin, sp = 0.f;
+            if (g_mo.speed > goal) {
+                g_planKeys = CounterKeys(false, vmax, g_planWx, g_planWy, sp);
+                g_planCounter = g_planKeys != 0;
+            } else sp = PredictKeys(0, false, vmax);
+            g_walkNow = !g_planCounter;   // walk on the braking ticks would halve the air braking
+            InterlockedIncrement(&g_airStopTicks);
+            return sp;
+        }
+        if (g_mo.ground) g_airLeft = 0;
+        // slow walk
+        if (found) g_slowLeft = kStopLatch;
+        if (g_cfg.rage_slowwalk && g_slowLeft > 0 && g_mo.ground && !g_mo.jump && g_mo.moveOk && g_mo.keys) {
+            if (!found) --g_slowLeft;
+            g_plan = PlanSlow;
+            g_walkNow = true;
+            float cap = kSlowFrac * vmax, sp = 0.f;
+            if (g_mo.speed > cap) {
+                g_planKeys = CounterKeys(true, vmax, g_planWx, g_planWy, sp);
+                g_planCounter = g_planKeys != 0;
+            } else {
+                float with = PredictKeys(g_mo.keys, true, vmax);
+                if (with <= cap) { g_planKeys = g_mo.keys; sp = with; }
+                else sp = PredictKeys(0, true, vmax);
+            }
+            InterlockedIncrement(&g_slowTicks);
+            return sp;
+        }
+        if (!found && g_slowLeft > 0) --g_slowLeft;
+        // the player's own keys
+        return PredictKeys(g_mo.keys, g_mo.ground, vmax);
+    }
+
+    // Should the air stop run (a jump shot is coming)? In the air, not landing, the weapon
+    // ready by the apex window, the window close enough that the braking ends in time, and
+    // the shot at the window passing the hit chance with the penalty at its in-air floor
+    // (the scoped mode for a sniper with auto-scope).
+    inline bool AirStopWanted(TickContext& ctx, uintptr_t weapon, uintptr_t target, const Vector3& eye,
+                              const Vector3& bullet, float vmax) {
+        if (g_predFail || g_mo.ground || !g_mo.moveOk || !(vmax > 0.f) || !m_weaponMode) return false;
+        float pvz = g_mo.vel.z - kGravTick;
+        const float kWin = 18.87f;
+        if (pvz < -kWin - 2.f * kGravTick) return false;          // well past the apex: falling
+        if (Landing(ctx.pawn)) return false;
+        int k0 = pvz > kWin ? (int)ceilf((pvz - kWin) / kGravTick) : 0;   // ticks until the window
+        float goal = kAccurate * vmax - kAirGoalMargin;
+        int need = g_mo.speed > goal ? (int)ceilf((g_mo.speed - goal) / (kAirAccel * (vmax < 260.f ? vmax : 260.f) * kDt)) : 0;
+        if (k0 > need + 1) return false;                           // not yet
+        // ready by the window
+        if (m_iClip1 && Read<int32_t>(weapon + m_iClip1) <= 0) return false;
+        if (m_bInReload && Read<bool>(weapon + m_bInReload)) return false;
+        if (m_nNextPrimaryAttackTick && m_nTickBase && ctx.controller) {
+            int next = Read<int32_t>(weapon + m_nNextPrimaryAttackTick);
+            int base = (int)Read<uint32_t>(ctx.controller + m_nTickBase);
+            if (next - base > k0 + 1) return false;
+        }
+        // the shot at the window
+        int mode = Read<int32_t>(weapon + m_weaponMode);
+        int def = GetWeaponDefIndex(weapon);
+        int modeApex = (IsSniperDef(def) && g_cfg.rage_autoscope) ? 1 : mode;
+        uintptr_t fS = 0, fI = 0;
+        float spread = 0.f, now = 0.f, move = 0.f, air = 0.f;
+        if (!HcGetters(weapon, fS, fI) || !CallGettersSeh(fS, fI, weapon, spread, now, &move, &air)) return false;
+        uintptr_t vd = AccVData(weapon, mode, spread, vmax);
+        AccNums n{};
+        if (!vd || !ReadAccNums(vd, modeApex, n)) return false;
+        float want = g_cfg.rage_hitchance;
+        if (!(want > 0.f)) return true;   // no hit chance: brake for the window anyway
+        float apexSpread = Read<float>(vd + vd_spread + 4 * modeApex);
+        if (!std::isfinite(apexSpread) || apexSpread < 0.f || apexSpread > 1.f) return false;
+        float inacc = n.stand + n.jump;   // turning / leftover penalty left out: optimistic on purpose
+        int hcSave = g_hc; float spSave = g_hcSpread, inSave = g_hcInacc;
+        bool ok = HitChanceWith(weapon, target, eye, bullet, apexSpread, inacc, want, false);
+        g_hc = hcSave; g_hcSpread = spSave; g_hcInacc = inSave;
+        return ok;
+    }
+
+    // Every call of a tick with a plan (and no ground auto-stop): the plan's keys.
+    inline void PlanApply(TickContext& ctx) {
+        if (g_plan == PlanNone) return;
+        float fwd = 0.f, left = 0.f;
+        uint64_t keys = 0;
+        if (g_planCounter) {
+            Vector3 a;
+            float yaw = ctx.cmd.ViewAngles(a) ? a.y : ctx.view.y;
+            keys = KeysToward(g_planWx, g_planWy, yaw, fwd, left);
+        } else if (g_planKeys) {
+            keys = g_planKeys;
+            fwd  = ((keys & UserCmd::IN_FORWARD)  ? 1.f : 0.f) - ((keys & UserCmd::IN_BACK)      ? 1.f : 0.f);
+            left = ((keys & UserCmd::IN_MOVELEFT) ? 1.f : 0.f) - ((keys & UserCmd::IN_MOVERIGHT) ? 1.f : 0.f);
+        }
+        ctx.cmd.SetMoveKeys(keys, fwd, left);
+    }
+
+    inline void PlanEnd() {
+        g_plan = PlanNone; g_planCounter = false; g_planKeys = 0;
+        g_airLeft = g_slowLeft = 0;
+        g_walkNow = false;
     }
 
     // ---- candidates ----
@@ -1050,7 +1552,58 @@ namespace Ragebot {
         g_tick = -1; g_pressNow = g_pressPrev = g_scopeNow = g_scopePrev = false;
         g_aimNow = false; g_target = 0; g_scopeWait = 0;
         g_cur = {}; g_sticky = {}; g_awTick = false;
+        g_acc.ok = false; g_mo.ok = false;
+        g_walkPrev = g_walkRelease = false;
+        PlanEnd();
         StopEnd();
+    }
+
+    // The first point failed the hit chance: the centres of the other selected hitboxes on
+    // the same target, simulated (at most kFbEval) and traced best first (at most
+    // kFbTraces). True with r / ang / bullet switched to the visible one with the highest
+    // hit chance >= rage_hitchance (g_hc = its exact %). Visible points only.
+    constexpr int kFbEval = 6, kFbTraces = 3;
+    inline bool BetterPoint(uintptr_t local, uintptr_t weapon, const Vector3& eye, const Vector3& punch, bool rcs,
+                            Result& r, Vector3& ang, Vector3& bullet) {
+        float want = g_cfg.rage_hitchance;
+        if (!(want > 0.f) || r.wall) return false;
+        // moving or outside the apex window every point fails alike: the stop / the window decides
+        if (g_acc.ok && g_acc.weapon == weapon && (g_acc.pmove > 0.f || g_acc.pair > 0.01f)) return false;
+        uintptr_t fS = 0, fI = 0;
+        float spread = 0.f, inacc = 0.f;
+        if (!HcGetters(weapon, fS, fI) || !CallGettersSeh(fS, fI, weapon, spread, inacc) ||
+            !std::isfinite(spread) || !std::isfinite(inacc) || spread < 0.f || inacc < 0.f || spread > 1.f)
+            return false;
+        if (inacc > 1.f) inacc = 1.f;
+        if (g_acc.ok && g_acc.weapon == weapon) inacc = g_acc.pred;
+        Point pts[kMaxPoints];
+        int np = BuildPoints(r.pawn, eye, false, pts, kMaxPoints);
+        struct Cnd { int k; int hc; Vector3 ang; };
+        Cnd c[kFbEval]; int nc = 0;
+        int hcSave = g_hc;
+        for (int k = 0; k < np && nc < kFbEval; ++k) {
+            if (pts[k].hitbox == r.hitbox) continue;
+            Vector3 a = Aimbot::CalcAngle(eye, pts[k].pos);
+            if (rcs) { a.x -= punch.x; a.y -= punch.y; }
+            if (!Aimbot::Clamp(a)) continue;
+            if (HitChanceWith(weapon, r.pawn, eye, a + punch, spread, inacc, want, true))
+                c[nc++] = { k, g_hc, a };
+        }
+        // best first (n <= kFbEval)
+        for (int i = 1; i < nc; ++i) { Cnd x = c[i]; int j = i - 1; while (j >= 0 && c[j].hc < x.hc) { c[j + 1] = c[j]; --j; } c[j + 1] = x; }
+        int traces = 0;
+        for (int i = 0; i < nc && traces < kFbTraces; ++i) {
+            const Point& p = pts[c[i].k];
+            if (!TracePoint(local, eye, p, r.pawn, traces)) continue;
+            float dmg = -1.f;
+            if (!VisibleDamageOk(r.pawn, eye, p, dmg)) continue;
+            r.point = p.pos; r.hitbox = p.hitbox; r.index = p.index; r.dmg = dmg; r.wall = false; r.walls = 0;
+            ang = c[i].ang; bullet = ang + punch;
+            g_hc = c[i].hc;
+            return true;
+        }
+        g_hc = hcSave;
+        return false;
     }
 
     // Called from hkCreateMove after the original, before anti-aim. Returns true if the
@@ -1063,6 +1616,8 @@ namespace Ragebot {
                 if (g_pressNow) cmd.Release(UserCmd::IN_ATTACK);
                 if (g_scopeNow) cmd.Release(UserCmd::IN_ATTACK2);
             }
+            // walk (IN_SPEED) of ours too, unless the player holds it
+            if (g_walkNow && cmd.cmd && !(cmd.Buttons() & UserCmd::IN_SPEED)) cmd.Release(UserCmd::IN_SPEED);
             Reset();
             return false;
         }
@@ -1078,6 +1633,9 @@ namespace Ragebot {
             g_pressNow = g_scopeNow = g_aimNow = false;
             if (g_scopeWait > 0) --g_scopeWait;
             g_target = 0;
+            g_acc.ok = false;
+            g_walkPrev = g_walkNow; g_walkNow = false;
+            bool userWalk = (cmd.Buttons() & UserCmd::IN_SPEED) != 0;   // the player's own (before our edits)
 
             uintptr_t weapon = ctx.weapon;
             int def = ctx.weaponDef;
@@ -1086,6 +1644,7 @@ namespace Ragebot {
             if (KeyActive() && IsGunDef(def) && Trace::Ok()) {
                 eligible = true;
                 if (stopOn) StopPre(ctx);
+                MotionPre(ctx);
                 const Vector3& eye  = ctx.eye;
                 const Vector3& view = ctx.view;
                 int traces = 0, reused = 0;
@@ -1095,30 +1654,59 @@ namespace Ragebot {
                 InterlockedIncrement(&g_scans);
                 g_traces = traces; g_reused = reused;
                 if (traces > g_maxTraces) g_maxTraces = traces;
+                bool found = false, rcs = false;
+                Vector3 ang{}, punch{};
                 if (r.found) {
-                    Vector3 ang = Aimbot::CalcAngle(eye, r.point);
+                    ang = Aimbot::CalcAngle(eye, r.point);
                     // recoil: the bullet goes along the sent angles + the punch
-                    Vector3 punch{};
                     bool havePunch = AimPunch::Get(local, punch);
                     punch.z = 0.f;
                     g_punch = punch;
-                    bool rcs = g_cfg.rage_rcs && havePunch;
+                    rcs = g_cfg.rage_rcs && havePunch;
                     if (rcs) { ang.x -= punch.x; ang.y -= punch.y; }
-                    if (Aimbot::Clamp(ang)) {
-                        g_target = r.slot; g_hitbox = r.hitbox; g_point = r.index;
-                        g_dmg = r.dmg; g_wall = r.wall;
-                        g_aimPoint = r.point; g_aimWhen = GetTickCount64();
-                        g_aimAng = ang;
-                        bool scoped = !m_bIsScoped || Read<bool>(local + m_bIsScoped);
-                        if (g_cfg.rage_autoscope && IsSniperDef(def) && !scoped) {
-                            if (!g_scopeWait && !g_scopePrev) {
-                                g_scopeNow = true; g_scopeWait = 24;
-                                InterlockedIncrement(&g_scopes);
-                            }
-                        } else if (g_cfg.rage_autofire && !g_pressPrev && CanFire(ctx.controller, weapon)) {
-                            Vector3 bullet = ang + punch;   // where the bullet really goes (before spread)
+                    found = Aimbot::Clamp(ang);
+                }
+                // this tick's movement (ground stop / air stop / slow walk / the player's keys),
+                // then the shot tick's accuracy from the speed it leaves
+                float vmax = 0.f;
+                bool haveV = !g_stopFail && MaxSpeed(weapon, vmax);
+                bool stopRun = stopOn && g_stopCan && g_stopLeft > 0;
+                bool airWanted = found && stopOn && haveV && !stopRun &&
+                                 AirStopWanted(ctx, weapon, r.pawn, eye, ang + punch, vmax);
+                float pspeed = PlanMove(ctx, found, airWanted, stopRun, haveV ? vmax : 0.f);
+                if (found) PredictAcc(ctx, weapon, pspeed, g_walkNow);
+                if (found) {
+                    g_target = r.slot; g_hitbox = r.hitbox; g_point = r.index;
+                    g_dmg = r.dmg; g_wall = r.wall;
+                    g_aimPoint = r.point; g_aimWhen = GetTickCount64();
+                    g_aimAng = ang;
+                    bool scoped = !m_bIsScoped || Read<bool>(local + m_bIsScoped);
+                    if (g_cfg.rage_autoscope && IsSniperDef(def) && !scoped) {
+                        if (!g_scopeWait && !g_scopePrev) {
+                            g_scopeNow = true; g_scopeWait = 24;
+                            InterlockedIncrement(&g_scopes);
+                        }
+                    } else if (g_cfg.rage_autofire && !g_pressPrev && CanFire(ctx.controller, weapon)) {
+                        Vector3 bullet = ang + punch;   // where the bullet really goes (before spread)
+                        if (g_mo.jump || (!g_mo.ground && Landing(local))) {
+                            // takeoff (vz ~296 on the shot tick) or landing (+ Land x fall speed): never
+                            InterlockedIncrement(&g_tickHeld);
+                        } else {
                             bool hcOk = HitChanceOk(weapon, r.pawn, eye, bullet);
-                            if (hcOk && stopOn && StopAbove(weapon)) {
+                            bool fallback = false;
+                            if (!hcOk && BetterPoint(local, weapon, eye, punch, rcs, r, ang, bullet)) {
+                                // another selected hitbox passes: aim there instead of holding
+                                hcOk = fallback = true;
+                                g_hitbox = r.hitbox; g_point = r.index; g_dmg = r.dmg; g_wall = false;
+                                g_aimPoint = r.point; g_aimAng = ang;
+                                InterlockedIncrement(&g_fallbacks);
+                            }
+                            // in the air with the hit chance off: auto-stop still waits for the window
+                            bool airHold = hcOk && stopOn && !g_mo.ground && !(g_cfg.rage_hitchance > 0.f) &&
+                                           g_acc.ok && (!g_acc.window || g_acc.pmove > 0.f);
+                            if (airHold) {
+                                InterlockedIncrement(&g_airHeld);
+                            } else if (hcOk && stopOn && StopAbove(weapon)) {
                                 // the hit chance passes (or is off), but above the accuracy line:
                                 // stop first, press on a later tick once under it
                                 stopWanted = true;
@@ -1127,27 +1715,37 @@ namespace Ragebot {
                                 shot = true;
                                 g_lastShotSlot = r.slot;
                                 InterlockedIncrement(&g_shots);
+                                bool pred = g_acc.ok && g_acc.weapon == weapon;
                                 g_shot = { tick, def, r.slot, r.pawn, r.hitbox, r.index, eye, r.point, ang, punch,
-                                           rcs, g_hc, g_hcSpread, g_hcInacc, r.wall, r.dmg, r.walls };
+                                           rcs, g_hc, g_hcSpread, g_hcInacc, r.wall, r.dmg, r.walls,
+                                           pred, pred && g_acc.airNext, g_mo.vel.z, pred ? g_acc.pvz : 0.f,
+                                           pred ? g_acc.pmove : 0.f, pred ? g_acc.pair : 0.f, pspeed, fallback };
                                 InterlockedIncrement(&g_shotSeq);
                             } else {
                                 InterlockedIncrement(&g_hcHeld);
                                 // hook point: held back by the hit chance; stop if running is why
                                 if (stopOn) stopWanted = StopWanted(weapon, r.pawn, eye, bullet, true);
                             }
-                        } else if (stopOn && g_cfg.rage_autofire && FireSoon(ctx.controller, weapon)) {
-                            // can't fire yet but will within kStopEarly ticks: stop in time for it
-                            stopWanted = StopWanted(weapon, r.pawn, eye, ang + punch, false, true);
                         }
+                    } else if (stopOn && g_cfg.rage_autofire && FireSoon(ctx.controller, weapon)) {
+                        // can't fire yet but will within kStopEarly ticks: stop in time for it
+                        stopWanted = StopWanted(weapon, r.pawn, eye, ang + punch, false, true);
                     }
                 }
+            } else {
+                PlanEnd();
             }
             if (stopOn || g_stopNow) StopDecide(ctx, eligible, stopWanted, shot);
+            if (g_stopNow) g_walkNow = false;   // walk would slow the counter-strafe
+            g_walkRelease = g_walkPrev && !g_walkNow && !userWalk;
         }
 
         // ---- every call on this command: apply the decision ----
         // auto-stop first: the movement keys, before the aim's movement fix rotates them
         if (g_stopNow) StopApply(ctx);
+        else PlanApply(ctx);   // air stop / slow walk
+        if (g_walkNow)          cmd.SetHeld(UserCmd::IN_SPEED, true);
+        else if (g_walkRelease) cmd.Release(UserCmd::IN_SPEED);
         // (press / release: value, changed and a step at when = 0, deduplicated, onto a
         // button-less step when no spare object is left: UserCmd::Cmd::Button)
         if (g_scopeNow)                   cmd.Press(UserCmd::IN_ATTACK2);

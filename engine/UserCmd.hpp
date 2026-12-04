@@ -36,6 +36,7 @@ namespace UserCmd {
     constexpr uint64_t IN_MOVELEFT  = 1ull << 9;
     constexpr uint64_t IN_MOVERIGHT = 1ull << 10;
     constexpr uint64_t IN_ATTACK2   = 1ull << 11;
+    constexpr uint64_t IN_SPEED     = 1ull << 16;   // walk (shift)
     constexpr uint64_t kMoveKeys    = IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT;
 
     // ---- layout ----

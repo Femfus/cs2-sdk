@@ -161,6 +161,17 @@ namespace Debug {
                       !g_cfg.rage_autowall ? "off" : (Autowall::Ok() ? "on" : "UNAVAILABLE"), g_cfg.rage_mindmg,
                       Ragebot::g_dmg, Ragebot::g_wall ? " (wall)" : "", Autowall::LastDamage(), Autowall::LastWalls(),
                       Autowall::Calls(), Ragebot::g_awCalls, awAvg, awMax, awN);
+        if (g_cfg.rage_enabled)
+            Log::Info("ragebot acc: %s pred=%.4f base=%.4f pen=%.4f move=%.4f->%.4f air=%.4f->%.4f model_err=%.4f vz=%.1f->%.1f speed=%.0f->%.0f window=%s  plan=%s walk=%s slowwalk=%s  held: jump/land=%ld air=%ld  fallbacks=%ld airstop_ticks=%ld slow_ticks=%ld",
+                      Ragebot::g_predFail ? "UNAVAILABLE" : (Ragebot::g_acc.ok ? "on" : "-"),
+                      Ragebot::g_acc.pred, Ragebot::g_acc.base, Ragebot::g_acc.pen,
+                      Ragebot::g_acc.move, Ragebot::g_acc.pmove, Ragebot::g_acc.air, Ragebot::g_acc.pair, Ragebot::g_acc.modelErr,
+                      Ragebot::g_acc.vz, Ragebot::g_acc.pvz, Ragebot::g_acc.speed, Ragebot::g_acc.pspeed,
+                      Ragebot::g_acc.window ? "yes" : "no",
+                      Ragebot::g_plan >= 0 && Ragebot::g_plan < 3 ? Ragebot::kPlanNames[Ragebot::g_plan] : "-",
+                      Ragebot::g_walkNow ? "held" : "-", g_cfg.rage_slowwalk ? "on" : "off",
+                      (long)Ragebot::g_tickHeld, (long)Ragebot::g_airHeld, (long)Ragebot::g_fallbacks,
+                      (long)Ragebot::g_airStopTicks, (long)Ragebot::g_slowTicks);
         Ragebot::g_maxTraces = 0;
         Log::Info("input: %s  focused=%s  lmb=%s (msg presses %u)  delete presses %u",
                   Input::Fallback() ? "polling (no messages yet)" : "messages",
