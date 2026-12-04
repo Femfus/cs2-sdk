@@ -185,8 +185,10 @@ namespace Movement {
         return false;
     }
 
-    // Writes the jump decision into the finished command. Returns true if it edited it.
+    // Writes the jump decision into the finished command. Returns true if it edited it,
+    // including a fault after the first write (the CRC must be refreshed either way).
     inline bool ApplySeh(void* cmd, uintptr_t pawn) {
+        volatile bool touched = false;
         __try {
             uintptr_t c = reinterpret_cast<uintptr_t>(cmd);
             auto* base = *reinterpret_cast<CBaseUserCmdPB**>(c + kCmdBase);
@@ -228,6 +230,7 @@ namespace Movement {
             // it from these two fields when it serialises the command.
             auto* value   = reinterpret_cast<uint64_t*>(c + kCmdButtonValue);
             auto* changed = reinterpret_cast<uint64_t*>(c + kCmdButtonChanged);
+            touched = true;
             if (g_press) {
                 *value   |= IN_JUMP;
                 *changed |= IN_JUMP;
@@ -242,7 +245,7 @@ namespace Movement {
                 default:          RemoveJumpSteps(base); break;
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {
-            return false;
+            return touched;
         }
         return true;
     }

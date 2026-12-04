@@ -75,9 +75,13 @@ namespace Aimbot {
         return origin + Vector3(0.f, 0.f, 64.f);
     }
 
-    inline bool Allowed(uintptr_t client_base, uintptr_t local_pawn) {
+    // cmdAttack: the command being built presses attack. With the default key (left mouse)
+    // that is the key too: a tap released before this CreateMove call still fires.
+    inline bool Allowed(uintptr_t client_base, uintptr_t local_pawn, bool cmdAttack = false) {
         if (!g_cfg.aimbot_enabled || !local_pawn || !IsAlive(local_pawn)) return false;
-        if (!Input::Down(g_cfg.aimbot_key)) return false;   // focus-gated
+        bool keyDown = Input::Down(g_cfg.aimbot_key) ||                       // focus-gated
+                       (cmdAttack && g_cfg.aimbot_key == VK_LBUTTON && Input::Focused());
+        if (!keyDown) return false;
         // don't fight the throw when a grenade is out
         if (g_cfg.aimbot_no_nade &&
             IsGrenadeDef(GetWeaponDefIndex(GetActiveWeapon(client_base, local_pawn)))) return false;
@@ -111,13 +115,15 @@ namespace Aimbot {
         return outSlot != 0;
     }
 
-    // Writes the angles into the base command and every input history entry.
-    inline bool WriteCmdSeh(void* cmd, const Vector3& ang, float& realYawOut) {
+    // Writes the angles into the base command and every input history entry. `touched` is
+    // set before the first write, so a fault halfway still gets the CRC refreshed.
+    inline bool WriteCmdSeh(void* cmd, const Vector3& ang, float& realYawOut, volatile bool& touched) {
         __try {
             uintptr_t c = reinterpret_cast<uintptr_t>(cmd);
             auto* pb   = reinterpret_cast<CSGOUserCmdPB*>(c + 0x10);
             auto* base = pb->base;
             if (!base || !base->viewangles) return false;
+            touched = true;
 
             realYawOut = base->viewangles->y;
             base->viewangles->x = ang.x;
@@ -158,10 +164,9 @@ namespace Aimbot {
         if (!active || AntiAim::g_stop || !input || !cmd) return false;
         uintptr_t client_base = Offsets::ClientBase();
         uintptr_t local_pawn  = GetLocalPawn(client_base);
-        if (!Allowed(client_base, local_pawn)) return false;
-
-        uint64_t buttons = Read<uint64_t>(reinterpret_cast<uintptr_t>(cmd) + AntiAim::kCmdButtonValue);
-        bool attacking = (buttons & AntiAim::IN_ATTACK) != 0;
+        // a click pressed and released inside one tick is only in the subtick steps
+        bool attacking = AntiAim::PressesSeh(cmd, AntiAim::IN_ATTACK);
+        if (!Allowed(client_base, local_pawn, attacking)) return false;
         if (g_cfg.aimbot_silent && !attacking) return false;   // silent only touches shots
 
         Vector3 cam  = GetAbsOrigin(local_pawn) + Read<Vector3>(local_pawn + EO::m_vecViewOffset);
@@ -190,7 +195,11 @@ namespace Aimbot {
         if (!Clamp(aim)) return false;
 
         float realYaw = 0.f;
-        if (!WriteCmdSeh(cmd, aim, realYaw)) return false;
+        volatile bool touched = false;
+        if (!WriteCmdSeh(cmd, aim, realYaw, touched)) {
+            if (touched) AntiAim::RefreshCrc(input, cmd);
+            return false;
+        }
         if (g_cfg.aimbot_silent) { FixMoveSeh(cmd, realYaw, aim.y); AntiAim::SaveFake(view.x, view.y, aim.x, aim.y); }
         else                     Write<Vector3>(client_base + offsets::client::dwViewAngles, aim);
         AntiAim::RefreshCrc(input, cmd);

@@ -104,14 +104,16 @@ namespace AntiAim {
         }
     }
 
-    // Returns true if it changed the command (the caller refreshes the CRC).
-    inline bool FixStaleSeh(void* cmd, const Vector3& view) {
+    // Returns true if it changed the command (the caller refreshes the CRC). `touched` is
+    // set before the first write, so a fault halfway still gets the CRC refreshed.
+    inline bool FixStaleSeh(void* cmd, const Vector3& view, volatile bool& touched) {
         __try {
             auto* pb   = reinterpret_cast<CSGOUserCmdPB*>(reinterpret_cast<uintptr_t>(cmd) + 0x10);
             auto* base = pb->base;
             if (!base || !base->viewangles) return false;
             if (!SameAngles(base->viewangles->x, base->viewangles->y, g_staleX, g_staleY)) return false;
             if (SameAngles(view.x, view.y, g_staleX, g_staleY)) return false;   // camera says so too
+            touched = true;
             base->viewangles->x = view.x;
             base->viewangles->y = view.y;
             int n = pb->input_history.current_size;
@@ -401,16 +403,18 @@ namespace AntiAim {
         if (!g_checkStale || !client_base || !cmd || cmd != g_curCmd) return;
         g_checkStale = false;
         Vector3 view = Read<Vector3>(client_base + offsets::client::dwViewAngles);
-        if (FixStaleSeh(cmd, view)) {
-            RefreshCrc(input, cmd);
-            InterlockedIncrement(&g_staleFixes);
-        }
+        volatile bool touched = false;
+        bool fixed = FixStaleSeh(cmd, view, touched);
+        if (fixed || touched) RefreshCrc(input, cmd);
+        if (fixed) InterlockedIncrement(&g_staleFixes);
     }
 
     inline bool ApplySeh(void* input, void* cmd, float pitchOut, float yawOut) {
+        volatile bool touched = false;   // set before the first write: a fault halfway still refreshes the CRC
         __try {
             auto* base = *reinterpret_cast<CBaseUserCmdPB**>(reinterpret_cast<uintptr_t>(cmd) + kCmdBase);
             if (!base || !base->viewangles) return false;
+            touched = true;
 
             float realYaw   = base->viewangles->y;
             float realPitch = base->viewangles->x;
@@ -428,10 +432,33 @@ namespace AntiAim {
             g_sentYaw   = yaw;
             SaveFake(realPitch, realYaw, g_sentPitch, g_sentYaw);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
+            if (touched) RefreshCrc(input, cmd);
             return false;
         }
         RefreshCrc(input, cmd);
         return true;
+    }
+
+    // True if the command presses any of `mask`: held at the end of the tick, or pressed by a
+    // subtick step. A click pressed and released inside one tick (short tap at high fps)
+    // is only in the steps; the server still fires it, so it counts as a shot tick.
+    inline bool PressesSeh(void* cmd, uint64_t mask) {
+        __try {
+            uintptr_t c = reinterpret_cast<uintptr_t>(cmd);
+            if (*reinterpret_cast<uint64_t*>(c + kCmdButtonValue) & mask) return true;
+            auto* base = *reinterpret_cast<CBaseUserCmdPB**>(c + kCmdBase);
+            if (!base) return false;
+            auto& f = base->subtick_moves;
+            int n = f.current_size;
+            if (!f.rep || n <= 0 || n > 64) return false;
+            for (int i = 0; i < n; ++i) {
+                CSubtickMoveStep* st = f.rep->elements[i];
+                if (st && st->pressed && (st->button & mask)) return true;
+            }
+            return false;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return true;   // unknown: treat as a shot (anti-aim then leaves the command alone)
+        }
     }
 
     // The command's tick number, or -1 if it can't be read.
@@ -459,8 +486,7 @@ namespace AntiAim {
         if (!LocalCanAA(client_base, pawn)) return;
 
         // never while shooting or using: those must go where you actually look
-        uint64_t buttons = Read<uint64_t>(reinterpret_cast<uintptr_t>(cmd) + kCmdButtonValue);
-        if (buttons & (IN_ATTACK | IN_ATTACK2 | IN_USE)) return;
+        if (PressesSeh(cmd, IN_ATTACK | IN_ATTACK2 | IN_USE)) return;
 
         // ---- pitch ----
         float pitch = NAN;
