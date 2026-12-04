@@ -90,6 +90,8 @@ namespace Tests {
         g_cfg.rage_fov = 180.f;
         g_cfg.rage_hitboxes = r.ParamI("hitboxes", 0x01);      // head only: hit = the aimed hitbox family
         g_cfg.rage_multipoint = r.ParamI("multipoint", 0) != 0;
+        g_cfg.rage_head_scale = 70.f;                           // the defaults: not the player's
+        g_cfg.rage_body_scale = 60.f;
         g_cfg.rage_autofire = true;
         g_cfg.rage_autoscope = true;
         g_cfg.rage_team_check = true;
@@ -109,22 +111,32 @@ namespace Tests {
     inline const RageCase kRageCases[] = {
         { "ak300",     "weapon_ak47",   7,  300.f,  20, 0.10f,  0.f },
         { "ak800",     "weapon_ak47",   7,  800.f,  20, 0.10f,  0.f },
-        { "ak1500",    "weapon_ak47",   7,  1500.f, 20, 0.10f,  0.f },
-        { "deagle800", "weapon_deagle", 1,  800.f,  10, 0.225f, 0.f },
-        { "awp1500",   "weapon_awp",    9,  1500.f, 5,  1.46f,  60.f },
+        { "ak1500",    "weapon_ak47",   7,  1500.f, 30, 0.10f,  0.f },
+        { "deagle800", "weapon_deagle", 1,  800.f,  20, 0.225f, 0.f },
+        { "awp1500",   "weapon_awp",    9,  1500.f, 6,  1.46f,  60.f },
         { "ssg1500",   "weapon_ssg08",  40, 1500.f, 5,  1.25f,  60.f },
     };
     // Minimum hit % per case (only checked with rcs=1). nospread=1 isolates recoil: every
-    // gun must land >= 90 % then. With spread on, the numbers are regression floors set
-    // below what the harness measured (ROADMAP "Testing"), not targets.
+    // gun must land >= 90 % then. With spread on, a hit is chance (spread), so the floors
+    // are binomial: P(a false fail) per case < 0.1 % at the measured rate (< 0.75 % at its
+    // 95 % lower bound), ~0.13 % for the whole run. They only catch "hits stopped"; the
+    // miss-reason check below catches broken recoil compensation / aim / resolver.
     struct RageThreshold { const char* name; float spread; float nospread; };
-    // Measured 2026-12-04 (rcs on, spread on): ak300 90, ak800 55, ak1500 55, deagle800 40,
-    // awp1500 40, ssg1500 60 %; with nospread 1 every gun 90-100 %. Snipers fire 5 shots,
-    // so one miss is 20 %: their floors are loose.
+    // Measured 2026-12-04 over 8-11 default runs (rcs on, spread on, hits / shots):
+    // ak300 149/160 = 93 %, ak800 99/160 = 62 %, ak1500 71/160 = 44 %, deagle800 36/110 =
+    // 33 %, awp1500 28/40 = 70 %; nospread 1: every gun 98-100 %. Floors in shots:
+    // ak300 13/20, ak800 5/20, ak1500 4/30, deagle800 1/20, awp1500 1/6. P(fail) at the
+    // measured rate: 0.003 / 0.016 / 0.005 / 0.036 / 0.073 %. The old floors (14/20, 7/20,
+    // 6/20 with 20 shots, 2/10 with 10 Deagle shots) failed a run ~18 % of the time.
+    // rcs 0 measured: AK 2.5-10 %, Deagle 10 %, every miss "recoil".
     inline const RageThreshold kRageThresholds[] = {
-        { "ak300", 70.f, 90.f }, { "ak800", 35.f, 90.f }, { "ak1500", 30.f, 90.f },
-        { "deagle800", 20.f, 90.f }, { "awp1500", 20.f, 80.f }, { "ssg1500", 20.f, 80.f },
+        { "ak300", 65.f, 90.f }, { "ak800", 25.f, 90.f }, { "ak1500", 13.f, 90.f },
+        { "deagle800", 5.f, 90.f }, { "awp1500", 15.f, 66.f }, { "ssg1500", 20.f, 80.f },
     };
+    // Misses that are not spread, per case (rcs=1): recoil / resolver / unknown must be 0
+    // (measured 0 in every rcs-on run; rcs 0 makes ~all misses "recoil"); occlusion + moved
+    // (a bot still settling after a respawn) <= 2 (measured at most 2 per case).
+    inline constexpr int kRageSetupMisses = 2;
 
     // de_nuke, Outside: a flat line of sight of ~1,775 units at eye and knee height
     // (found with the "probe" scenario). spot=here uses where you stand instead.
@@ -494,6 +506,12 @@ namespace Tests {
                     float need = 0.f;
                     for (auto& t : kRageThresholds) if (!strcmp(t.name, c.name)) need = nospread ? t.nospread : t.spread;
                     r.AddCheck(hit >= need, "%s: hit rate %.0f%% (>= %.0f%%, rcs on, nospread %d)", c.name, hit, need, nospread);
+                    int bad = x.reasons[ShotLog::RRecoil] + x.reasons[ShotLog::RResolver] + x.reasons[ShotLog::RUnknown];
+                    int setup = x.reasons[ShotLog::ROcclusion] + x.reasons[ShotLog::RMoved];
+                    r.AddCheck(bad == 0 && setup <= kRageSetupMisses,
+                               "%s: misses not from spread: recoil %d, resolver %d, unknown %d (0); occlusion %d + moved %d (<= %d)",
+                               c.name, x.reasons[ShotLog::RRecoil], x.reasons[ShotLog::RResolver], x.reasons[ShotLog::RUnknown],
+                               x.reasons[ShotLog::ROcclusion], x.reasons[ShotLog::RMoved], kRageSetupMisses);
                 }
             }
             return Next;
@@ -1222,9 +1240,10 @@ namespace Tests {
                 const MoveCase& mc = *reinterpret_cast<const MoveCase*>(st->cases[k]);
                 int want = st->shots > 0 ? st->shots : mc.rc.shots;
                 float hit = x.fired ? 100.f * x.hits / x.fired : 0.f;
+                // the standing floors before they became binomial (kept: rage_move's own
+                // hc 50 shots, not the rage scenario's hc 0 spray)
                 const char* fl = mc.rc.def == 1 ? "deagle800" : "ak800";
-                float floor = 0.f;
-                for (auto& t : kRageThresholds) if (!strcmp(t.name, fl)) floor = t.spread;
+                float floor = mc.rc.def == 1 ? 20.f : 35.f;
                 r.AddCheck(x.air == 0, "%s: no press in the air (%d)", mc.rc.name, x.air);
                 r.AddCheck(x.nofire * 4 <= (x.presses > 0 ? x.presses : 1), "%s: presses that did not fire %d/%d (<= 25%%)", mc.rc.name, x.nofire, x.presses);
                 if (mc.botMoves) {
@@ -1256,13 +1275,421 @@ namespace Tests {
         }
     }
 
-    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, stop_phys, smoke, bhop, antiaim, probe, cmd"; }
+    // ---- scenario "rage_settings": every ragebot setting does what it says ----
+    // Setup as "rage" (de_nuke spot, one bot `dist` in front, test damage scales). Each case
+    // sets the config from code (TestConfig, then the case's rage_* fields) and runs the
+    // ragebot for a time window or a number of shots; tests/README.md lists the checks.
+    // Auto-stop (rage_autostop 0/1/2) is covered by rage_move, not here.
+    enum SetKind : int { KHc, KHitbox, KRcs, KFov, KAutofire, KCover, KScope, KTarget };
+    struct SetCase { RageCase rc; int kind; float a, b; int ms; int nospread; };
+    static_assert(std::is_standard_layout_v<SetCase>, "SetCase: its RageCase is reached through st->cases");
+    // rc.shots: shots that end the window early (0 = the window only); ms: the window.
+    inline const SetCase kSetCases[] = {
+        { { "hc0",        "weapon_ak47",  7,  800.f, 0,  0.1f, 0.f  }, KHc,       0.f,  0.f, 1500, 0 },
+        { { "hc30",       "weapon_ak47",  7,  800.f, 0,  0.1f, 30.f }, KHc,       30.f, 0.f, 1500, 0 },
+        { { "hc60",       "weapon_ak47",  7,  800.f, 0,  0.1f, 60.f }, KHc,       60.f, 0.f, 1500, 0 },
+        { { "hc90",       "weapon_ak47",  7,  800.f, 0,  0.1f, 90.f }, KHc,       90.f, 0.f, 1500, 0 },
+        { { "box_head",   "weapon_ak47",  7,  800.f, 8,  0.1f, 0.f  }, KHitbox,   0x01, 0.f, 3000, 1 },
+        { { "box_body",   "weapon_ak47",  7,  800.f, 8,  0.1f, 0.f  }, KHitbox,   0x1C, 0.f, 3000, 1 },
+        { { "rcs_on",     "weapon_ak47",  7,  800.f, 10, 0.1f, 0.f  }, KRcs,      1.f,  0.f, 3000, 1 },
+        { { "rcs_off",    "weapon_ak47",  7,  800.f, 10, 0.1f, 0.f  }, KRcs,      0.f,  0.f, 3000, 1 },
+        { { "fov10",      "weapon_ak47",  7,  800.f, 0,  0.1f, 0.f  }, KFov,      10.f, 0.f, 800,  0 },
+        { { "fov60",      "weapon_ak47",  7,  800.f, 0,  0.1f, 0.f  }, KFov,      60.f, 0.f, 800,  0 },
+        { { "nofire",     "weapon_ak47",  7,  800.f, 0,  0.1f, 0.f  }, KAutofire, 0.f,  0.f, 800,  0 },
+        { { "mp_off",     "weapon_ak47",  7,  800.f, 0,  0.1f, 0.f  }, KCover,    0.f,  90.f, 800, 0 },
+        { { "mp_on_s20",  "weapon_ak47",  7,  800.f, 0,  0.1f, 0.f  }, KCover,    1.f,  20.f, 800, 0 },
+        { { "mp_on_s90",  "weapon_ak47",  7,  800.f, 0,  0.1f, 0.f  }, KCover,    1.f,  90.f, 800, 0 },
+        { { "scope_off",  "weapon_ssg08", 40, 1500.f, 0, 1.25f, 60.f }, KScope,   0.f,  0.f, 1500, 0 },
+        { { "scope_on",   "weapon_ssg08", 40, 1500.f, 2, 1.25f, 60.f }, KScope,   1.f,  0.f, 4000, 0 },
+        { { "tgt_fov",    "weapon_ak47",  7,  900.f, 6,  0.1f, 0.f  }, KTarget,   0.f,  1.f, 1500, 0 },
+        { { "tgt_dist",   "weapon_ak47",  7,  900.f, 0,  0.1f, 0.f  }, KTarget,   1.f,  0.f, 600,  0 },
+        { { "tgt_health", "weapon_ak47",  7,  900.f, 0,  0.1f, 0.f  }, KTarget,   2.f,  0.f, 600,  0 },
+        { { "tgt_cycle",  "weapon_ak47",  7,  900.f, 6,  0.1f, 0.f  }, KTarget,   3.f,  1.f, 1500, 0 },
+    };
+    inline const SetCase& SetOf(const RageState& st, size_t k) { return *reinterpret_cast<const SetCase*>(st.cases[k]); }
+
+    struct SetRes {
+        int ticks, found, surface, boxOut, mismatch, presses, fired, hits, headHits, bodyHits, killed, misses, recoil;
+        int hcBelow, hcMin, scopes, scopedTicks, alt, trans, hpLine, hpSide; bool skipped; char note[96];
+    };
+    struct SetState {
+        std::vector<SetRes> res;
+        SetRes cur{};
+        int phase = 0; ULONGLONG phaseMs = 0, winMs = 0; bool done = false;
+        LONG shots0 = 0, scopes0 = 0;
+        // cover (multipoint): the player's lateral offset from the spot, found once
+        int coverTried = 0, coverCands = 0; bool coverOk = false; float coverS = 0.f, coverF = 0.f;
+        // target cases: the bot on the line (lowest enemy slot, step "place") and the side bot
+        int sideSlot = 0; Vector3 sidePos{}; ULONGLONG sideAdd = 0, sidePlace = 0, sideStill = 0;
+    };
+
+    inline const char* kSetBoxNames(int mask) { return mask == 1 ? "head" : mask == 0x1C ? "chest+stomach+pelvis" : "?"; }
+
+    // Visibility of the head points of `pawn` from `eye`: 1 = a capsule centre visible,
+    // 2 = a surface point at head scale 20 visible, 4 = one at scale 90 (multipoint's points,
+    // Ragebot::BuildPoints, head only). Changes g_cfg's head scale / hitboxes (the run's copy).
+    inline int HeadPointsSeen(uintptr_t local, uintptr_t pawn, const Vector3& eye) {
+        Ragebot::Point pts[Ragebot::kMaxPoints];
+        int out = 0;
+        g_cfg.rage_hitboxes = 0x01;
+        int n = Ragebot::BuildPoints(pawn, eye, false, pts, Ragebot::kMaxPoints);
+        for (int i = 0; i < n; ++i) if (Visibility::PointVisible(local, eye, pts[i].pos, pawn)) { out |= 1; break; }
+        if (out) return out;
+        const float scales[2] = { 20.f, 90.f };
+        for (int s = 0; s < 2; ++s) {
+            g_cfg.rage_head_scale = scales[s];
+            n = Ragebot::BuildPoints(pawn, eye, true, pts, Ragebot::kMaxPoints);
+            for (int i = 0; i < n; ++i) if (Visibility::PointVisible(local, eye, pts[i].pos, pawn)) { out |= 2 << s; break; }
+        }
+        return out;
+    }
+
+    // Is `e` a standing eye position on the floor of the spot, reachable from `from`?
+    inline bool EyeSpotOk(uintptr_t local, const Vector3& from, const Vector3& e) {
+        uintptr_t hit = 0;
+        if (Trace::Ray(local, from, e, Trace::kMaskShot, 3, 0.f, hit) < 0.999f) return false;
+        Vector3 kf = from, ke = e; kf.z -= 24.f; ke.z -= 24.f;
+        if (Trace::Ray(local, kf, ke, Trace::kMaskShot, 3, 0.f, hit) < 0.999f) return false;
+        Vector3 down = e; down.z -= 100.f;
+        float f = Trace::Ray(local, e, down, Trace::kMaskShot, 3, 0.f, hit) * 100.f;
+        return f > 60.f && f < 68.f;   // the floor ~64 units under the eye (standing)
+    }
+
+    inline void OverlaySetCase(const Run& r, const RageState& st) {
+        const SetCase& c = SetOf(st, st.ci);
+        char desc[64], params[80];
+        snprintf(desc, sizeof(desc), "%s @ %.0f u", c.rc.item + 7, c.rc.dist);
+        snprintf(params, sizeof(params), "kind %d  \xC2\xB7  %.0f / %.0f  \xC2\xB7  nospread %d", c.kind, c.a, c.b, c.nospread);
+        TestOverlay::SetCase((int)st.ci, (int)st.cases.size(), c.rc.name, desc, params, c.rc.shots, ShotLog::g_count);
+    }
+
+    inline void BuildSettings(Run& r) {
+        auto st = std::make_shared<RageState>();
+        auto ss = std::make_shared<SetState>();
+        st->onCase = OverlaySetCase;
+        const char* list = r.Param("cases", "all");
+        bool all = !strcmp(list, "all");
+        for (const SetCase& c : kSetCases) {
+            if (all) { st->cases.push_back(&c.rc); continue; }
+            for (const char* p = list; *p; ) {
+                const char* e = strchr(p, ',');
+                size_t n = e ? (size_t)(e - p) : strlen(p);
+                if (strlen(c.rc.name) == n && !strncmp(c.rc.name, p, n)) st->cases.push_back(&c.rc);
+                p += n; if (*p == ',') ++p;
+            }
+        }
+        r.cleanup = { "host_timescale 1", "weapon_accuracy_nospread 0",
+                      "mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1" };
+        PushRageSetup(r, st, 1.f, 0);
+
+        // 5 the case
+        r.steps.push_back({ "case", [st, ss](Run& r) -> Res {
+            const SetCase& c = SetOf(*st, st->ci);
+            const float kDeg = 0.017453292f;
+            Vector3 fwd(cosf(st->spot.yaw * kDeg), sinf(st->spot.yaw * kDeg), 0.f), perp(-fwd.y, fwd.x, 0.f);
+            SetRes& x = ss->cur;
+            if (r.First()) {
+                x = SetRes{}; x.hcMin = 101;
+                ss->phase = 0; ss->phaseMs = GetTickCount64();
+                g_cfg.rage_enabled = false;
+                r.Cmd("weapon_accuracy_nospread %d", c.nospread);
+                // a fresh bot health per case (head hits take ~7 with the test damage scales;
+                // a bot that dies mid-window respawns out of sight). Not before the later
+                // target cases: the health mode needs the damage tgt_fov did.
+                if (c.kind != KTarget || c.a == 0.f) r.Cmd("ent_fire player sethealth 500");
+            }
+            uintptr_t pawn = 0;
+            int lineSlot = EnemySlot(r.local, pawn);
+            // ---- phase 0: preparation per kind ----
+            if (ss->phase == 0) {
+                if (c.kind == KCover) {
+                    // search where the player can stand (sideways s, forward f from the spot)
+                    // so that the bot's head centre is hidden, the scale-90 surface points are
+                    // visible and the scale-20 ones are not, the same 0.5 units either side
+                    // (a little sway); one forward row per tick
+                    static const float kRows[] = { 0.f, -100.f, 100.f, -200.f, 200.f, 300.f, 400.f, 500.f, -300.f };
+                    const int nRows = (int)(sizeof(kRows) / sizeof(kRows[0]));
+                    if (!ss->coverOk && ss->coverTried < nRows) {
+                        if (!pawn) return Wait;
+                        float f = kRows[ss->coverTried++];
+                        Vector3 eye0 = EyePos(r.local);
+                        for (int k = 1; k <= 600 && !ss->coverOk; ++k) {
+                            for (int sg = -1; sg <= 1 && !ss->coverOk; sg += 2) {
+                                float sd = 0.5f * (float)(k * sg);
+                                Vector3 e = eye0 + fwd * f + perp * sd;
+                                if (HeadPointsSeen(r.local, pawn, e) != 4) continue;
+                                ++ss->coverCands;
+                                if (HeadPointsSeen(r.local, pawn, e + perp * 0.5f) != 4 || HeadPointsSeen(r.local, pawn, e - perp * 0.5f) != 4) continue;
+                                if (!EyeSpotOk(r.local, eye0, e)) continue;
+                                ss->coverOk = true; ss->coverS = sd; ss->coverF = f;
+                            }
+                        }
+                        if (!ss->coverOk && ss->coverTried < nRows) return Wait;
+                        r.Out("cover search: %s (forward %.0f, sideways %.1f units; %d candidate positions)", ss->coverOk ? "found" : "none",
+                              ss->coverF, ss->coverS, ss->coverCands);
+                    }
+                    if (!ss->coverOk) {
+                        x.skipped = true;
+                        snprintf(x.note, sizeof(x.note), "no spot with the head half behind cover found");
+                        ss->phase = 3; return Wait;
+                    }
+                    Vector3 o = Vector3(st->spot.x, st->spot.y, st->spot.z) + fwd * ss->coverF + perp * ss->coverS;
+                    r.Cmd("setpos %.2f %.2f %.1f; setang 0 %.1f 0", o.x, o.y, o.z, st->spot.yaw);
+                    ss->phase = 1; ss->phaseMs = GetTickCount64();
+                    return Wait;
+                }
+                if (c.kind == KFov) r.Cmd("setang 0 %.1f 0", st->spot.yaw + 30.f);   // the bot 30 deg off the crosshair
+                if (c.kind == KTarget) { ss->phase = 2; ss->phaseMs = GetTickCount64(); return Wait; }
+                ss->phase = 1; ss->phaseMs = GetTickCount64();
+                return Wait;
+            }
+            // ---- phase 2: target cases: a second bot to the side, 400 units out ----
+            if (ss->phase == 2) {
+                int team = Read<uint8_t>(r.local + EO::m_iTeamNum);
+                int side = 0; uintptr_t sp = 0;
+                for (int i = 1; i <= 64; ++i) {
+                    uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
+                    if (p && p != r.local && i != lineSlot && Read<uint8_t>(p + EO::m_iTeamNum) != team && IsAlive(p)) { side = i; sp = p; break; }
+                }
+                if (!side) {
+                    if (GetTickCount64() - ss->sideAdd > 2000) { ss->sideAdd = GetTickCount64(); r.Cmd(team == 2 ? "bot_add_ct" : "bot_add_t"); }
+                    return Wait;
+                }
+                if (ss->sideSlot != side || ss->sidePos.IsZero()) {
+                    ss->sideSlot = side;
+                    // 400 units out, 48 to the side (the side with room), off the line to the other bot
+                    Vector3 eye0 = EyePos(r.local);
+                    float sgn = 1.f;
+                    for (int k = 0; k < 2; ++k) {
+                        float sg = k ? -1.f : 1.f;
+                        Vector3 p = eye0 + fwd * 400.f + perp * (48.f * sg);
+                        Vector3 pk = p; pk.z -= 24.f; Vector3 ek = eye0; ek.z -= 24.f; uintptr_t hit = 0;
+                        if (Trace::Ray(r.local, eye0, p + perp * (24.f * sg), Trace::kMaskShot, 3, 0.f, hit) >= 0.999f &&
+                            Trace::Ray(r.local, ek, pk + perp * (24.f * sg), Trace::kMaskShot, 3, 0.f, hit) >= 0.999f) { sgn = sg; break; }
+                    }
+                    ss->sidePos = Vector3(st->spot.x, st->spot.y, 0.f) + fwd * 400.f + perp * (48.f * sgn);
+                    ss->sidePlace = 0;
+                }
+                Vector3 o = GetAbsOrigin(sp);
+                if (Dist2D(o, ss->sidePos) > 24.f) {
+                    ss->sideStill = 0;
+                    if (GetTickCount64() - ss->sidePlace > 700) {
+                        int idx = st->idxMode == 1 ? side - 1 : side;
+                        r.Cmd("setpos_player %d %.1f %.1f %.1f 256", idx, ss->sidePos.x, ss->sidePos.y, st->spot.z + 16.f);
+                        ss->sidePlace = GetTickCount64();
+                    }
+                    return Wait;
+                }
+                if (!ss->sideStill) ss->sideStill = GetTickCount64();
+                if (GetTickCount64() - ss->sideStill < 500) return Wait;
+                ss->phase = 1; ss->phaseMs = GetTickCount64();
+                return Wait;
+            }
+            // ---- phase 1: settle, then the window ----
+            if (ss->phase == 1) {
+                if (GetTickCount64() - ss->phaseMs < (c.kind == KCover ? 400u : 100u)) return Wait;
+                TestConfig(r);
+                g_cfg.rage_hitchance = c.rc.hc;
+                switch (c.kind) {
+                    case KHitbox:   g_cfg.rage_hitboxes = (int)c.a; break;
+                    case KRcs:      g_cfg.rage_rcs = c.a != 0.f; break;
+                    case KFov:      g_cfg.rage_fov = c.a; break;
+                    case KAutofire: g_cfg.rage_autofire = false; break;
+                    case KCover:    g_cfg.rage_multipoint = c.a != 0.f; g_cfg.rage_head_scale = c.b; break;
+                    case KScope:    g_cfg.rage_autoscope = c.a != 0.f; break;
+                    case KTarget:   g_cfg.rage_target = (int)c.a; g_cfg.rage_autofire = c.b != 0.f; break;
+                    default: break;
+                }
+                ShotLog::g_tag = (int)st->ci;
+                st->logStart = ShotLog::g_count;
+                ss->shots0 = Ragebot::g_shots; ss->scopes0 = Ragebot::g_scopes;
+                ss->winMs = GetTickCount64(); ss->done = false;
+                g_cfg.rage_enabled = true;
+                ss->phase = 4;
+                return Wait;
+            }
+            if (ss->phase == 4) {
+                // this tick's decision (the ragebot ran before the step)
+                if (!ss->done) {
+                ++x.ticks;
+                if (r.ParamI("verbose", 0) && (x.ticks % 8) == 1) {
+                    uintptr_t bp = 0; int bs = EnemySlot(r.local, bp);
+                    Vector3 bo = bp ? GetAbsOrigin(bp) : Vector3{};
+                    r.Out("  t%3d target %d hb %d pt %d | bot %d hp %d at %.0f from the spot place | shots %ld scans %ld en %d", x.ticks, Ragebot::g_target,
+                          Ragebot::g_hitbox, Ragebot::g_point, bs, bp ? Read<int32_t>(bp + EO::m_iHealth) : -1, Dist2D(bo, st->target),
+                          Ragebot::g_shots, Ragebot::g_scans, g_cfg.rage_enabled ? 1 : 0);
+                }
+                if (Ragebot::g_target) {
+                    ++x.found;
+                    if (Ragebot::g_point >= Ragebot::kSurface) ++x.surface;
+                    if (!(g_cfg.rage_hitboxes & (1 << Ragebot::g_hitbox))) ++x.boxOut;
+                    if (c.kind == KTarget && r.ctx) {
+                        // the rule's choice among the live enemies (ties: either)
+                        int team = Read<uint8_t>(r.local + EO::m_iTeamNum);
+                        float best = 1e9f, chosen = 1e9f;
+                        for (int i = 1; i <= 64; ++i) {
+                            uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
+                            if (!p || p == r.local || Read<uint8_t>(p + EO::m_iTeamNum) == team || !IsAlive(p)) continue;
+                            Vector3 head;
+                            if (!Skeleton::BonePos(p, Skeleton::Head, head)) continue;
+                            float sc;
+                            switch ((int)c.a) {
+                                case 1:  sc = (head - r.ctx->eye).Length(); break;
+                                case 2:  sc = (float)Read<int32_t>(p + EO::m_iHealth); break;
+                                default: sc = Aimbot::FOVDist(r.ctx->view, Aimbot::CalcAngle(r.ctx->eye, head)); break;
+                            }
+                            if (sc < best) best = sc;
+                            if (i == Ragebot::g_target) chosen = sc;
+                        }
+                        if ((int)c.a != 3 && chosen > best + 1e-3f) ++x.mismatch;
+                    }
+                }
+                if (r.ctx && Ragebot::m_bIsScoped && Read<bool>(r.local + Ragebot::m_bIsScoped)) ++x.scopedTicks;
+                }
+                int fired = 0, pending = 0;
+                for (int i = st->logStart; i < ShotLog::g_count; ++i) {
+                    const ShotLog::Shot& s = ShotLog::g_shots[i];
+                    if (s.state == ShotLog::Pending) ++pending; else if (s.state != ShotLog::NoFire) ++fired;
+                }
+                (void)fired;
+                if (!ss->done) ss->done = GetTickCount64() - ss->winMs >= (ULONGLONG)c.ms ||
+                                          (c.rc.shots > 0 && (int)(Ragebot::g_shots - ss->shots0) >= c.rc.shots);
+                if (!ss->done) return Wait;
+                g_cfg.rage_enabled = false;
+                if (pending && GetTickCount64() - ss->winMs < (ULONGLONG)c.ms + 1000) return Wait;   // let them resolve
+                x.presses = (int)(Ragebot::g_shots - ss->shots0);
+                x.scopes = (int)(Ragebot::g_scopes - ss->scopes0);
+                int lastSlot = 0;
+                for (int i = st->logStart; i < ShotLog::g_count; ++i) {
+                    const ShotLog::Shot& s = ShotLog::g_shots[i];
+                    if (s.in.hc >= 0 && s.in.hc < x.hcMin) x.hcMin = s.in.hc;
+                    if (c.rc.hc > 0.f && s.in.hc < (int)c.rc.hc) ++x.hcBelow;
+                    if (lastSlot) { ++x.trans; if (s.in.slot != lastSlot) ++x.alt; }
+                    lastSlot = s.in.slot;
+                    if (s.state == ShotLog::NoFire || s.state == ShotLog::Pending) continue;
+                    ++x.fired;
+                    if (s.state == ShotLog::Hit) {
+                        ++x.hits;
+                        if (s.killed) ++x.killed; else if (s.head) ++x.headHits; else ++x.bodyHits;
+                    } else { ++x.misses; if (s.reason == ShotLog::RRecoil) ++x.recoil; }
+                }
+                if (c.kind == KTarget) {
+                    int team = Read<uint8_t>(r.local + EO::m_iTeamNum);
+                    for (int i = 1; i <= 64; ++i) {
+                        uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
+                        if (!p || p == r.local || Read<uint8_t>(p + EO::m_iTeamNum) == team || !IsAlive(p)) continue;
+                        if (i == lineSlot) x.hpLine = Read<int32_t>(p + EO::m_iHealth);
+                        else x.hpSide = Read<int32_t>(p + EO::m_iHealth);
+                    }
+                }
+                ss->phase = 3;
+            }
+            if (ss->phase == 3) {
+                g_cfg.rage_enabled = false;
+                r.Cmd("weapon_accuracy_nospread 0");
+                if (c.kind == KFov || c.kind == KCover) r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", st->spot.x, st->spot.y, st->spot.z, st->spot.yaw);
+                if (x.hcMin > 100) x.hcMin = -1;
+                ss->res.push_back(x);
+                r.Out("%-10s ticks %3d found %3d surface %3d presses %2d fired %2d hits %2d (head %d body %d) misses %d (recoil %d) hc min %d scopes %d scoped %d%s%s",
+                      c.rc.name, x.ticks, x.found, x.surface, x.presses, x.fired, x.hits, x.headHits, x.bodyHits, x.misses, x.recoil,
+                      x.hcMin, x.scopes, x.scopedTicks, x.skipped ? " SKIPPED: " : "", x.skipped ? x.note : "");
+                return Next;
+            }
+            return Wait;
+        }, 30000 });
+
+        // 6 next case
+        r.steps.push_back({ "next", [st](Run& r) -> Res {
+            if (++st->ci < st->cases.size()) { r.Goto(3); return Wait; }
+            return Next;
+        }, 0 });
+
+        // 7 report
+        r.steps.push_back({ "report", [st, ss](Run& r) -> Res {
+            auto find = [&](const char* n) -> const SetRes* {
+                for (size_t k = 0; k < ss->res.size(); ++k) if (!strcmp(SetOf(*st, k).rc.name, n)) return &ss->res[k];
+                return nullptr;
+            };
+            for (size_t k = 0; k < ss->res.size(); ++k) {
+                const SetRes& x = ss->res[k];
+                const SetCase& c = SetOf(*st, k);
+                const char* n = c.rc.name;
+                if (x.skipped) { r.Out("%s: not checked (%s)", n, x.note); continue; }
+                r.AddCheck(x.boxOut == 0, "%s: every aim point in the selected hitboxes (%d outside)", n, x.boxOut);
+                switch (c.kind) {
+                case KHc:
+                    if (c.a > 0.f)
+                        r.AddCheck(x.hcBelow == 0, "%s: every press has the ragebot's hit chance >= %.0f (%d under, lowest %d)", n, c.a, x.hcBelow, x.hcMin);
+                    break;
+                case KHitbox: {
+                    bool head = (int)c.a == 1;
+                    r.AddCheck(x.presses >= c.rc.shots && x.fired * 4 >= x.presses * 3, "%s: %d presses (>= %d), %d fired (>= 75%%)", n, x.presses, c.rc.shots, x.fired);
+                    r.AddCheck(x.hits + 2 >= x.fired, "%s: %d/%d hits with nospread (>= all but two)", n, x.hits, x.fired);
+                    r.AddCheck(head ? x.bodyHits == 0 : x.headHits == 0, "%s: every hit in the %s (head %d, body %d, killing %d)",
+                               n, kSetBoxNames((int)c.a), x.headHits, x.bodyHits, x.killed);
+                    break; }
+                case KRcs:
+                    r.AddCheck(x.presses >= c.rc.shots && x.fired * 4 >= x.presses * 3, "%s: %d presses (>= %d), %d fired (>= 75%%)", n, x.presses, c.rc.shots, x.fired);
+                    if (c.a != 0.f) r.AddCheck(x.hits >= 7, "%s: %d/%d hits with nospread (>= 7)", n, x.hits, x.fired);
+                    else {
+                        r.AddCheck(x.hits <= 5, "%s: %d/%d hits with nospread (<= 5: the spray climbs off the head)", n, x.hits, x.fired);
+                        r.AddCheck(x.recoil * 2 >= x.misses, "%s: misses from recoil %d/%d (>= half)", n, x.recoil, x.misses);
+                    }
+                    break;
+                case KFov:
+                    if (c.a < 30.f) r.AddCheck(x.found == 0 && x.presses == 0, "%s: bot 30 deg off the crosshair: target on %d/%d ticks, %d presses (0)", n, x.found, x.ticks, x.presses);
+                    else r.AddCheck(x.found * 2 >= x.ticks, "%s: bot 30 deg off the crosshair: target on %d/%d ticks (>= half)", n, x.found, x.ticks);
+                    break;
+                case KAutofire:
+                    r.AddCheck(x.found * 2 >= x.ticks && x.presses == 0, "%s: target on %d/%d ticks (>= half), %d presses (0)", n, x.found, x.ticks, x.presses);
+                    break;
+                case KCover:
+                    if (c.a == 0.f || c.b < 50.f)
+                        r.AddCheck(x.found == 0 && x.presses == 0, "%s: head centre behind cover, %s: target on %d/%d ticks, %d presses (0)",
+                                   n, c.a == 0.f ? "multipoint off" : "head scale 20 (points still hidden)", x.found, x.ticks, x.presses);
+                    else r.AddCheck(x.found * 2 >= x.ticks && x.surface == x.found && x.presses > 0,
+                                    "%s: head scale 90 finds the visible edge: target on %d/%d ticks (>= half), all surface points (%d), %d presses (> 0)",
+                                    n, x.found, x.ticks, x.surface, x.presses);
+                    break;
+                case KScope:
+                    if (c.a == 0.f) r.AddCheck(x.scopes == 0 && x.scopedTicks == 0, "%s: no scope press (%d), never scoped (%d ticks)", n, x.scopes, x.scopedTicks);
+                    else r.AddCheck(x.scopes >= 1 && x.scopedTicks > 0 && x.fired >= 1, "%s: scoped (%d presses, %d ticks) then fired (%d of %d presses)", n, x.scopes, x.scopedTicks, x.fired, x.presses);
+                    break;
+                case KTarget:
+                    r.AddCheck(x.found * 2 >= x.ticks, "%s: a target on %d/%d ticks (>= half)", n, x.found, x.ticks);
+                    if ((int)c.a == 2) r.AddCheck(x.hpLine != x.hpSide, "%s: the two bots' health differs (%d / %d: the rule is tested)", n, x.hpLine, x.hpSide);
+                    if ((int)c.a == 3) r.AddCheck(x.trans >= 4 && x.alt == x.trans, "%s: consecutive shots alternate between the bots (%d/%d)", n, x.alt, x.trans);
+                    else r.AddCheck(x.mismatch == 0, "%s: the chosen target follows the rule on every tick (%d not)", n, x.mismatch);
+                    break;
+                }
+            }
+            // hit chance: higher = fewer presses, all of them more accurate
+            const SetRes *h0 = find("hc0"), *h30 = find("hc30"), *h60 = find("hc60"), *h90 = find("hc90");
+            if (h0 && h30 && h60 && h90) {
+                r.AddCheck(h90->presses >= 1 && h90->presses + 3 <= h0->presses,
+                           "hit chance: hc 90 presses less in 1.5 s than hc 0 (0/30/60/90: %d %d %d %d; 90 >= 1 and <= 0's - 3)",
+                           h0->presses, h30->presses, h60->presses, h90->presses);
+                r.AddCheck(h90->hits * 2 >= h90->fired, "hit chance: hc 90 hits %d/%d (>= half)", h90->hits, h90->fired);
+                float r0 = h0->fired ? 100.f * h0->hits / h0->fired : 0.f, r90 = h90->fired ? 100.f * h90->hits / h90->fired : 0.f;
+                r.Out("hit chance: hit rate 0/30/60/90 = %.0f %.0f %.0f %.0f %% (lowest press hc %d %d %d %d)", r0,
+                      h30->fired ? 100.f * h30->hits / h30->fired : 0.f, h60->fired ? 100.f * h60->hits / h60->fired : 0.f, r90,
+                      h0->hcMin, h30->hcMin, h60->hcMin, h90->hcMin);
+            }
+            const SetRes *on = find("rcs_on"), *off = find("rcs_off");
+            if (on && off) r.AddCheck(on->hits >= off->hits + 3, "rcs: on %d hits vs off %d (on >= off + 3)", on->hits, off->hits);
+            return Next;
+        }, 0 });
+        r.steps[5].timeoutMs = 30000;
+    }
+
+    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, smoke, bhop, antiaim, probe, cmd"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
         if (r.scenario == "rage_quick") { BuildRage(r, true);  return true; }
         if (r.scenario == "rage_move")  { BuildMove(r, false); return true; }
         if (r.scenario == "rage_moving"){ BuildMove(r, true);  return true; }
+        if (r.scenario == "rage_settings"){ BuildSettings(r); return true; }
         if (r.scenario == "stop_phys")  { BuildStopPhys(r); return true; }
         if (r.scenario == "smoke")      { BuildSmoke(r); return true; }
         if (r.scenario == "bhop")       { BuildBhop(r); return true; }

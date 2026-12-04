@@ -115,7 +115,8 @@ step); other scenarios get the step / progress / checks part only. Drawing is in
 | `bhop` | ~7 s | Jump held through the command: once with bhop off, 4 s with bhop on; jumps and grounded ticks per landing |
 | `antiaim` | ~8 s | W held through the command for 0.7 s with anti-aim off / Backward / Jitter 180 / Spin 45: walk distance and direction, sent yaw, camera |
 | `rage_quick` | ~4 s | `rage` with the AK at 800 units, 15 shots |
-| `rage` | ~35 s | The ragebot against one standing bot; cases below |
+| `rage` | ~37 s | The ragebot against one standing bot; cases below |
+| `rage_settings` | ~40 s | Every ragebot setting against standing bots: hit chance, hitboxes, recoil compensation, FOV, auto-fire, multipoint + head scale, auto-scope, target modes (below) |
 | `rage_move` | ~45 s | Shooting while strafing: auto-stop off / Quick / Full, a Deagle, Quick with anti-aim (below) |
 | `rage_moving` | ~12 s | The ragebot against a walking bot (AK, Deagle): hit rate and miss reasons (below) |
 | `stop_phys` | ~5 s | Auto-stop physics without a bot: speed per tick for off / Quick / Full (below) |
@@ -138,9 +139,9 @@ defaults; the bot stays.
 
 | Case | Weapon | Distance | Shots | Default hit chance |
 |---|---|---|---|---|
-| `ak300` / `ak800` / `ak1500` | AK-47, full auto | 300 / 800 / 1500 | 20 | 0 (raw spray) |
-| `deagle800` | Desert Eagle | 800 | 10 | 0 |
-| `awp1500` | AWP, scoped | 1500 | 5 | 60 |
+| `ak300` / `ak800` / `ak1500` | AK-47, full auto | 300 / 800 / 1500 | 20 / 20 / 30 | 0 (raw spray) |
+| `deagle800` | Desert Eagle | 800 | 20 | 0 |
+| `awp1500` | AWP, scoped | 1500 | 6 | 60 |
 | `ssg1500` | SSG 08, scoped | 1500 | 5 | 60 |
 
 Snipers default to hit chance 60 (the menu's default): with 0 the ragebot fires the
@@ -196,21 +197,55 @@ be told apart exactly.
 Checks per case: all shots fired and resolved; at most 25 % of presses did not fire;
 press-to-hit latency <= 8 ticks (or the hit pairing above can't be trusted); the camera
 moved < 0.05 deg during the case (the ragebot aims silently: only the sent command); and,
-with `rcs=1`, a minimum hit rate:
+with `rcs=1`:
 
-| Case | spread on | `nospread=1` |
-|---|---|---|
-| ak300 | 70 % | 90 % |
-| ak800 | 35 % | 90 % |
-| ak1500 | 30 % | 90 % |
-| deagle800 | 20 % | 90 % |
-| awp1500 / ssg1500 | 20 % | 80 % |
+- **no miss that is not spread**: `recoil`, `resolver` and `unknown` must be 0, `occlusion`
+  + `moved` (a bot still settling after a respawn) at most 2. This is the regression check:
+  broken recoil compensation turns ~every miss into `recoil` (measured with `rcs=0`), aim
+  off the target gives `recoil` / `unknown`, a resolver or lag-comp bug its own reason;
+- a minimum hit rate:
+
+| Case | spread on | `nospread=1` | measured (spread on) |
+|---|---|---|---|
+| ak300 | 65 % (13/20) | 90 % | 149/160 = 93 % |
+| ak800 | 25 % (5/20) | 90 % | 99/160 = 62 % |
+| ak1500 | 13 % (4/30) | 90 % | 71/160 = 44 % |
+| deagle800 | 5 % (1/20) | 90 % | 36/110 = 33 % |
+| awp1500 | 15 % (1/6) | 66 % | 28/40 = 70 % |
+| ssg1500 | 20 % | 80 % | 6/10 |
 
 `nospread=1` isolates recoil: with recoil compensation working every gun lands every
-shot on the head (measured 100 %), so 90 % catches a broken punch read. With spread on
-the floors are regression guards set well under the measured rates (ROADMAP "Testing");
-5 sniper shots make one miss 20 %, so those are loose. `rcs=0` runs report but do not
-check the hit rate.
+shot on the head (measured 98-100 %), so 90 % catches a broken punch read. With spread on
+a hit is chance, so the floors are binomial: at the measured rate the chance of a false
+fail is < 0.1 % per case and ~0.13 % for the whole run (~1.3 % if every gun's true rate were
+at the 95 % lower bound of its measurement). The old floors (70/35/30/20 % with 20 AK and
+10 Deagle shots) failed ~18 % of runs at the same rates. They only catch "the hits
+stopped" (e.g. the hit signal broke); the miss-reason check does the rest. `rcs=0` runs
+report but do not check the hit rate or the reasons.
+
+### `rage_settings`
+
+Setup as `rage` (de_nuke spot, one bot `dist` in front, test damage scales). Each case starts from `TestConfig`
+(head only, no multipoint, head / body scale 70 / 60, auto-fire, auto-scope, FOV 180, rcs on, hc 0), sets its own
+`rage_*` fields, gives the bot 500 health (`ent_fire player sethealth 500`: a bot that dies mid-case respawns out of
+sight) and runs the ragebot for a time window or N presses. `cases=a,b,...` picks some; `verbose=1` prints the
+ragebot state every 8 ticks. Every case checks that every aim point is in the selected hitboxes.
+
+| Cases | Setting | Checks |
+|---|---|---|
+| `hc0` / `hc30` / `hc60` / `hc90` | `rage_hitchance`, AK at 800, 1.5 s each | every press has the ragebot's hit chance >= the setting; hc 90 presses >= 1 and >= 3 fewer than hc 0; hc 90 hits >= half |
+| `box_head` / `box_body` | `rage_hitboxes` 0x01 / 0x1C, nospread, 8 presses | every hit in that group (health drop >= 5 = head); hits >= fired - 2 |
+| `rcs_on` / `rcs_off` | `rage_rcs`, AK spray at 800, nospread, 10 presses | on >= 7 hits, off <= 5 with >= half of its misses `recoil`, on >= off + 3 |
+| `fov10` / `fov60` | `rage_fov`, the view turned 30 deg off the bot | 10: no target, no press; 60: a target on >= half the ticks |
+| `nofire` | `rage_autofire` off | a target on >= half the ticks, 0 presses |
+| `mp_off` / `mp_on_s20` / `mp_on_s90` | `rage_multipoint`, `rage_head_scale` | the player is moved where the bot's head centre is behind cover and only the scale-90 edge points are visible (traced search, one forward row per tick); off and scale 20: no target, no press; scale 90: a target on >= half the ticks, every one a surface point, presses > 0. If no such position is found the three are reported "not checked" |
+| `scope_off` / `scope_on` | `rage_autoscope`, SSG 08 at 1500, hc 60 | off: no scope press, never scoped; on: scoped, then >= 1 shot fired |
+| `tgt_fov` / `tgt_dist` / `tgt_health` / `tgt_cycle` | `rage_target` 0-3, a second bot 400 units out, 48 to the side | 0-2: on every tick the chosen bot is the rule's best (crosshair angle / distance / health; ties either); `tgt_fov` fires 6 shots at the line bot so the health mode has a difference to follow (checked); 3: consecutive shots alternate between the bots |
+
+Auto-stop (`rage_autostop` 0 / 1 / 2) is `rage_move`'s. Floors (nospread rates measured 98-100 %, rcs off ~10 %,
+hc 90 ~90 %): P(a false fail) under 0.2 % per check. Measured 2026-12-04 (3 runs): hc 0/30/60/90 presses 13 / 16 / 14 / 6,
+hc 90 hits 17/18; nospread head 7/7 and body 7/7 in their group; rcs on 9/9, off 2/9 (7 recoil misses); cover at 71 units
+sideways; SSG: the first press after scoping does not fire (2 presses, 1 shot).
 
 ### `stop_phys`
 
