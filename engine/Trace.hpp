@@ -42,6 +42,23 @@ namespace Trace {
         // `lea rcx,[rbp+0]; call InitTraceResult` sits just before the block
         inline constexpr const char* kSigInitTrace = "48 8D 4D 00 E8 ? ? ? ? 48 8B 8F";
 
+        // Hit entity. Another TraceShape caller (client+0x82211B in build 2000951, mask
+        // 0xC3011) checks the result right after the call:
+        //   call TraceShape
+        //   movss xmm0,[rbp+F]          ; trace.fraction
+        //   ucomiss xmm0,[1.0] ; jp ; je skip   ; nothing hit -> skip
+        //   mov rcx,[rbp+E]             ; trace.hit_entity
+        //   test rcx,rcx ; je skip
+        //   mov rax,[rcx] ; call [rax+0x4F0]   ; virtual call on the entity
+        // F and E are offsets from the same rbp, so hit_entity = fraction - (F - E).
+        // In that build F = 0x7C, E = -0x28, fraction = 0xAC -> hit_entity = 0x08.
+        // Two more callers (client+0x99C8B0, +0x9C6C1D) read [trace+8]->[+0x10]->[+0x10],
+        // i.e. entity->m_pEntity->handle, which is what an entity pointer there looks like.
+        inline constexpr const char* kSigHitEnt =
+            "E8 ? ? ? ? F3 0F 10 45 ? 0F 2E 05 ? ? ? ? 7A 02 74 ? 48 8B 4D ? 41 8B F4 48 85 C9 74 ? 48 8B 01 FF 90";
+        constexpr int kHeFraction = 9;    // disp8 of the fraction read
+        constexpr int kHeEntity   = 24;   // disp8 of the hit entity read
+
         using tInitRay    = void(__fastcall*)(void* ray, const float* minsMaxs);
         using tInitTrace  = void*(__fastcall*)(void* trace);
         using tInitFilter = void(__fastcall*)(void* filter, void* skip, uint64_t mask, uint8_t layer, uint8_t flags);
@@ -52,6 +69,7 @@ namespace Trace {
         inline bool        g_tried     = false;
         inline uintptr_t   g_mgrGlobal = 0, g_filterVt = 0;
         inline uint32_t    o_fraction  = 0;
+        inline uint32_t    o_hitEntity = 0;   // 0 = not found (callers fall back)
         inline tInitRay    fInitRay    = nullptr;
         inline tInitTrace  fInitTrace  = nullptr;
         inline tInitFilter fInitFilter = nullptr;
@@ -75,8 +93,10 @@ namespace Trace {
         }
 
         // SEH-guarded, POD only. Returns fraction in [0,1]; 1 when nothing was hit.
+        // *hitEnt gets the entity the trace stopped on (0 if none or unknown offset).
         inline float RawFraction(uintptr_t skip, const Vector3* start, const Vector3* end,
-                                 uint64_t mask, uint8_t layer, float half) {
+                                 uint64_t mask, uint8_t layer, float half, uintptr_t* hitEnt) {
+            *hitEnt = 0;
             __try {
                 void* mgr = *reinterpret_cast<void**>(g_mgrGlobal);
                 if (!mgr) return 1.f;
@@ -102,6 +122,7 @@ namespace Trace {
                 fTraceShape(mgr, ray, start, end, filter, trace);
                 InterlockedIncrement(&g_calls);
                 float f = *reinterpret_cast<float*>(trace + o_fraction);
+                if (o_hitEntity) *hitEnt = *reinterpret_cast<uintptr_t*>(trace + o_hitEntity);
                 if (!(f >= 0.f && f <= 1.f)) return 1.f;
                 return f;
             } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -156,10 +177,43 @@ namespace Trace {
         }
         if (!ok) { Log::Warn("[trace] pieces failed validation: tracing off"); return false; }
         g_ok = true;
-        Log::Ok("[trace] TraceShape=client+0x%llX mgr=client+0x%llX fraction@+0x%X",
+
+        // Hit entity offset (optional: without it visibility uses the old distance rule).
+        o_hitEntity = 0;
+        if (uintptr_t h = Pattern::Find("client.dll", kSigHitEnt)) {
+            int fd = Read<int8_t>(h + kHeFraction), ed = Read<int8_t>(h + kHeEntity);
+            int off = (int)o_fraction - (fd - ed);
+            if (RelAt(h, 1, 5) != (uintptr_t)fTraceShape)
+                Log::Warn("[trace] hit-entity site calls another function: hit entity off");
+            else if (off < 0 || off >= (int)o_fraction || (off & 7))
+                Log::Warn("[trace] hit entity offset 0x%X implausible: hit entity off", off);
+            else
+                o_hitEntity = (uint32_t)off;
+        } else {
+            Log::Warn("[trace] hit-entity site not found: visibility uses the distance rule");
+        }
+        Log::Ok("[trace] TraceShape=client+0x%llX mgr=client+0x%llX fraction@+0x%X hit_entity@+0x%X",
                 (unsigned long long)((uintptr_t)fTraceShape - img.begin),
-                (unsigned long long)(g_mgrGlobal - img.begin), o_fraction);
+                (unsigned long long)(g_mgrGlobal - img.begin), o_fraction, o_hitEntity);
         return true;
+    }
+
+    // True when the trace result's hit entity offset was found (Ray fills `hit`).
+    inline bool HasHitEntity() { return detail::g_ok && detail::o_hitEntity != 0; }
+
+    // Like Fraction, and `hit` = the entity the trace stopped on: the pawn for a player,
+    // the world entity for map geometry, 0 when nothing was hit (or HasHitEntity() is false).
+    inline float Ray(uintptr_t skip, const Vector3& start, const Vector3& end,
+                     uint64_t mask, uint8_t layer, float half, uintptr_t& hit) {
+        hit = 0;
+        if (!detail::g_ok) return 1.f;
+        float f = detail::RawFraction(skip, &start, &end, mask, layer, half, &hit);
+        if (f < 0.f) {
+            Log::Error("[trace] exception inside TraceShape: tracing disabled");
+            hit = 0;
+            return 1.f;
+        }
+        return f;
     }
 
     // Fraction of the way from start to end before something matching `mask` is hit
@@ -168,13 +222,8 @@ namespace Trace {
     // Returns 1 when tracing is unavailable; an exception turns tracing off for good.
     inline float Fraction(uintptr_t skip, const Vector3& start, const Vector3& end,
                           uint64_t mask, uint8_t layer, float half = 0.f) {
-        if (!detail::g_ok) return 1.f;
-        float f = detail::RawFraction(skip, &start, &end, mask, layer, half);
-        if (f < 0.f) {
-            Log::Error("[trace] exception inside TraceShape: tracing disabled");
-            return 1.f;
-        }
-        return f;
+        uintptr_t ent;
+        return Ray(skip, start, end, mask, layer, half, ent);
     }
 
     inline long Calls() { return detail::g_calls; }
