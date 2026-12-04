@@ -214,11 +214,18 @@ namespace Menu {
         ImGui::Combo("Auto-stop", &g_cfg.rage_autostop, Ragebot::kStopNames);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Stops you when running is what holds the shot back. Quick: just slow enough to be accurate. Full: to a standstill.");
-        ImGui::TextDisabled("Visible points only for now: no autowall yet.");
+        ImGui::Checkbox("Autowall", &g_cfg.rage_autowall);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Also shoots through walls when the predicted damage reaches the minimum damage.");
+        ImGui::BeginDisabled(!g_cfg.rage_autowall);
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderInt("Minimum damage", &g_cfg.rage_mindmg, 1, 120);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Least predicted damage for a shot (visible or through walls). A target with less health left is shot anyway.");
         ImGui::EndDisabled();
-
-        ComingSoon("Planned");
-        ImGui::BulletText("Autowall / minimum damage");
+        if (g_cfg.rage_autowall && !Autowall::Ok())
+            ImGui::TextDisabled("Autowall unavailable in this build: visible points only.");
+        ImGui::EndDisabled();
     }
 
     // ---- Legit (current aimbot) ----

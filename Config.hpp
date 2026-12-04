@@ -72,6 +72,8 @@ struct Config {
     float rage_hitchance    = 60.f;   // % of simulated bullets that must hit the target, 0 = off
     bool  rage_rcs          = true;   // aim minus the aim punch (recoil compensation)
     int   rage_autostop     = 1;      // Ragebot::Stop (0 off, 1 quick, 2 full)
+    bool  rage_autowall     = false;  // also shoot through walls (engine/Autowall.hpp)
+    int   rage_mindmg       = 20;     // least predicted damage per shot (visible or through walls), 1-120
 
     // ---- Clan tag ----
     bool  clantag_enabled   = false;
