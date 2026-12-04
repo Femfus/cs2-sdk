@@ -11,6 +11,8 @@
 #include "../features/AntiAim.hpp"
 #include "../features/Aimbot.hpp"
 #include "../features/Ragebot.hpp"
+#include "../features/HitFx.hpp"
+#include "../features/PenCrosshair.hpp"
 #include "../engine/Visibility.hpp"
 #include "../engine/TickContext.hpp"
 #include "../tests/Tests.hpp"
@@ -41,6 +43,8 @@ namespace CreateMove {
         PROFILE_ZONE_PTR(pzRage, "ragebot",   "game");
         PROFILE_ZONE_PTR(pzAA,   "antiaim",   "game");
         PROFILE_ZONE_PTR(pzVis,  "visibility","game");
+        PROFILE_ZONE_PTR(pzHit,  "hitfx",     "game");
+        PROFILE_ZONE_PTR(pzPen,  "pencross",  "game");
 
         // our work before + after the original, recorded as one sample (so max is per tick)
         int64_t t0 = pzTick ? Profile::Now() : 0;
@@ -90,6 +94,9 @@ namespace CreateMove {
         ctx.cmd.Finish();
         // Line-of-sight for ESP / aimbot: the engine trace must run on the game thread.
         { Profile::Scope z(pzVis); Visibility::Update(ctx); }
+        // Hit feedback + penetration crosshair: read the game here, the render thread draws.
+        { Profile::Scope z(pzHit); HitFx::Tick(ctx); }
+        { Profile::Scope z(pzPen); PenCrosshair::Tick(ctx); }
         if (pzTick) pzTick->Add(pre + (Profile::Now() - t1), true);
         return ret;
     }

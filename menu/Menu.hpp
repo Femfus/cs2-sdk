@@ -323,8 +323,55 @@ namespace Menu {
         ImGui::BeginDisabled(!g_cfg.thirdperson_enabled);
         ImGui::SetNextItemWidth(200.f);
         ImGui::SliderFloat("Distance", &g_cfg.thirdperson_dist, 50.f, 300.f, "%.0f");
+        ImGui::Checkbox("Zoom animation", &g_cfg.thirdperson_anim);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The camera glides out when third person turns on, back in before it turns off,\nand to a new distance when you move the slider.");
+        ImGui::BeginDisabled(!g_cfg.thirdperson_anim);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderFloat("Zoom speed", &g_cfg.thirdperson_anim_speed, 0.25f, 4.f, "%.2fx");
+        ImGui::EndDisabled();
         SectionLabel("Press V to toggle in game");
         ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        SectionLabel("Hit feedback");
+        ImGui::Checkbox("Hitmarker", &g_cfg.hitfx_marker);
+        ImGui::SameLine(0.f, 16.f);
+        ImGui::Checkbox("Damage numbers", &g_cfg.hitfx_numbers);
+        ImGui::BeginDisabled(!g_cfg.hitfx_marker && !g_cfg.hitfx_numbers);
+        ImGui::ColorEdit4("Normal##hit", g_cfg.hitfx_col_normal, ImGuiColorEditFlags_NoInputs);
+        ImGui::SameLine(0.f, 24.f);
+        ImGui::ColorEdit4("Head##hit",   g_cfg.hitfx_col_head,   ImGuiColorEditFlags_NoInputs);
+        ImGui::SameLine(0.f, 24.f);
+        ImGui::ColorEdit4("Kill##hit",   g_cfg.hitfx_col_kill,   ImGuiColorEditFlags_NoInputs);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderFloat("Duration", &g_cfg.hitfx_duration, 0.3f, 3.f, "%.1f s");
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderFloat("Size##hit", &g_cfg.hitfx_size, 0.5f, 2.f, "%.1fx");
+        ImGui::BeginDisabled(!g_cfg.hitfx_numbers);
+        ImGui::Checkbox("Stack quick hits", &g_cfg.hitfx_stack);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Hits on the same target in quick succession add up into one rising number.");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        SectionLabel("Crosshair");
+        ImGui::Checkbox("Penetration crosshair", &g_cfg.pen_enabled);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Green: a shot goes through the wall in front with at least the minimum damage (Rage tab).\nYellow: goes through with less. Red: stops in the wall.");
+        ImGui::SameLine(0.f, 16.f);
+        ImGui::BeginDisabled(!g_cfg.pen_enabled);
+        ImGui::Checkbox("Show damage", &g_cfg.pen_show_dmg);
+        ImGui::EndDisabled();
+        if (g_cfg.pen_enabled && !Autowall::Ok())
+            ImGui::TextDisabled("Autowall unavailable in this build: crosshair hidden.");
         ImGui::Spacing();
     }
 
