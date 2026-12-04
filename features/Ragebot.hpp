@@ -151,6 +151,9 @@ namespace Ragebot {
     // inaccuracy - move - air; m_bIsWalking missing = never walking, the steeper curve)
     inline uintptr_t m_fAccuracyPenalty       = 0;   // C_CSWeaponBase, float
     inline uintptr_t m_bIsWalking             = 0;   // C_CSPlayerPawn, bool
+    // air / ground acceleration scale (missing: 1 on the ground, kAirFriction in the air)
+    inline uintptr_t m_pMovementServices      = 0;   // C_BasePlayerPawn, pointer
+    inline uintptr_t m_flSurfaceFriction      = 0;   // CPlayer_MovementServices_Humanoid, float
     // CCSWeaponBaseVData (required for the prediction: any missing = prediction off)
     inline uintptr_t vd_spread = 0, vd_stand = 0, vd_jump = 0, vd_land = 0, vd_move = 0;   // CFiringModeFloat
     inline uintptr_t vd_jumpInit = 0, vd_jumpApex = 0;                                       // float
@@ -237,6 +240,10 @@ namespace Ragebot {
         // chance uses GetInaccuracy as it is (the old behaviour), one line.
         m_fAccuracyPenalty = FindField(cswb, 2, "m_fAccuracyPenalty");
         m_bIsWalking       = FindField(pawn, 2, "m_bIsWalking");
+        static const char* bpawn[] = { "C_BasePlayerPawn" };
+        static const char* msvc[]  = { "CPlayer_MovementServices_Humanoid", "CCSPlayer_MovementServices" };
+        m_pMovementServices = FindField(bpawn, 1, "m_pMovementServices");
+        m_flSurfaceFriction = FindField(msvc, 2, "m_flSurfaceFriction");
         auto vdf = [](const char* f) -> uintptr_t {
             int32_t o = Schema::Offset("CCSWeaponBaseVData", f);
             return (o > 0 && o < 0x10000) ? (uintptr_t)o : 0;
@@ -949,7 +956,9 @@ namespace Ragebot {
     // Movement this tick (the speed the prediction uses), in priority order:
     //   ground auto-stop (latched, StopDecide) > air stop > slow walk > the player's own keys.
     //   Air stop (auto-stop on): counter-strafe in the air in the ticks before the apex window
-    //     so speed2D <= 0.34 V - 2 there (~43 u/s per tick), then no keys + walk (IN_SPEED).
+    //     so speed2D <= 0.34 V - 2 there (12 x V / 64 x the surface friction per tick: ~43
+    //     u/s after a plain jump, ~11 while bunny hopping, see kAirFriction), then no keys +
+    //     walk (IN_SPEED, button bits only: SetWalk).
     //     Only when the shot at the window could pass: the penalty floor of the mode then
     //     (scoped for a sniper with auto-scope), the weapon ready by then. In practice only
     //     the scoped SSG 08 qualifies. It never touches jump (bhop keeps priority).
@@ -961,6 +970,20 @@ namespace Ragebot {
     constexpr float kJumpImpulse   = 301.993f;
     constexpr float kAirAccel      = 12.f;
     constexpr float kAirWish       = 30.f;
+    // m_flSurfaceFriction (it scales AirAccelerate), read from the movement services each
+    // tick; this is the fallback in the air. Measured in the air: 1.0 after a plain jump
+    // (counter keys took ~41 u/s a tick off at 230 max speed), 0.25 while bunny hopping
+    // (~10.3 u/s), the prediction within 0.2 u/s both ways once read.
+    constexpr float kAirFriction   = 0.25f;
+    // After a teleport (setpos, respawn: the origin moves by more than kTeleportDist
+    // sideways in one tick) the shot waits until a tick's speed comes out as the tick
+    // before predicted it (within kPredTrust), at most kTeleportHold ticks. Measured after
+    // a test's setpos: the player stayed at 0 u/s with keys held for 1 to ~20 ticks
+    // (predicted 19.8), then moved as predicted. Other misses (running into a wall) don't
+    // hold: the model overestimates the speed there.
+    constexpr float kPredTrust     = 6.f;
+    constexpr float kTeleportDist  = 32.f;
+    constexpr int   kTeleportHold  = 128;
     constexpr float kAirGoalMargin = 2.f;              // air stop goal: 0.34 V - this
     constexpr float kSlowFrac      = 0.30f;            // slow walk: speed cap, x V
     constexpr int   kAirLatch      = 4;
@@ -971,6 +994,7 @@ namespace Ragebot {
         bool     ok, ground, jump, moveOk, ducked, walkKey;
         Vector3  vel;
         float    speed, yaw;
+        float    fric;         // surface friction (scales the air acceleration)
         uint64_t keys;         // the player's movement keys in this command
         int      landing;      // -1 not tested yet, 0 no, 1 lands inside this tick
     };
@@ -985,6 +1009,36 @@ namespace Ragebot {
     inline int      g_airLeft  = 0;          // air stop latch
     inline int      g_slowLeft = 0;          // slow walk latch (target seen)
     inline bool     g_walkNow = false, g_walkPrev = false, g_walkRelease = false;   // IN_SPEED held by us
+    inline float    g_predSpeed = 0.f;       // the speed PlanMove predicted for after g_predTick
+    inline int      g_predTick  = -1;
+    inline Vector3  g_lastOrigin{};          // TrackTeleport: the origin at g_originTick
+    inline int      g_originTick = -1;
+    inline int      g_teleTick   = -1;       // last teleport seen; -1 = settled
+
+    // Every tick (the ragebot on or not): a teleport starts the settle hold (kTeleportDist).
+    inline void TrackTeleport(TickContext& ctx) {
+        if (ctx.tick < 0 || ctx.tick == g_originTick) return;
+        if (!ctx.pawn || !ctx.alive) { g_originTick = -1; return; }
+        Vector3 o = GetAbsOrigin(ctx.pawn);
+        if (g_originTick == ctx.tick - 1) {
+            float dx = o.x - g_lastOrigin.x, dy = o.y - g_lastOrigin.y;   // horizontal: a long fall is no teleport
+            if (dx * dx + dy * dy > kTeleportDist * kTeleportDist) g_teleTick = ctx.tick;
+        }
+        if (g_teleTick >= 0 && (ctx.tick - g_teleTick > kTeleportHold || ctx.tick < g_teleTick)) g_teleTick = -1;
+        g_lastOrigin = o; g_originTick = ctx.tick;
+    }
+
+    // Walk (IN_SPEED) held or let go through the button bits only (value, and changed when
+    // it differs from what the last command left), never with a subtick step: IN_SPEED is
+    // not one of the step buttons the server takes, and measured, a command carrying an
+    // IN_SPEED step lost every step it had (the counter keys let go on that tick kept
+    // braking for the whole tick, the press at when = 0 of a key had no effect).
+    inline void SetWalk(UserCmd::Cmd& cmd, bool held) {
+        uint64_t b = cmd.Buttons(), c = cmd.ChangedMask();
+        bool was = ((b ^ c) & UserCmd::IN_SPEED) != 0;
+        cmd.RemoveSteps(UserCmd::IN_SPEED);
+        cmd.SetButtonBits(UserCmd::IN_SPEED, held, was != held);
+    }
 
     inline void MotionPre(TickContext& ctx) {
         Motion& m = g_mo;
@@ -1004,6 +1058,12 @@ namespace Ragebot {
         m.ducked  = (Read<uint32_t>(ctx.pawn + Movement::m_fFlags) & (1u << 1)) != 0;   // FL_DUCKING
         Vector3 a;
         m.yaw = ctx.cmd.ViewAngles(a) ? a.y : ctx.view.y;
+        m.fric = m.ground ? 1.f : kAirFriction;
+        if (m_pMovementServices && m_flSurfaceFriction) {
+            uintptr_t ms = Read<uintptr_t>(ctx.pawn + m_pMovementServices);
+            float f = ms ? Read<float>(ms + m_flSurfaceFriction) : -1.f;
+            if (std::isfinite(f) && f > 0.01f && f <= 1.f) m.fric = f;
+        }
         m.ok = true;
     }
 
@@ -1027,20 +1087,31 @@ namespace Ragebot {
     }
 
     // Horizontal speed after one tick with the wish direction (wx, wy) (wish = false: no
-    // input). Ground: the game's WalkMove (friction, accelerate, clamp; the walking factor
-    // is left out, so the result is an upper bound with walk held). Air: AirAccelerate
-    // (no friction, the added speed capped by sv_air_max_wishspeed).
-    inline float PredictMove2D(float vx, float vy, bool ground, bool wish, float wx, float wy, float vmax) {
+    // input). Ground: the game's WalkMove (friction, accelerate, clamp). Friction skips a
+    // player standing still (under 0.1 u/s: measured 0 -> 19.8 with keys at 230, the full
+    // acceleration). Air: AirAccelerate (no friction, the added speed capped by
+    // sv_air_max_wishspeed, the acceleration scaled by the surface friction fric).
+    // walk: IN_SPEED held. The ground acceleration is then 5.5 x 250 x 0.52 u/s^2 at any
+    // speed (measured with the AK: 11.17 u/s a tick instead of 18.5, also counter-strafing
+    // at 176 u/s; the V/250 factor does not apply), and under 0.52 V + 25 the max speed
+    // is x0.52 too (CheckParameters).
+    inline float PredictMove2D(float vx, float vy, bool ground, bool wish, float wx, float wy, float vmax, float fric,
+                               bool walk = false) {
         float wishspeed = vmax < 260.f ? vmax : 260.f;
+        float rateK = 5.5f * (wishspeed > 250.f ? wishspeed : 250.f) * (vmax < 250.f ? vmax / 250.f : 1.f);
+        if (walk) {
+            rateK = 5.5f * (wishspeed > 250.f ? wishspeed : 250.f) * 0.52f;
+            if (sqrtf(vx * vx + vy * vy) < 0.52f * wishspeed + (float)kWalkGuard) wishspeed *= 0.52f;
+        }
         if (ground) {
             float sp = sqrtf(vx * vx + vy * vy);
-            float drop = (sp > 80.f ? sp : 80.f) * 5.2f * kDt;
+            float drop = sp < 0.1f ? 0.f : (sp > 80.f ? sp : 80.f) * 5.2f * kDt;
             float ns = sp - drop, left = 0.f;
             if (ns < 0.f) { left = -ns; ns = 0.f; }
             if (sp > 0.001f) { vx *= ns / sp; vy *= ns / sp; } else { vx = vy = 0.f; }
             if (wish) {
                 float add = wishspeed - (vx * wx + vy * wy);
-                float rate = 5.5f * (wishspeed > 250.f ? wishspeed : 250.f) * (vmax < 250.f ? vmax / 250.f : 1.f) - left / kDt;
+                float rate = rateK - left / kDt;
                 if (add > 0.f && rate > 0.f) {
                     float s = rate * kDt < add ? rate * kDt : add;
                     vx += wx * s; vy += wy * s;
@@ -1052,7 +1123,7 @@ namespace Ragebot {
         if (wish) {
             float add = (wishspeed < kAirWish ? wishspeed : kAirWish) - (vx * wx + vy * wy);
             if (add > 0.f) {
-                float s = kAirAccel * wishspeed * kDt;
+                float s = kAirAccel * wishspeed * fric * kDt;
                 if (s > add) s = add;
                 vx += wx * s; vy += wy * s;
             }
@@ -1061,23 +1132,24 @@ namespace Ragebot {
     }
 
     // Speed after this tick with relative keys (the 8-direction wish the server quantizes to).
-    inline float PredictKeys(uint64_t keys, bool ground, float vmax) {
+    inline float PredictKeys(uint64_t keys, bool ground, float vmax, bool walk = false) {
         float wx = 0.f, wy = 0.f;
         bool wish = WishDir(keys, g_mo.yaw, wx, wy);
-        return PredictMove2D(g_mo.vel.x, g_mo.vel.y, ground, wish, wx, wy, vmax);
+        return PredictMove2D(g_mo.vel.x, g_mo.vel.y, ground, wish, wx, wy, vmax, ground ? 1.f : g_mo.fric,
+                             walk && !g_mo.ducked);
     }
 
     // Counter keys against the velocity, if they leave less speed than no keys (else 0).
-    inline uint64_t CounterKeys(bool ground, float vmax, float& wxOut, float& wyOut, float& speedOut) {
+    inline uint64_t CounterKeys(bool ground, float vmax, float& wxOut, float& wyOut, float& speedOut, bool walk = false) {
         float sp = g_mo.speed;
-        float none = PredictKeys(0, ground, vmax);
+        float none = PredictKeys(0, ground, vmax, walk);
         speedOut = none;
         if (sp < 0.1f) return 0;
         wxOut = -g_mo.vel.x / sp; wyOut = -g_mo.vel.y / sp;
         float f, l;
         uint64_t keys = KeysToward(wxOut, wyOut, g_mo.yaw, f, l);
         if (!keys) return 0;
-        float with = PredictKeys(keys, ground, vmax);
+        float with = PredictKeys(keys, ground, vmax, walk);
         if (!(with < none)) return 0;
         speedOut = with;
         return keys;
@@ -1254,19 +1326,19 @@ namespace Ragebot {
             g_walkNow = true;
             float cap = kSlowFrac * vmax, sp = 0.f;
             if (g_mo.speed > cap) {
-                g_planKeys = CounterKeys(true, vmax, g_planWx, g_planWy, sp);
+                g_planKeys = CounterKeys(true, vmax, g_planWx, g_planWy, sp, true);
                 g_planCounter = g_planKeys != 0;
             } else {
-                float with = PredictKeys(g_mo.keys, true, vmax);
+                float with = PredictKeys(g_mo.keys, true, vmax, true);
                 if (with <= cap) { g_planKeys = g_mo.keys; sp = with; }
-                else sp = PredictKeys(0, true, vmax);
+                else sp = PredictKeys(0, true, vmax, true);
             }
             InterlockedIncrement(&g_slowTicks);
             return sp;
         }
         if (!found && g_slowLeft > 0) --g_slowLeft;
         // the player's own keys
-        return PredictKeys(g_mo.keys, g_mo.ground, vmax);
+        return PredictKeys(g_mo.keys, g_mo.ground, vmax, g_mo.walkKey);
     }
 
     // Should the air stop run (a jump shot is coming)? In the air, not landing, the weapon
@@ -1282,7 +1354,7 @@ namespace Ragebot {
         if (Landing(ctx.pawn)) return false;
         int k0 = pvz > kWin ? (int)ceilf((pvz - kWin) / kGravTick) : 0;   // ticks until the window
         float goal = kAccurate * vmax - kAirGoalMargin;
-        int need = g_mo.speed > goal ? (int)ceilf((g_mo.speed - goal) / (kAirAccel * (vmax < 260.f ? vmax : 260.f) * kDt)) : 0;
+        int need = g_mo.speed > goal ? (int)ceilf((g_mo.speed - goal) / (kAirAccel * (vmax < 260.f ? vmax : 260.f) * g_mo.fric * kDt)) : 0;
         if (k0 > need + 1) return false;                           // not yet
         // ready by the window
         if (m_iClip1 && Read<int32_t>(weapon + m_iClip1) <= 0) return false;
@@ -1554,6 +1626,7 @@ namespace Ragebot {
         g_cur = {}; g_sticky = {}; g_awTick = false;
         g_acc.ok = false; g_mo.ok = false;
         g_walkPrev = g_walkRelease = false;
+        g_predTick = -1;
         PlanEnd();
         StopEnd();
     }
@@ -1610,6 +1683,7 @@ namespace Ragebot {
     // command was aimed (silently): the caller then skips the key sync like for silent aim.
     inline bool OnCreateMove(TickContext& ctx) {
         UserCmd::Cmd& cmd = ctx.cmd;
+        TrackTeleport(ctx);
         if (!g_cfg.rage_enabled || !ctx.active || AntiAim::g_stop || !cmd.Ok()) {
             // a press of ours must still be let go, or the server keeps "holding" attack
             if ((g_pressNow || g_scopeNow) && cmd.cmd) {
@@ -1617,7 +1691,7 @@ namespace Ragebot {
                 if (g_scopeNow) cmd.Release(UserCmd::IN_ATTACK2);
             }
             // walk (IN_SPEED) of ours too, unless the player holds it
-            if (g_walkNow && cmd.cmd && !(cmd.Buttons() & UserCmd::IN_SPEED)) cmd.Release(UserCmd::IN_SPEED);
+            if (g_walkNow && cmd.cmd && !(cmd.Buttons() & UserCmd::IN_SPEED)) SetWalk(cmd, false);
             Reset();
             return false;
         }
@@ -1673,7 +1747,13 @@ namespace Ragebot {
                 bool stopRun = stopOn && g_stopCan && g_stopLeft > 0;
                 bool airWanted = found && stopOn && haveV && !stopRun &&
                                  AirStopWanted(ctx, weapon, r.pawn, eye, ang + punch, vmax);
+                // after a teleport: settled once last tick's predicted speed came true (kPredTrust)
+                if (g_teleTick >= 0 && g_teleTick < tick && g_predTick == tick - 1 && g_mo.ok &&
+                    fabsf(g_predSpeed - g_mo.speed) <= kPredTrust)
+                    g_teleTick = -1;
+                bool predTrust = g_teleTick < 0;
                 float pspeed = PlanMove(ctx, found, airWanted, stopRun, haveV ? vmax : 0.f);
+                g_predSpeed = pspeed; g_predTick = haveV && g_mo.ok ? tick : -1;
                 if (found) PredictAcc(ctx, weapon, pspeed, g_walkNow);
                 if (found) {
                     g_target = r.slot; g_hitbox = r.hitbox; g_point = r.index;
@@ -1695,6 +1775,8 @@ namespace Ragebot {
                         if (g_mo.jump || (!g_mo.ground && Landing(local))) {
                             // takeoff (vz ~296 on the shot tick) or landing (+ Land x fall speed): never
                             InterlockedIncrement(&g_tickHeld);
+                        } else if (!predTrust) {
+                            // just teleported, the movement not yet as predicted: wait
                         } else {
                             bool hcOk = HitChanceOk(weapon, r.pawn, eye, bullet);
                             bool fallback = false;
@@ -1705,9 +1787,13 @@ namespace Ragebot {
                                 g_aimPoint = r.point; g_aimAng = ang;
                                 InterlockedIncrement(&g_fallbacks);
                             }
-                            // in the air with the hit chance off: auto-stop still waits for the window
-                            bool airHold = hcOk && stopOn && !g_mo.ground && !(g_cfg.rage_hitchance > 0.f) &&
-                                           g_acc.ok && (!g_acc.window || g_acc.pmove > 0.f);
+                            // in the air with the hit chance off, or while the air stop brakes for
+                            // the apex window: wait for the window (air term 0) under the line, even
+                            // when the hit chance would pass a tick early
+                            bool planAir = g_plan == PlanAirStop && g_acc.airNext;
+                            bool airHold = hcOk && stopOn && !g_mo.ground && g_acc.ok &&
+                                           (!(g_cfg.rage_hitchance > 0.f) || planAir) &&
+                                           (!g_acc.window || g_acc.pmove > 0.f);
                             if (airHold) {
                                 InterlockedIncrement(&g_airHeld);
                             } else if (hcOk && stopOn && StopAbove(weapon)) {
@@ -1748,8 +1834,8 @@ namespace Ragebot {
         // auto-stop first: the movement keys, before the aim's movement fix rotates them
         if (g_stopNow) StopApply(ctx);
         else PlanApply(ctx);   // air stop / slow walk
-        if (g_walkNow)          cmd.SetHeld(UserCmd::IN_SPEED, true);
-        else if (g_walkRelease) cmd.Release(UserCmd::IN_SPEED);
+        if (g_walkNow)          SetWalk(cmd, true);
+        else if (g_walkRelease) SetWalk(cmd, false);
         // (press / release: value, changed and a step at when = 0, deduplicated, onto a
         // button-less step when no spare object is left: UserCmd::Cmd::Button)
         if (g_scopeNow)                   cmd.Press(UserCmd::IN_ATTACK2);

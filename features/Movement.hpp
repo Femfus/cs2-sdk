@@ -88,6 +88,7 @@ namespace Movement {
     inline int   g_mode = Release;
     inline float g_when = 0.f;
     inline bool  g_airPressed = false;   // last tick pressed in the air for a predicted landing
+    inline int   g_groundPresses = 0;    // grounded ticks in a row that pressed jump
 
     // Writes the jump decision into the finished command.
     inline void Apply(TickContext& ctx) {
@@ -107,10 +108,24 @@ namespace Movement {
             if (heldBefore) {
                 g_mode = Release;
                 g_airPressed = false;
+                g_groundPresses = 0;
             } else if (OnGround(ctx.pawn)) {
-                g_mode = g_airPressed ? Repress : PressGround;
+                // Still on the ground after two ticks that pressed there: the server took
+                // the press as a key already held (it never saw jump go up), and pressing on
+                // would hold it for good. Measured: the first "bhop on" of a test run
+                // sometimes pressed on every tick for 12 s without one jump. Let go for one
+                // tick, then press again. (A standing landing normally jumps after one or
+                // two grounded ticks, see the bhop scenario.)
+                if (g_groundPresses >= 2) {
+                    g_mode = Release;
+                    g_groundPresses = 0;
+                } else {
+                    g_mode = g_airPressed ? Repress : PressGround;
+                    ++g_groundPresses;
+                }
                 g_airPressed = false;
             } else {
+                g_groundPresses = 0;
                 float f = PredictLandFrac(ctx.pawn);
                 if (f >= 0.f && f < 0.9f) {
                     g_mode = PressAir;
@@ -162,7 +177,7 @@ namespace Movement {
     // refreshed once at the end of hkCreateMove).
     inline void OnCreateMove(TickContext& ctx) {
         if (!g_cfg.bhop_enabled || !ctx.active || !ctx.cmd.Ok() || !(Input::Down(g_cfg.bhop_key) || g_testHold)) {
-            g_tick = -1; g_press = false; g_airPressed = false;   // the game's own command goes out untouched
+            g_tick = -1; g_press = false; g_airPressed = false; g_groundPresses = 0;   // the game's own command goes out untouched
             return;
         }
         if (!ctx.pawn || !ctx.alive) return;
