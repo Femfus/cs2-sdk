@@ -27,7 +27,9 @@
 #include "../offsets/SchemaTable.hpp"
 #include "../interfaces/Schema.hpp"
 #include "../engine/Trace.hpp"
+#include "../engine/Console.hpp"
 #include "../features/AimPunch.hpp"
+#include "../features/ShotLog.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -388,6 +390,8 @@ namespace Hooks {
         Skeleton::Init();          // CModel bone-name offsets, checked against the game's accessors
         Trace::Resolve();          // engine trace (camera collision + visibility)
         AimPunch::Resolve();       // recoil: the game's aim punch function (ragebot recoil compensation)
+        ShotLog::Resolve();        // server hit counter (shot log / tests)
+        Console::Resolve();        // client console commands (tests)
 
         WNDCLASSEXA wc = { sizeof(wc), 0, DefWindowProcA, 0, 0, GetModuleHandleA(nullptr),
                            nullptr, nullptr, nullptr, nullptr, "tmp_dx11", nullptr };
