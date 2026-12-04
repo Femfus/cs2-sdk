@@ -175,11 +175,13 @@ Standing jumps land too slowly for the jump at the landing itself, so measured
 
 Finds a direction with 400 units clear (the view yaw first, then 45 deg steps), then per
 case: `setpos` / `setang` back to the start, standing still, W held through the command
-(button + forward 1.0) for 0.7 s. Checks: direction within 10 deg of the view, camera
+(button + forward 1.0) for 0.7 s. Checks: anti-aim off walked 20-220 units (the speed
+depends on the weapon out), direction within 10 deg of the view, camera
 still on the real angles (< 0.5 deg), and with anti-aim: walked within 15 units of the
 anti-aim off walk, active >= 90 % of the ticks, sent yaw different from the view (>= 90
-deg, spin >= 30). Measured 2026-12-04 with an AWP out: off / Backward / Jitter 180 106.8
-units, Spin 45 94.6 units (1.3 deg off).
+deg, spin >= 30). Measured 2026-12-04, the same before and after the O3 rework: AK out,
+off / Backward / Jitter 180 115.4 units, Spin 45 106.1 (0.4 deg off); scoped AWP on the
+`rage` spot 37.3 / 37.3 / 37.3 / ~28 units (Spin walks a little less, before and after).
 
 ## Adding a scenario
 
