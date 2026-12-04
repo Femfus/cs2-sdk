@@ -57,6 +57,19 @@ struct Config {
     float aa_jitter         = 40.f;   // total jitter range, degrees
     float aa_spin_speed     = 20.f;   // degrees per tick
 
+    // ---- Ragebot (features/Ragebot.hpp) ----
+    bool  rage_enabled      = false;  // replaces the legit aimbot while on
+    int   rage_key          = 0;      // 0 = always, else a VK code (Ragebot::kKeyCodes)
+    int   rage_target       = 0;      // Ragebot::Select (0 FOV, 1 distance, 2 health, 3 cycle)
+    float rage_fov          = 180.f;  // degrees from the crosshair
+    int   rage_hitboxes     = 0x1D;   // Ragebot::Hitbox bits: head, chest, stomach, pelvis
+    bool  rage_multipoint   = true;
+    float rage_head_scale   = 70.f;   // % of the capsule radius
+    float rage_body_scale   = 60.f;
+    bool  rage_autofire     = true;
+    bool  rage_autoscope    = true;
+    bool  rage_team_check   = true;
+
     // ---- Clan tag ----
     bool  clantag_enabled   = false;
     char  clantag_text[16]  = "molly";

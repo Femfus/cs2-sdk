@@ -7,6 +7,7 @@
 #include "InterFont.hpp"
 #include "../features/ClanTag.hpp"
 #include "../features/AntiAim.hpp"
+#include "../features/Ragebot.hpp"
 #include "../config/ConfigIO.hpp"
 #include "../engine/Trace.hpp"
 #include "../input/Input.hpp"
@@ -170,10 +171,44 @@ namespace Menu {
 
         ImGui::Spacing();
         ImGui::Separator();
-        ComingSoon("Ragebot");
-        ImGui::BulletText("Hitscan + multipoint");
-        ImGui::BulletText("Autowall / penetration");
-        ImGui::BulletText("Auto-stop, auto-scope");
+        ImGui::Spacing();
+
+        SectionLabel("Ragebot");
+        ImGui::Checkbox("Enable ragebot", &g_cfg.rage_enabled);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Silent aim at the first visible point. Replaces the legit aimbot while on.");
+        ImGui::BeginDisabled(!g_cfg.rage_enabled);
+        int keyIdx = Ragebot::KeyIndex(g_cfg.rage_key);
+        ImGui::SetNextItemWidth(160.f);
+        if (ImGui::Combo("Key", &keyIdx, Ragebot::kKeyNames)) g_cfg.rage_key = Ragebot::kKeyCodes[keyIdx];
+        ImGui::SetNextItemWidth(160.f);
+        ImGui::Combo("Target", &g_cfg.rage_target, Ragebot::kSelectNames);
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderFloat("Max FOV", &g_cfg.rage_fov, 1.f, 180.f, "%.0f deg");
+        ImGui::Checkbox("Team check##rage", &g_cfg.rage_team_check);
+
+        SectionLabel("Hitboxes");
+        for (int i = 0; i < Ragebot::HbCount; ++i) {
+            if (i % 4) ImGui::SameLine(0.f, 16.f);
+            ImGui::CheckboxFlags(Ragebot::kHitboxNames[i], &g_cfg.rage_hitboxes, 1 << i);
+        }
+        ImGui::Checkbox("Multipoint", &g_cfg.rage_multipoint);
+        ImGui::BeginDisabled(!g_cfg.rage_multipoint);
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderFloat("Head scale", &g_cfg.rage_head_scale, 0.f, 100.f, "%.0f%%");
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderFloat("Body scale", &g_cfg.rage_body_scale, 0.f, 100.f, "%.0f%%");
+        ImGui::EndDisabled();
+
+        ImGui::Checkbox("Autofire", &g_cfg.rage_autofire);
+        ImGui::SameLine(0.f, 16.f);
+        ImGui::Checkbox("Auto-scope", &g_cfg.rage_autoscope);
+        ImGui::TextDisabled("Visible points only for now: no autowall or hit chance yet.");
+        ImGui::EndDisabled();
+
+        ComingSoon("Planned");
+        ImGui::BulletText("Autowall / minimum damage");
+        ImGui::BulletText("Hit chance, auto-stop");
     }
 
     // ---- Legit (current aimbot) ----

@@ -10,6 +10,7 @@
 #include "../features/Movement.hpp"
 #include "../features/AntiAim.hpp"
 #include "../features/Aimbot.hpp"
+#include "../features/Ragebot.hpp"
 #include "../engine/Visibility.hpp"
 #include "InFlight.hpp"
 
@@ -48,6 +49,7 @@ namespace CreateMove {
         PROFILE_ZONE_PTR(pzTick, "tick",      "game");
         PROFILE_ZONE_PTR(pzBhop, "bhop",      "game");
         PROFILE_ZONE_PTR(pzAim,  "aimbot",    "game");
+        PROFILE_ZONE_PTR(pzRage, "ragebot",   "game");
         PROFILE_ZONE_PTR(pzAA,   "antiaim",   "game");
         PROFILE_ZONE_PTR(pzVis,  "visibility","game");
 
@@ -66,6 +68,9 @@ namespace CreateMove {
         bool active = Movement::g_active && Input::Focused();
         { Profile::Scope z(pzBhop); Movement::OnCreateMove(input, cmd, active); }
         bool silentAimed = false;
+        // Ragebot (when enabled) instead of the legit aimbot: Aimbot::Allowed is false then.
+        { Profile::Scope z(pzRage); silentAimed = Ragebot::OnCreateMove(input, cmd, active); }
+        if (!g_cfg.rage_enabled)
         { Profile::Scope z(pzAim); silentAimed = Aimbot::OnCreateMove(input, cmd, active) && g_cfg.aimbot_silent; }
         {
             Profile::Scope z(pzAA);

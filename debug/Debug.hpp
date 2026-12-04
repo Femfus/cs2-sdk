@@ -9,6 +9,7 @@
 #include "../features/EntityList.hpp"
 #include "../features/Skeleton.hpp"
 #include "../hooks/CreateMove.hpp"
+#include "../features/Ragebot.hpp"
 #include "../features/EntityCache.hpp"
 #include "../engine/Trace.hpp"
 #include "../engine/Visibility.hpp"
@@ -143,6 +144,13 @@ namespace Debug {
                   AntiAim::g_sentPitch, AntiAim::g_sentYaw, (long)AntiAim::g_restores, (long)AntiAim::g_staleFixes,
                   g_cfg.aimbot_enabled ? "on" : "off", g_cfg.aimbot_silent ? " (silent)" : "",
                   (long)Aimbot::g_aimTicks, Aimbot::g_target);
+        if (g_cfg.rage_enabled)
+            Log::Info("ragebot target=%d hitbox=%s point=%d traces=%d (max %d) scans=%ld shots=%ld scopes=%ld",
+                      Ragebot::g_target,
+                      Ragebot::g_hitbox >= 0 && Ragebot::g_hitbox < Ragebot::HbCount ? Ragebot::kHitboxNames[Ragebot::g_hitbox] : "-",
+                      Ragebot::g_point, Ragebot::g_traces, Ragebot::g_maxTraces,
+                      (long)Ragebot::g_scans, (long)Ragebot::g_shots, (long)Ragebot::g_scopes);
+        Ragebot::g_maxTraces = 0;
         Log::Info("input: %s  focused=%s  lmb=%s (msg presses %u)  delete presses %u",
                   Input::Fallback() ? "polling (no messages yet)" : "messages",
                   Input::Focused() ? "yes" : "no", Input::Down(VK_LBUTTON) ? "down" : "up",

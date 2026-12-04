@@ -92,6 +92,7 @@ namespace Aimbot {
     // that is the key too: a tap released before this CreateMove call still fires.
     inline bool Allowed(uintptr_t client_base, uintptr_t local_pawn, bool cmdAttack = false) {
         if (!g_cfg.aimbot_enabled || !local_pawn || !IsAlive(local_pawn)) return false;
+        if (g_cfg.rage_enabled) return false;   // the ragebot replaces it while on
         bool keyDown = Input::Down(g_cfg.aimbot_key) ||                       // focus-gated
                        (cmdAttack && g_cfg.aimbot_key == VK_LBUTTON && Input::Focused());
         if (!keyDown) return false;

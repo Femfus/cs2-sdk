@@ -325,7 +325,8 @@ namespace Hooks {
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        { Profile::Scope z(pzEsp);  ESP::Run(g_client_base, local_pawn, vm, sw, sh); ESP::DrawHitboxes(vm, sw, sh); Visuals::AimFov(sw, sh); }
+        { Profile::Scope z(pzEsp);  ESP::Run(g_client_base, local_pawn, vm, sw, sh); ESP::DrawHitboxes(vm, sw, sh); Visuals::AimFov(sw, sh);
+          Ragebot::DrawDebug([&](const Vector3& w, Vector2& o) { return W2S(w, o, vm, sw, sh); }, Draw::DL()); }
         { Profile::Scope z(pzMenu); Menu::Render(); }
 
         {
@@ -382,6 +383,7 @@ namespace Hooks {
         Offsets::Resolve();        // client.dll globals by signature (offsets/Runtime.hpp)
         Schema::Init();            // schema system, waits for client.dll's bindings
         SchemaTable::Apply();      // field offsets by class/field name
+        Ragebot::Resolve();        // weapon / tick base / scope / immunity fields
         Skeleton::Init();          // CModel bone-name offsets, checked against the game's accessors
         Trace::Resolve();          // engine trace (camera collision + visibility)
 

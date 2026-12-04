@@ -62,14 +62,16 @@ namespace Visibility {
     // Only trace when a feature uses the result.
     inline bool Wanted() {
         return (g_cfg.esp_enabled && g_cfg.esp_vis_check) ||
-               (g_cfg.aimbot_enabled && g_cfg.aimbot_vis_only);
+               (g_cfg.aimbot_enabled && g_cfg.aimbot_vis_only) ||
+               g_cfg.rage_enabled;   // orders the ragebot's candidates (hidden ones last)
     }
 
     // Which players a consumer reads visibility for: ESP only colours enemies, and the
     // aimbot only targets teammates when its team check is off (ROADMAP O2).
     inline bool Needed(bool enemy) {
         if (enemy) return true;
-        return g_cfg.aimbot_enabled && g_cfg.aimbot_vis_only && !g_cfg.aimbot_team_check;
+        return (g_cfg.aimbot_enabled && g_cfg.aimbot_vis_only && !g_cfg.aimbot_team_check) ||
+               (g_cfg.rage_enabled && !g_cfg.rage_team_check);
     }
 
     inline int PartOfGroup(int group) {

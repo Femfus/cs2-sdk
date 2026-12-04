@@ -31,7 +31,7 @@ namespace ConfigIO {
     X(aimbot_key) X(aimbot_vis_only) X(aimbot_silent) X(aimbot_draw_fov) X(aimbot_fov_col)                       \
     X(bhop_enabled) X(bhop_key)                                                                 \
     X(thirdperson_enabled) X(thirdperson_key) X(thirdperson_dist)                               \
-    X(aa_enabled) X(aa_pitch) X(aa_yaw) X(aa_yaw_offset) X(aa_jitter) X(aa_spin_speed)          \
+    X(aa_enabled) X(aa_pitch) X(aa_yaw) X(aa_yaw_offset) X(aa_jitter) X(aa_spin_speed)              X(rage_enabled) X(rage_key) X(rage_target) X(rage_fov) X(rage_hitboxes) X(rage_multipoint)      X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
     X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
 
     constexpr int kVersion = 1;
@@ -253,6 +253,12 @@ namespace ConfigIO {
         clampF(c.aa_yaw_offset, -180.f, 180.f);
         clampF(c.aa_jitter, 0.f, 180.f);
         clampF(c.aa_spin_speed, 1.f, 60.f);
+        if (c.rage_key < 0 || c.rage_key > 255) c.rage_key = def.rage_key;   // 0 = always
+        clampI(c.rage_target, 0, 3);              // Ragebot::SelCount - 1
+        clampF(c.rage_fov, 1.f, 180.f);
+        c.rage_hitboxes &= 0x7F;                  // Ragebot::kAllHitboxes
+        clampF(c.rage_head_scale, 0.f, 100.f);
+        clampF(c.rage_body_scale, 0.f, 100.f);
         clampI(c.clantag_anim, 0, 4);             // ClanTag::Count - 1
         clampF(c.clantag_speed, 0.5f, 10.f);
     }
