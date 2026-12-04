@@ -25,6 +25,7 @@ The phases are:
 |---|---|---|
 | Hooks: Present / ResizeBuffers / WndProc / SDL mouse / raw input | `hooks/Hooks.hpp` | Working (menu drawn in game) |
 | CreateMove (per-tick, game thread) | `hooks/CreateMove.hpp` | Hooked. Bhop, aimbot, ragebot, anti-aim and visibility run here |
+| Per-tick context + usercmd helper | `engine/TickContext.hpp`, `engine/UserCmd.hpp` | Built once per CreateMove call; every command edit goes through it, one CRC refresh (O3) |
 | OverrideView, third person with collision | `features/ThirdPerson.hpp` | Working |
 | Offsets by signature | `offsets/Runtime.hpp`, `offsets/offsets.hpp` | Checked offline, 5/5 |
 | Schema field offsets | `interfaces/Schema.hpp`, `offsets/SchemaTable.hpp` | Checked offline, 30/30 |
@@ -41,7 +42,7 @@ The phases are:
 | Shot log (hit / miss + reason) | `features/ShotLog.hpp` | Server hit counter per shot; used by the tests |
 | In-game tests | `tests/` (`Tests.hpp`, `Scenarios.hpp`, `run.py`, `README.md`) | `python tests/run.py <scenario>`; see "Testing" |
 | Bhop | `features/Movement.hpp` | Per tick, edits `IN_JUMP` in the usercmd (R3) |
-| Anti-aim (pitch / yaw / jitter / spin) | `features/AntiAim.hpp` | Edits the usercmd and refreshes the CRC. Tested on `-insecure` |
+| Anti-aim (pitch / yaw / jitter / spin) | `features/AntiAim.hpp` | Edits the usercmd (movement fix in `UserCmd`). Tested on `-insecure` and by `tests/` |
 | Clan tag animations | `features/ClanTag.hpp` | Preview only: no way to send it yet |
 | Input layer | `input/Input.hpp` | Keys from WndProc / raw input (R6) |
 | Menu (6 tabs, stock ImGui widgets) | `menu/Menu.hpp` | World and Lua tabs are placeholders |
@@ -123,7 +124,7 @@ Each item says what's wrong with the current way and what replaces it.
 - **Now:** `Aimbot::Run` runs in Present and writes `dwViewAngles`. That ties smoothing to the
   frame rate, competes with subtick input (EXPECTATIONS item 3), and can't do silent aim.
 - **Better:** run in CreateMove after the original, edit `base->viewangles`, then
-  `RefreshCrc`, the same path `AntiAim::ApplySeh` already uses and verified. Make the
+  `RefreshCrc`, the same path anti-aim already used and verified. Make the
   smoothing per tick. A silent-aim option comes nearly for free.
 - **Note for RCS:** `m_aimPunchAngle` no longer exists in the schema. Punch now lives
   behind `C_CSPlayerPawn::m_pAimPunchServices` (0x1598), and
@@ -674,11 +675,38 @@ CreateMove.
     trace stops at the first visible part; measured in game (see R5). Not done: the
     aimbot-FOV filter.
   - Should cut traces by 3–6x.
-- [ ] **O3. One per-tick context.** Movement, anti-aim and visibility each call
+- [x] **O3. One per-tick context.** Movement, anti-aim and visibility each call
   `GetModuleHandleA("client.dll")` and `GetLocalPawn()` (controller → handle → entity,
   about 7 reads) every tick. `hkCreateMove` should resolve these once and pass a
   `TickContext { client, localPawn, eye, cmd }` to every per-tick feature. Lua's
   `on_createmove` (Phase 6) gets the same context.
+  - **Done (2026-12-04)** with a usercmd helper (rework note below). `engine/TickContext.hpp`
+    is built once per call right after the original: client base, local controller / pawn,
+    alive, eye, camera angles, active weapon + definition index, the command's tick, a
+    new-tick flag, active (focused + menu closed, or a test run) and the command
+    (`ctx.cmd`). Movement, Ragebot, Aimbot, AntiAim (incl. `FixStaleCmd`), Visibility,
+    ShotLog and the test runner take it; none of them reads the local player itself any
+    more. Features that reset their own tick memory (bhop, ragebot, anti-aim's jitter /
+    spin step) keep it: `ctx.newTick` is only "first call of this tick", and a feature
+    switched on mid-tick must still decide on that call.
+  - Measured (`prof game`, `tick` zone, two A/B runs of `rage nospread=1` against the
+    build before): 8.6 / 8.1 us before, 7.7 / 7.2 us after during the run (the per-feature
+    CRC refreshes became one); idle 7.5 / 7.5 before, 7.6 / 7.3 after.
+  - **Rework note: one usercmd helper (`engine/UserCmd.hpp`).** Bhop, ragebot, aimbot,
+    anti-aim and the tests each had their own copy of "add a subtick step from a spare
+    object", their own `__try` frames for the same fields, the button / layout constants,
+    and each refreshed the CRC itself. Now `UserCmd::Cmd` (one per call, in the context)
+    has the reads (tick, buttons, changed, presses incl. steps, view angles, move), the
+    button edits (bits, `AddStep` with dedupe / front / onto-a-button-less-step flags,
+    `RemoveSteps`, `Press` / `Release` incl. the attack1 history index, `SetHeld` for a
+    key the game didn't see), angles (`SetViewAngles` base + history + strip deltas,
+    `ReplaceViewAngles` for the stale-command fix), movement (`SetMove`, `FixMovement`
+    with the key remap, `SyncKeys`), `SetWeaponSelect`, and a `dirty` flag: the CRC is
+    refreshed once by `Finish()` at the end of `hkCreateMove`. `dirty` is set before the
+    first write of each edit, so an edit a fault cut short still gets the refresh (the
+    old per-feature `touched` flag). Every method is one SEH frame; the `Raw` helpers have
+    none and only run inside one. The measured reasons (press timing, the step fallback,
+    the key remap) moved with the code. This is the API `on_createmove` (L3) wraps.
 - [x] **O4. Cache `client.dll`'s base once.** It never moves while the game runs, yet Done: `Offsets::ClientBase()` (not yet run in game).
   `GetModuleHandleA` is called from Present, CreateMove and OverrideView. Store it in
   `Offsets::Resolve()`.
@@ -823,7 +851,7 @@ A versioned table, `sdk.api_version = 1`. Names below are proposals.
     from R3).
   - `ctx` is the O3 `TickContext`.
   - The binding refreshes the CRC once after all scripts run, the same way
-    `AntiAim::ApplySeh` does today, so scripts can't forget to.
+    `UserCmd::Cmd::Finish` does for the built-in features since O3, so scripts can't forget to.
 - [ ] `on_override_view(view)`: FOV and camera origin/angles (the same hook as third person).
 - [ ] `trace.line(from, to, mask)`: wraps `Trace::Fraction`. Game thread only; calling it
   from `on_paint` returns an error.
@@ -896,11 +924,20 @@ build (ejecting the old one), runs the scenario through
   `CCSPlayer_BulletServices::m_totalHitsOnServer` going up (1 tick after the shot,
   offline), miss reasons occlusion / moved / recoil / spread / resolver / unknown.
 - [x] `rage`: AK 300 / 800 / 1,500, Deagle 800, AWP and SSG 1,500 against a standing bot on
-  de_nuke, ~35 s; `smoke` (< 1 s), `rage_quick` (~4 s), `probe`, `cmd`.
+  de_nuke, ~35 s; `smoke` (< 1 s), `rage_quick` (~4 s), `probe`, `cmd`. Also checks that
+  the camera does not move while the ragebot fires (silent aim).
+- [x] `bhop` (~7 s): jump held through the command (`Tests::Hold`, the game runs unfocused),
+  bhop off must jump once, bhop on: takeoffs and grounded ticks per landing from
+  `m_fFlags` / the vertical speed. Standing jumps: 6 takeoffs in 4 s, grounded 1,1,1,2,2
+  ticks, every run, before and after O3.
+- [x] `antiaim` (~8 s): W held through the command for 0.7 s with anti-aim off / Backward /
+  Jitter 180 / Spin 45: walk distance within 15 units of anti-aim off, direction within
+  10 deg, sent yaw differs from the view, camera stays on the real angles. Same numbers
+  before and after O3 (AK: 115.4 units x3, Spin 106.1).
 - [ ] Game events (`player_hurt`, `bullet_impact`): exact damage, hitgroup and impact
   points, to tell spread from unknown misses for sure.
 - [ ] Scenarios for moving targets (lag compensation), anti-aim targets (resolver), the
-  legit aimbot, bhop and anti-aim.
+  legit aimbot, bhop with strafing (speed kept at mid-tick landings).
 - `host_timescale 2` was tried and broke the hit rate (client and server disagree); the
   tests run at 1.
 
