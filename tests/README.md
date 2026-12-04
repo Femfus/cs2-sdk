@@ -363,7 +363,8 @@ Scenarios written as text, read when the run starts: editing one needs no rebuil
 reinject. `tests/scripts/<name>.txt` (copied by run.py to `%APPDATA%\MollySDK\tests\scripts`,
 where the DLL reads it): `python tests/run.py scripts/<name>.txt [key=value ...]`. Examples:
 `smoke.txt` and `rage_quick.txt` (ports of the C++ ones), `hc_sweep.txt` (a `for` loop),
-`cond.txt` (the ragebot under player / bot movement conditions).
+`cond.txt` (the ragebot under player / bot movement conditions), `truth.txt` (server truth +
+exact per-shot prediction, below).
 
 ```
 # hit chance sweep at a standing bot          # '#' at the start or after a space: comment
@@ -395,12 +396,12 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `repeat <n> ... end` / `for <var> <v1> <v2> ... end` | the block n times (`$i` = 1..n) / once per value (`$var`); unrolled when the run starts |
 | `map <name>` | loads the map, waits until the player is alive (8 s at least) |
 | `spot nuke \| here \| <x> <y> <z> <yaw>` | stand there (`nuke`: the `rage` spot, checks the line of sight for the farthest `place`, loads de_nuke once and starts the script again if not usable) |
-| `setup` | the rage scenarios' server: bots kicked, `sv_cheats`, endless warmup, respawn, `bot_stop`, `bot_dont_shoot`, infinite ammo, damage x0.05 / x0.02, ShotLog on (reset); restored at the end |
+| `setup` | the rage scenarios' server: `sv_cheats`, endless warmup, respawn, no spawn immunity, `bot_stop`, `bot_dont_shoot`, infinite ammo, damage x0.05 / x0.02, ShotLog on (reset); restored at the end. Bots already there stay |
 | `cmd <console line>` / `cleanup <console line>` | send now / send at the end of the run (also after a failure) |
 | `set <field> <value>` | any setting (as `cfg.`), e.g. `set rage_enabled 1` |
-| `bots <n>` | kicks the bots, adds n enemy bots |
+| `bots <n>` | n enemy bots: kept when exactly n enemies and no team mates are there already, else kicked and added |
 | `botmove on\|off` | the bots walk their routes (`bot_ignore_players 1; bot_stop 0`) / stand |
-| `place bot <dist> [side]` | the player on the spot, the first enemy bot `dist` units in front (`side` to the right), still |
+| `place bot <dist> [side] [now]` | the player on the spot, the first enemy bot `dist` units in front (`side` to the right), still for 2 ticks (a walking bot: 600 ms). `now`: on as soon as it is there (teleport tests) |
 | `weapon <name>` | `ak47`, `deagle`, `awp`, `ssg08`, `m4a1`, `usp_silencer`, ... (out through the command) |
 | `hold <keys> <seconds>` | keys held (`w+a+jump`; `w a s d jump duck walk attack attack2 use`), then let go |
 | `move <keys>\|off [seconds]` | keys held until `move off` (or for `seconds`) |
@@ -415,6 +416,9 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `expect <metric> <op> <value>` | a check on the current case (`< <= > >= == !=`) |
 | `expect_binom hits <p> [alpha]` | hits >= the binomial floor for the case's shots at rate p (0..1 or %), false-fail chance alpha (default 0.001) |
 | `print <text>` | a line in the output |
+| `truth on\|off` | server truth: the server's per-shot logging cvars, the logging listener and its echo probe (fails the run if it does not come back: "server truth unavailable"); off at the end of the run |
+| `mimic on <yaw offset>\|off` | the bot copies our commands (`bot_knives_only 1; bot_mimic 1; bot_mimic_yaw_offset <yaw>`): our anti-aim angles, movement and jumps become its own; off: `bot_mimic 0` |
+| `expect_agree <max>` | at most `max` shots of the case where the predicted hit / miss differs from the server's (and at least one predicted) |
 
 Movement conditions (`move`, `crouch`, `walk`, `bhop`, `jump on`, `strafe`, `circle`) are
 written into every command by `Tests::ApplyMove`, before Movement and the ragebot (which see
@@ -428,6 +432,52 @@ Metrics (per case): `presses` (ragebot presses), `shots` (fired and resolved), `
 `shot_speed_max` (the tick after), `ticks_to_press_median` / `_max` (target found -> press),
 `target_ticks`, `rage_ticks`, `ticks`; right now: `speed`, `grounded`, `bot_dist`,
 `view_pitch`, `view_yaw`, `console_ok`, `trace_ok`, `aimpunch_ok`, `hitcounter`.
+Prediction + server truth (below): `agree`, `disagree`, `predicted`, `predicted_hits`,
+`truth_ok`, `truth_lines`, `truth_missing`, `truth_extra`, `late_hits`, `seed_match`, `seed_n`,
+`inacc_err_max`, `spread_err_max`, `lc_checked`, `lc_head_max` / `_p95`, `lc_pos` (= `_max`) /
+`lc_pos_p95`, `lc_ang` (= `_max`) / `lc_ang_p95`, `shootpos_err_n`, `lc_fallback_n`, `tp_held`
+(presses the teleport guard held), `tp_presses` (presses within 3 ticks of the target jumping
+> 64 u, measured by ShotLog), `seed_held`, and
+`misses.<nofire|seed|accuracy|eye|lagcomp_time|pose_angle|pose_position|pose_anim|predicted|hitbox>`.
+
+### Server truth and exact prediction (`truth.txt`)
+
+Offline the listen server runs inside cs2.exe, so what it prints about each shot reaches the
+SDK through tier0's logging system (`engine/ServerLog.hpp`: a logging listener, a lock-free
+line ring, a parser on the game thread; unregistered at the end of the run and on eject).
+`truth on` turns on `weapon_accuracy_logging 1` (per bullet: inaccuracy, spread, speed, seed),
+`sv_csgo_shoot_assert_lagcompensation_error 1` + `sv_csgo_shoot_lagcompensation_max_error 0` +
+`log_verbosity Shooting detailed` (lag-comp head / origin / angle differences, shoot-position
+mismatch, lag-comp fallback to target time) and `cl_lagcompensation_test_auto_target 1`.
+
+`features/ShotLog.hpp` pairs each server line with a press (oldest first) and predicts each
+press exactly: the seed (SHA1 of the 0.5 deg bucketed sent pitch / yaw and the tick,
+`engine/Seed.hpp`, never tier0's shared random stream), the spread draws, the shot-tick
+inaccuracy, the target's capsules. So a case checks "predicted == actual" per shot
+(`expect_agree`) instead of a hit-rate floor (30 shots, 1 allowed: a bug in >= 10 % of shots
+still fails 82 % of runs), a failure names the shot, and every miss gets a class from the
+server (first match): `nofire` (no server line), `seed` (server seed != predicted),
+`accuracy` (inaccuracy / spread off by > max(5e-4, 5 %)), `eye` (shoot position mismatch),
+`lagcomp_time` (fallback / clamp), `pose_angle` (abs angle diff > 1 deg: the resolver class),
+`pose_position` (> 0.25 u), `pose_anim` (head > 0.5 u with origin and angles equal),
+`predicted` (the prediction said miss: spread, expected), `hitbox` (none of these). With truth
+on a shot resolves 2 ticks after its server line (not 16); a hit that comes later turns it
+back (`late_hits`). `cmd weapon_accuracy_nospread 1` in a script tells the prediction there is
+no spread. Without truth the old reasons stay.
+
+The ragebot side: `rage_seedhc` ("Exact seed hit chance") uses the press tick's own bullet
+instead of 128 samples (hit = press, miss = hold; `rage_seedwait` 1-2: when no tick that far
+ahead hits either, the samples decide), and a teleport guard holds fire for 3 ticks after a
+target's origin jumps > 64 u or it (re)appears (`tp_held`).
+
+`truth.txt` cases: `truth_plumb` (AK, spread: every shot has its line, seeds match,
+inaccuracy within 5e-4, no fallback, 19/20 agree), `still` (no spread: 30/30, head diff <=
+0.25), `bot_strafe` / `bot_walk` / `bot_crouch`, `aa_1..3` (the bot mimics our anti-aim
+yaw: backward / jitter / spin; `pose_angle` 0), `mimic_jump`, `teleport` (shot while it lands:
+the guard held, no press within 3 ticks), `seed_ak` / `seed_ssg` (spread on: predicted ==
+actual), `seedhc_ssg` (`rage_seedhc` on: every press a predicted hit, >= 9/10 hits). Unverified in game (the first run settles them): the echo probe reaching the
+listener, the head-check lines per shot (`lc_checked`), the seed inputs (a mismatch logs the
+tick / angle / digest variant that matches), `bot_mimic` / `bot_strafe` behaviour.
 
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument

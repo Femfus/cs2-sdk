@@ -23,7 +23,8 @@ namespace Tests { namespace Script {
 
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
-        VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint, VCount
+        VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint, VTruth, VMimic,
+        VExpectAgree, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -34,7 +35,7 @@ namespace Tests { namespace Script {
         { "set",          "set <cfg field> <value>" },
         { "bots",         "bots <n 1..10>" },
         { "botmove",      "botmove on|off" },
-        { "place",        "place bot <dist> [side]" },
+        { "place",        "place bot <dist> [side] [now] (now: on to the next line once there, not settled)" },
         { "weapon",       "weapon <name> (ak47, deagle, awp, ssg08, ...)" },
         { "hold",         "hold <keys> <seconds>" },
         { "move",         "move <keys>|off [seconds]" },
@@ -51,6 +52,9 @@ namespace Tests { namespace Script {
         { "expect",       "expect <metric> <op> <value>" },
         { "expect_binom", "expect_binom hits <p> [alpha]" },
         { "print",        "print <text>" },
+        { "truth",        "truth on|off (server truth: logging cvars + listener, engine/ServerLog.hpp)" },
+        { "mimic",        "mimic on <yaw offset> | mimic off (the bot copies our commands: bot_mimic)" },
+        { "expect_agree", "expect_agree <max disagreeing shots> (predicted hit/miss == the server's, per shot)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -100,6 +104,13 @@ namespace Tests { namespace Script {
         "air_presses", "speed_at_press_max", "speed_at_press_avg", "shot_speed_max", "ticks_to_press_median",
         "ticks_to_press_max", "target_ticks", "rage_ticks", "ticks", "speed", "grounded", "bot_dist", "nofire_rate",
         "view_pitch", "view_yaw", "console_ok", "trace_ok", "aimpunch_ok", "hitcounter",
+        // exact prediction + server truth (features/ShotLog.hpp, engine/ServerLog.hpp)
+        "agree", "disagree", "predicted", "predicted_hits", "truth_ok", "truth_lines", "truth_missing", "truth_extra",
+        "late_hits", "seed_match", "seed_n", "inacc_err_max", "spread_err_max", "lc_checked", "lc_head_max", "lc_head_p95",
+        "lc_pos", "lc_pos_max", "lc_pos_p95", "lc_ang", "lc_ang_max", "lc_ang_p95", "shootpos_err_n", "lc_fallback_n",
+        "tp_held", "tp_presses", "seed_held",
+        "misses.nofire", "misses.seed", "misses.accuracy", "misses.eye", "misses.lagcomp_time", "misses.pose_angle",
+        "misses.pose_position", "misses.pose_anim", "misses.predicted", "misses.hitbox",
     };
     inline bool KnownMetric(const std::string& m) { for (auto* k : kMetrics) if (m == k) return true; return false; }
     inline bool KnownOp(const std::string& o) { return o == "<" || o == "<=" || o == ">" || o == ">=" || o == "==" || o == "!="; }
@@ -259,9 +270,10 @@ namespace Tests { namespace Script {
                 case VBots:    return n == 1 && Int(a[1], iv, 1, 10) ? true : usage();
                 case VBotMove: case VCrouch: case VWalk: case VBhop: return n == 1 && onoff(1) ? true : usage();
                 case VPlace: {
-                    if (n < 2 || n > 3 || a[1] != "bot" || !Num(a[2], d) || d < 0.f || d > 4000.f) return usage();
+                    size_t m = n > 0 && a[n] == "now" ? n - 1 : n;   // arguments before "now"
+                    if (m < 2 || m > 3 || a[1] != "bot" || !Num(a[2], d) || d < 0.f || d > 4000.f) return usage();
                     double side = 0.0;
-                    if (n == 3 && !Num(a[3], side)) return usage();
+                    if (m == 3 && !Num(a[3], side)) return usage();
                     float reach = (float)sqrt(d * d + side * side);
                     if (reach > out.need) out.need = reach;
                     return true;
@@ -318,6 +330,11 @@ namespace Tests { namespace Script {
                 case VExpectBinom:
                     if (n < 2 || n > 3 || a[1] != "hits" || !Num(a[2], d) || d <= 0.0 || d > 100.0) return usage();
                     return n == 2 || (Num(a[3], d) && d > 0.0 && d < 1.0) ? true : usage();
+                case VTruth:   return n == 1 && onoff(1) ? true : usage();
+                case VMimic:
+                    if (n == 1 && a[1] == "off") return true;
+                    return n == 2 && a[1] == "on" && Num(a[2], d) && d >= -180.0 && d <= 180.0 ? true : usage();
+                case VExpectAgree: return n == 1 && Int(a[1], iv, 0, 10000) ? true : usage();
                 default: return usage();
                 }
             }

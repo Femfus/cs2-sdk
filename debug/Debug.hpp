@@ -13,6 +13,7 @@
 #include "../features/EntityCache.hpp"
 #include "../engine/Trace.hpp"
 #include "../engine/Visibility.hpp"
+#include "../engine/ServerLog.hpp"
 #include "../offsets/Runtime.hpp"
 #include "../offsets/SchemaTable.hpp"
 #include "SelfTest.hpp"
@@ -172,6 +173,16 @@ namespace Debug {
                       Ragebot::g_walkNow ? "held" : "-", g_cfg.rage_slowwalk ? "on" : "off",
                       (long)Ragebot::g_tickHeld, (long)Ragebot::g_airHeld, (long)Ragebot::g_fallbacks,
                       (long)Ragebot::g_airStopTicks, (long)Ragebot::g_slowTicks);
+        if (g_cfg.rage_enabled)
+            Log::Info("ragebot seed hc=%s hits=%ld held=%ld fallback=%ld last=%d  teleport guard: held=%ld jumps=%ld",
+                      g_cfg.rage_seedhc ? "on" : "off", (long)Ragebot::g_seedHits, (long)Ragebot::g_seedHeld,
+                      (long)Ragebot::g_seedFallback, (int)Ragebot::g_seedLast, (long)Ragebot::g_tpHeld, (long)Ragebot::g_tpJumps);
+        if (ServerLog::Get() != ServerLog::Off)
+            Log::Info("server truth=%s%s%s lines=%ld fire=%ld client=%ld head=%ld shootpos=%ld target=%ld clamp=%ld gunfire=%ld orphan=%ld parse_fail=%ld drops=%ld calls=%ld",
+                      ServerLog::StateName(), ServerLog::Why()[0] ? ": " : "", ServerLog::Why(),
+                      ServerLog::g_lines, ServerLog::g_nFire, ServerLog::g_nClient, ServerLog::g_nHead, ServerLog::g_nShoot,
+                      ServerLog::g_nTarget, ServerLog::g_nClamp, ServerLog::g_nGunFire, ServerLog::g_nOrphan,
+                      ServerLog::g_nParseFail, ServerLog::Drops(), ServerLog::g_calls.load());
         Ragebot::g_maxTraces = 0;
         Log::Info("input: %s  focused=%s  lmb=%s (msg presses %u)  delete presses %u",
                   Input::Fallback() ? "polling (no messages yet)" : "messages",

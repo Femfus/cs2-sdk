@@ -22,6 +22,7 @@
 #include "../engine/Trace.hpp"
 #include "../engine/Visibility.hpp"
 #include "../engine/Autowall.hpp"
+#include "../engine/Seed.hpp"         // exact spread seed (rage_seedhc)
 
 // Ragebot core (ROADMAP Phase 3, Rage tab): hitscan + multipoint, target selection,
 // autofire and auto-scope. Runs in hkCreateMove after the original, before anti-aim, and
@@ -108,6 +109,18 @@
 //      (rage_slowwalk) keeps the player under 0.30 x max speed while a target is in sight.
 //      A point failing the hit chance falls back to the best other hitbox (BetterPoint).
 //      Prediction unavailable (schema / vdata checks): GetInaccuracy as before, one line.
+//
+//   7. Exact seed hit chance (rage_seedhc, SeedHitChance below; engine/Seed.hpp). With the
+//      hit chance on, the press tick's own bullet is computed (seed of the sent angles and
+//      the tick, the spread draws, the shot-tick inaccuracy) instead of 128 samples: it
+//      hits -> press, it misses -> hold. rage_seedwait N > 0: when no tick within the next N
+//      hits either (same angles), the 128-sample hit chance decides instead. Spread getters
+//      unavailable: the samples as before.
+//
+//   8. Teleport guard (TpTrack / TpHold): no press at a target for kTpHoldTicks ticks after
+//      its origin jumped more than kTpJump units in one tick, or after it (re)appeared
+//      (spawn, respawn, back from dormant): lag compensation has no record across the jump
+//      and the client may still be interpolating it. Counted in g_tpHeld.
 //
 // Hook points: VisibleDamageOk / WallDamageOk (minimum damage, autowall) and
 // HitChanceOk (spread simulation against the target's hitbox capsules, below).
@@ -304,6 +317,8 @@ namespace Ragebot {
         float     pmove, pair;   // predicted move / air terms
         float     pspeed;    // predicted horizontal speed after the tick
         bool      fallback;  // the first point failed the hit chance: another hitbox's point (BetterPoint)
+        int32_t   seed;      // spread seed of the press (engine/Seed.hpp), set with seedHc
+        bool      seedHc;    // the exact seed decided this press (rage_seedhc)
     };
     inline ShotInfo      g_shot{};
     inline volatile LONG g_shotSeq = 0;
@@ -654,6 +669,92 @@ namespace Ragebot {
         if (g_acc.ok && g_acc.weapon == weapon) inacc = g_acc.pred;   // the shot tick's, not the last tick's
         g_hcSpread = spread; g_hcInacc = inacc;
         return HitChanceWith(weapon, target, eye, angles, spread, inacc, want, full);
+    }
+
+    // ---- exact seed (engine/Seed.hpp) ----
+    // Does the bullet of a press on `tick` with sent angles `sent` (the seed's input), which
+    // leaves along sent + punch, hit one of the target's hitbox capsules? Spread and
+    // inaccuracy as the shot will have them (0 / 0 = no spread). seedOut: the seed.
+    inline bool SeedHits(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& sent, const Vector3& punch,
+                         int tick, float spread, float inacc, int32_t* seedOut = nullptr) {
+        int32_t seed = Seed::Compute(sent.x, sent.y, tick);
+        if (seedOut) *seedOut = seed;
+        Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+        int n = target ? Skeleton::HitboxPoints(target, caps, Skeleton::kMaxBoxes) : 0;
+        if (n <= 0) return false;
+        int mode = weapon && m_weaponMode ? Read<int32_t>(weapon + m_weaponMode) : 0;
+        float recoil = weapon && m_flRecoilIndex ? Read<float>(weapon + m_flRecoilIndex) : 99.f;
+        int def = weapon ? GetWeaponDefIndex(weapon) : -1;
+        Vector3 dir = Seed::Direction(sent + punch, Seed::Draw(seed), inacc, spread, def, mode, recoil);
+        Vector3 end = eye + dir * 8192.f;
+        for (int i = 0; i < n; ++i)
+            if (caps[i].radius > 0.f && SegSegDist2(eye, end, caps[i].a, caps[i].b) <= caps[i].radius * caps[i].radius)
+                return true;
+        return false;
+    }
+
+    inline volatile LONG g_seedHits = 0, g_seedHeld = 0, g_seedFallback = 0;   // rage_seedhc decisions
+    inline int32_t       g_seedLast = 0;
+
+    // rage_seedhc: 1 = this tick's bullet hits (press), 0 = it misses (hold), -1 = no seed
+    // decision (getters unavailable, or rage_seedwait found no hitting tick ahead): the
+    // caller uses the 128-sample hit chance. Sets g_hc to 100 / 0 and g_hcSpread / g_hcInacc.
+    inline int SeedHitChance(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& sent,
+                             const Vector3& punch, int tick) {
+        if (tick < 0) return -1;
+        uintptr_t fSpread = 0, fInacc = 0;
+        float spread = 0.f, inacc = 0.f;
+        if (!HcGetters(weapon, fSpread, fInacc) || !CallGettersSeh(fSpread, fInacc, weapon, spread, inacc) ||
+            !std::isfinite(spread) || !std::isfinite(inacc) || spread < 0.f || inacc < 0.f || spread > 1.f)
+            return -1;
+        if (inacc > 1.f) inacc = 1.f;
+        if (g_acc.ok && g_acc.weapon == weapon) inacc = g_acc.pred;
+        g_hcSpread = spread; g_hcInacc = inacc;
+        if (SeedHits(weapon, target, eye, sent, punch, tick, spread, inacc, &g_seedLast)) {
+            g_hc = 100;
+            InterlockedIncrement(&g_seedHits);
+            return 1;
+        }
+        g_hc = 0;
+        int wait = g_cfg.rage_seedwait;
+        if (wait > 0) {
+            bool ahead = false;
+            for (int k = 1; k <= wait && !ahead; ++k) ahead = SeedHits(weapon, target, eye, sent, punch, tick + k, spread, inacc);
+            if (!ahead) { InterlockedIncrement(&g_seedFallback); return -1; }
+        }
+        InterlockedIncrement(&g_seedHeld);
+        return 0;
+    }
+
+    // ---- teleport guard ----
+    constexpr float kTpJump      = 64.f;   // units in one tick: a teleport, not movement
+    constexpr int   kTpHoldTicks = 3;      // no press this many ticks after the jump tick
+    inline int           g_tpTick[65] = {};    // tick of the last jump / (re)appearance per slot (0 = none)
+    inline uintptr_t     g_tpPawn[65] = {};
+    inline Vector3       g_tpPos[65]  = {};
+    inline int           g_tpLast = -1;
+    inline volatile LONG g_tpHeld = 0;         // presses held by the guard
+    inline volatile LONG g_tpJumps = 0;        // jumps / appearances seen
+
+    // Once per tick, before anything else (also while the ragebot is off, so turning it on
+    // does not count every player as "appeared").
+    inline void TpTrack(int tick) {
+        if (tick < 0 || tick == g_tpLast) return;
+        bool first = g_tpLast < 0;
+        g_tpLast = tick;
+        for (int i = 1; i <= 64; ++i) {
+            uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
+            if (!pawn || !IsAlive(pawn)) { g_tpPawn[i] = 0; continue; }
+            Vector3 o = GetAbsOrigin(pawn);
+            bool jump = g_tpPawn[i] != pawn ? !first : (o - g_tpPos[i]).Length() > kTpJump;
+            if (jump) { g_tpTick[i] = tick; InterlockedIncrement(&g_tpJumps); }
+            g_tpPawn[i] = pawn; g_tpPos[i] = o;
+        }
+    }
+    inline bool TpHold(int slot, int tick) {
+        if (slot < 1 || slot > 64 || !g_tpTick[slot]) return false;
+        int d = tick - g_tpTick[slot];
+        return d >= 0 && d <= kTpHoldTicks;
     }
 
     // ---- auto-stop ----
@@ -1610,6 +1711,7 @@ namespace Ragebot {
     // command was aimed (silently): the caller then skips the key sync like for silent aim.
     inline bool OnCreateMove(TickContext& ctx) {
         UserCmd::Cmd& cmd = ctx.cmd;
+        TpTrack(ctx.tick);
         if (!g_cfg.rage_enabled || !ctx.active || AntiAim::g_stop || !cmd.Ok()) {
             // a press of ours must still be let go, or the server keeps "holding" attack
             if ((g_pressNow || g_scopeNow) && cmd.cmd) {
@@ -1695,10 +1797,16 @@ namespace Ragebot {
                         if (g_mo.jump || (!g_mo.ground && Landing(local))) {
                             // takeoff (vz ~296 on the shot tick) or landing (+ Land x fall speed): never
                             InterlockedIncrement(&g_tickHeld);
+                        } else if (TpHold(r.slot, tick)) {
+                            // the target just teleported / appeared: no lag-comp record across it
+                            InterlockedIncrement(&g_tpHeld);
                         } else {
-                            bool hcOk = HitChanceOk(weapon, r.pawn, eye, bullet);
+                            // exact seed of this tick's bullet (rage_seedhc), else the samples
+                            int seedRes = (g_cfg.rage_seedhc && g_cfg.rage_hitchance > 0.f && !r.wall)
+                                        ? SeedHitChance(weapon, r.pawn, eye, ang, punch, tick) : -1;
+                            bool hcOk = seedRes >= 0 ? seedRes == 1 : HitChanceOk(weapon, r.pawn, eye, bullet);
                             bool fallback = false;
-                            if (!hcOk && BetterPoint(local, weapon, eye, punch, rcs, r, ang, bullet)) {
+                            if (!hcOk && seedRes < 0 && BetterPoint(local, weapon, eye, punch, rcs, r, ang, bullet)) {
                                 // another selected hitbox passes: aim there instead of holding
                                 hcOk = fallback = true;
                                 g_hitbox = r.hitbox; g_point = r.index; g_dmg = r.dmg; g_wall = false;
@@ -1723,7 +1831,8 @@ namespace Ragebot {
                                 g_shot = { tick, def, r.slot, r.pawn, r.hitbox, r.index, eye, r.point, ang, punch,
                                            rcs, g_hc, g_hcSpread, g_hcInacc, r.wall, r.dmg, r.walls,
                                            pred, pred && g_acc.airNext, g_mo.vel.z, pred ? g_acc.pvz : 0.f,
-                                           pred ? g_acc.pmove : 0.f, pred ? g_acc.pair : 0.f, pspeed, fallback };
+                                           pred ? g_acc.pmove : 0.f, pred ? g_acc.pair : 0.f, pspeed, fallback,
+                                           seedRes >= 0 ? g_seedLast : 0, seedRes >= 0 };
                                 InterlockedIncrement(&g_shotSeq);
                             } else {
                                 InterlockedIncrement(&g_hcHeld);

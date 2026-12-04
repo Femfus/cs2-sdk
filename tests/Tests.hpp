@@ -397,6 +397,8 @@ namespace Tests {
         ForceStopReset();
         Movement::g_testHold = false;
         ShotLog::g_enabled = false;
+        ShotLog::g_noSpread = false;
+        ServerLog::Disable();                    // server truth ("truth on") ends with the run
         if (canSendCmds) for (auto& c : r.cleanup) r.Cmd("%s", c.c_str());
         // the overlay really drew (tests/Overlay.hpp): frames of this run's panel, its rect
         if (r.tick >= 0) {

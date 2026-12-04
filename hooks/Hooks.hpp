@@ -544,6 +544,12 @@ namespace Hooks {
             Log::Error("unload: our WndProc is still in the window's chain; staying loaded to avoid a crash");
             return false;
         }
+        // tier0 would still call our logging listener ("truth on", engine/ServerLog.hpp) after
+        // the DLL is gone: unregister it and wait until no thread is inside it
+        if (!ServerLog::Shutdown()) {
+            Log::Error("unload: the server-truth logging listener could not be removed; staying loaded to avoid a crash");
+            return false;
+        }
         MH_Uninitialize();
         Log::Ok("unload: all hooks returned");
         return true;
