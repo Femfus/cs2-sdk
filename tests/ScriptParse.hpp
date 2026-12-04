@@ -111,7 +111,7 @@ namespace Tests { namespace Script {
         "view_pitch", "view_yaw", "console_ok", "trace_ok", "aimpunch_ok", "hitcounter",
         // movement conditions (sampled once per tick over the case)
         "air_ticks", "duck_ticks", "walking_ticks", "takeoffs", "landings", "alive_ticks", "speed_max", "speed_avg",
-        "speed_ratio_max", "bot_duck_ticks", "bot_air_ticks", "bot_speed_max", "bot_dmg", "bot_deaths", "bot_hp",
+        "speed_ratio_max", "dir_err_avg", "dir_err_max", "along_speed_avg", "dir_n", "bot_duck_ticks", "bot_air_ticks", "bot_speed_max", "bot_dmg", "bot_deaths", "bot_hp",
         "bot_armor", "bot_visible", "air_frac", "duck_frac", "walking_frac", "bot_duck_frac", "bot_air_frac",
         // ragebot counters (since the case started) and per-press details
         "slow_speed_max", "slow_speed_ticks", "walk_held_after", "tick_held", "air_held", "fallbacks", "air_stop_ticks", "slow_ticks", "model_err_max", "model_err_avg",

@@ -260,6 +260,19 @@ namespace Tests {
         g_condJumpReq = false; g_condJumpTill = -1; g_condPrev = g_condRel = 0; g_condRelTick = -1;
     }
 
+    // A held / let-go key the way the game writes it (SetHeld: bits + a subtick step), but
+    // only for the step buttons the server takes (single bits in 0xE1F: attack, jump, duck,
+    // w, s, a, d, attack2). Any other (IN_SPEED walk, IN_USE): the button bits only, like
+    // Ragebot::SetWalk; a command carrying a step of such a button loses all its steps.
+    constexpr uint64_t kStepButtons = 0xE1F;
+    inline void HoldKey(UserCmd::Cmd& cmd, uint64_t bit, bool held) {
+        if (bit & kStepButtons) { cmd.SetHeld(bit, held); return; }
+        uint64_t b = cmd.Buttons(), c = cmd.ChangedMask();
+        bool was = ((b ^ c) & bit) != 0;   // held by the last command
+        cmd.RemoveSteps(bit);
+        cmd.SetButtonBits(bit, held, was != held);
+    }
+
     inline void ApplyCond(TickContext& ctx) {
         if (!(g_condKeys || g_condCrouch || g_condWalk || g_condBhop || g_condCircle || g_condStrafe ||
               g_condJumpEvery || g_condJumpReq || g_condJumpTill >= 0 || g_condPrev || g_condRel)) return;
@@ -294,8 +307,8 @@ namespace Tests {
         g_condPrev = want;
         for (int b = 0; b < 64; ++b) {
             uint64_t bit = 1ull << b;
-            if (want & bit)            ctx.cmd.SetHeld(bit, true);
-            else if (g_condRel & bit)  ctx.cmd.SetHeld(bit, false);
+            if (want & bit)            HoldKey(ctx.cmd, bit, true);
+            else if (g_condRel & bit)  HoldKey(ctx.cmd, bit, false);
         }
         if (analog) ctx.cmd.SetMove(f, l);
     }
@@ -527,8 +540,8 @@ namespace Tests {
         if (!ctx.cmd.Ok()) return;
         for (int b = 0; b < 64; ++b) {
             uint64_t bit = 1ull << b;
-            if (g_holdButtons & bit)         ctx.cmd.SetHeld(bit, true);
-            else if (g_releaseButtons & bit) ctx.cmd.SetHeld(bit, false);
+            if (g_holdButtons & bit)         HoldKey(ctx.cmd, bit, true);
+            else if (g_releaseButtons & bit) HoldKey(ctx.cmd, bit, false);
         }
         if (g_holdMove) ctx.cmd.SetMove(g_holdForward, g_holdLeft);
         if (g_releaseButtons) {

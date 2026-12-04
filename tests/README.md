@@ -492,7 +492,9 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
 
 - player, once per tick (`mark` restarts them): `air_ticks` / `air_frac`, `duck_ticks` / `duck_frac` (eye
   height < 56), `walking_ticks` / `walking_frac` (`m_bIsWalking`), `takeoffs`, `landings`, `alive_ticks`,
-  `speed_max`, `speed_avg`, `speed_ratio_max` (x max speed); the bot: `bot_duck_frac`, `bot_air_frac`,
+  `speed_max`, `speed_avg`, `speed_ratio_max` (x max speed), `dir_err_avg` / `dir_err_max` (deg,
+  velocity heading vs the held move keys relative to the real view yaw, ground ticks >= 50 u/s, not
+  with strafe / circle; -1 = no such tick), `along_speed_avg` (u/s along that line), `dir_n` (ticks); the bot: `bot_duck_frac`, `bot_air_frac`,
   `bot_speed_max`, `bot_dmg` (health lost, a death = what it had left), `bot_deaths`; now: `bot_hp`,
   `bot_armor`, `bot_visible` (hitbox centres visible from the eye);
 - ragebot counters since the case started: `tick_held` (takeoff / landing ticks held), `air_held`,

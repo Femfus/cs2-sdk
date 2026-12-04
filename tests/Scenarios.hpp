@@ -1074,7 +1074,11 @@ namespace Tests {
                 g_cfg.aa_yaw_offset = 0.f; g_cfg.aa_jitter = 0.f; g_cfg.aa_spin_speed = 0.f;
                 g_cfg.rage_enabled = false;
                 g_cfg.rage_autoscope = r.ParamI("autoscope", 1) != 0;
-                if (mc.bolt) r.Cmd("ent_fire player sethealth 500");   // two sniper hits per engagement: the bot must not die
+                // two sniper hits per engagement: the bot must not die. ent_fire player sethealth
+                // does nothing (measured: the bot stays at 100), so head damage x0.02 (as the
+                // body) for the bolt cases, x0.05 (the setup's) for the others
+                r.Cmd(mc.bolt ? "mp_damage_scale_ct_head 0.02; mp_damage_scale_t_head 0.02"
+                              : "mp_damage_scale_ct_head 0.05; mp_damage_scale_t_head 0.05");
                 float v = 0.f;
                 if (!r.ctx || !Ragebot::MaxSpeed(r.ctx->weapon, v)) return r.Failf("GetMaxSpeed of the weapon unavailable");
                 ms->vmax = v;
@@ -1556,10 +1560,13 @@ namespace Tests {
                 ss->phase = 0; ss->phaseMs = GetTickCount64();
                 g_cfg.rage_enabled = false;
                 r.Cmd("weapon_accuracy_nospread %d", c.nospread);
-                // a fresh bot health per case (head hits take ~7 with the test damage scales;
-                // a bot that dies mid-window respawns out of sight). Not before the later
-                // target cases: the health mode needs the damage tgt_fov did.
-                if (c.kind != KTarget || c.a == 0.f) r.Cmd("ent_fire player sethealth 500");
+                // the bot must last the case (head hits take ~7 with the test damage scales; a
+                // bot that dies mid-window respawns out of sight). ent_fire player sethealth does
+                // nothing (measured: the bot stays at 100): head damage x0.02 instead (~3 an AK
+                // head hit), except for the hitbox cases: ShotLog tells a head hit by a health
+                // drop >= kHeadDrop (5), which needs the setup's x0.05. The cleanup puts 1 back.
+                r.Cmd(c.kind == KHitbox ? "mp_damage_scale_ct_head 0.05; mp_damage_scale_t_head 0.05"
+                                        : "mp_damage_scale_ct_head 0.02; mp_damage_scale_t_head 0.02");
             }
             uintptr_t pawn = 0;
             int lineSlot = EnemySlot(r.local, pawn);

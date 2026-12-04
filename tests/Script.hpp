@@ -67,6 +67,8 @@ namespace Tests { namespace Script {
         float tpMin = 1e9f, tpMax = -1.f; int tpLeaving = 0;
         // slow walk: speed on ticks with the plan on for 10+ ticks in a row
         int slowStreak = 0, slowSpTicks = 0; float slowSpMax = 0.f;
+        // movement direction vs the held keys (anti-aim sweep): ticks >= 50 u/s on the ground
+        int dirN = 0; float dirMax = 0.f; double dirSum = 0.0, alongSum = 0.0;
         LONG tpHeld0 = 0, seedHeld0 = 0;    // Ragebot counters at the case start
         long selfTp0 = 0;                   // Ragebot::g_selfTpWaits at the case start
     };
@@ -92,6 +94,7 @@ namespace Tests { namespace Script {
         ULONGLONG mapAt = 0;
         float leash = 300.f;
         ULONGLONG lastLeash = 0;
+        int leashTick = -1000;              // tick the leash last put the player back (setpos)
         CaseRun cur;
         int nextCase = 0;
         std::vector<std::string> table;     // one line per finished case
@@ -297,6 +300,10 @@ namespace Tests { namespace Script {
         else if (m == "landings") v = c.landings;           else if (m == "alive_ticks") v = c.aliveTicks;
         else if (m == "speed_max") v = c.spMax;             else if (m == "speed_avg") v = c.aliveTicks ? c.spSum / c.aliveTicks : 0.0;
         else if (m == "speed_ratio_max") v = c.spRatioMax;
+        else if (m == "dir_err_avg") v = c.dirN ? c.dirSum / c.dirN : -1.0;
+        else if (m == "dir_err_max") v = c.dirN ? c.dirMax : -1.0;
+        else if (m == "along_speed_avg") v = c.dirN ? c.alongSum / c.dirN : 0.0;
+        else if (m == "dir_n") v = c.dirN;
         else if (m == "air_frac") v = c.aliveTicks ? (double)c.airTicks / c.aliveTicks : 0.0;
         else if (m == "duck_frac") v = c.aliveTicks ? (double)c.duckTicks / c.aliveTicks : 0.0;
         else if (m == "walking_frac") v = c.aliveTicks ? (double)c.walkingTicks / c.aliveTicks : 0.0;
@@ -536,6 +543,19 @@ namespace Tests { namespace Script {
         if (c.vmax > 1.f) c.spRatioMax = fmaxf(c.spRatioMax, sp / c.vmax);
         if (g_cfg.rage_enabled && Ragebot::g_plan == Ragebot::PlanSlow) ++c.slowStreak; else c.slowStreak = 0;
         if (c.slowStreak >= 10) { c.slowSpMax = fmaxf(c.slowSpMax, sp); ++c.slowSpTicks; }
+        // direction: velocity heading vs the intended one (the held move keys relative to the
+        // real view yaw; not while strafe / circle turn it), ground ticks >= 50 u/s
+        if (gr && sp >= 50.f && (g_condKeys & UserCmd::kMoveKeys) && !g_condStrafe && !g_condCircle &&
+            (g_condFwd != 0.f || g_condLeft != 0.f)) {
+            const float kRad = 0.017453292f;
+            float intent = ViewAngles(r.client).y * kRad + atan2f(g_condLeft, g_condFwd);
+            Vector3 vel = Velocity(r.local);
+            float e = atan2f(vel.y, vel.x) - intent;
+            e = fmodf(e, 6.2831853f); if (e > 3.1415927f) e -= 6.2831853f; if (e < -3.1415927f) e += 6.2831853f;
+            float ed = fabsf(e) / kRad;
+            ++c.dirN; c.dirSum += ed; c.dirMax = fmaxf(c.dirMax, ed);
+            c.alongSum += vel.x * cosf(intent) + vel.y * sinf(intent);
+        }
         if (acc.ok && std::isfinite(acc.modelErr)) { c.errMax = fmaxf(c.errMax, acc.modelErr); c.errSum += acc.modelErr; ++c.errN; }
         // the bot: crouched, in the air, speed, health lost (deaths: the health it had left)
         uintptr_t pawn = 0;
@@ -577,8 +597,14 @@ namespace Tests { namespace Script {
         if (!r.local || !IsAlive(r.local)) return;
         float sp = Speed2D(Velocity(r.local));
         bool gr = Grounded(r.local);
+        // the leash's setpos within the last 2 ticks: this tick's speed is the teleport's, not
+        // the press's (after = -1, unknown: left out of pspeed_err_max / shot_speed_max)
+        bool leashed = r.tick >= S.leashTick && r.tick - S.leashTick <= 2;
         if (S.needAfter) {
-            if (!S.cur.presses.empty()) { S.cur.presses.back().after = sp; S.cur.presses.back().groundAfter = gr ? 1 : 0; }
+            if (!S.cur.presses.empty()) {
+                S.cur.presses.back().after = leashed ? -1.f : sp;
+                S.cur.presses.back().groundAfter = leashed ? -1 : (gr ? 1 : 0);
+            }
             S.needAfter = false;
         }
         SampleConditions(r, S, sp, gr);
@@ -596,8 +622,8 @@ namespace Tests { namespace Script {
             const Ragebot::Acc& acc = Ragebot::g_acc;
             float psp = now ? sp : S.prevSp;
             bool pgr = now ? gr : S.prevGr;
-            S.cur.presses.push_back({ psp, now ? -1.f : sp, !pgr, S.foundTick >= 0 ? r.tick - S.foundTick : -1,
-                                      pgr, now ? -1 : (gr ? 1 : 0), si.pspeed, acc.vmax > 1.f ? acc.vmax : S.cur.vmax,
+            S.cur.presses.push_back({ psp, now || leashed ? -1.f : sp, !pgr, S.foundTick >= 0 ? r.tick - S.foundTick : -1,
+                                      pgr, now || leashed ? -1 : (gr ? 1 : 0), si.pspeed, acc.vmax > 1.f ? acc.vmax : S.cur.vmax,
                                       si.air && si.pred && si.pair <= kWindowAir, si.fallback, si.wall, si.dmg, si.air, si.pair, si.pvz, si.hc });
             S.needAfter = now;
             S.foundTick = -1;                     // the next press counts from the target found again
@@ -613,8 +639,9 @@ namespace Tests { namespace Script {
         }
         bool moving = g_condKeys || g_condStrafe || g_condCircle || g_condBhop || g_condJumpEvery;
         ULONGLONG now = GetTickCount64();
-        if (moving && S.haveSpot && S.leash > 0.f && Dist2D(o, Vector3(S.rs.spot.x, S.rs.spot.y, 0.f)) > S.leash && now - S.lastLeash > 1000) {
-            S.lastLeash = now;
+        // not while a press waits for its speed after (next tick): the setpos would be measured
+        if (moving && !S.needAfter && S.haveSpot && S.leash > 0.f && Dist2D(o, Vector3(S.rs.spot.x, S.rs.spot.y, 0.f)) > S.leash && now - S.lastLeash > 1000) {
+            S.lastLeash = now; S.leashTick = r.tick;
             Console::ExecF("setpos %.1f %.1f %.1f", S.rs.spot.x, S.rs.spot.y, S.rs.spot.z);
             Log::Info("[test] leash: %.0f units from the spot, put back", Dist2D(o, Vector3(S.rs.spot.x, S.rs.spot.y, 0.f)));
         }
@@ -1162,6 +1189,7 @@ namespace Tests { namespace Script {
             for (int& t : c.penTicks) t = 0;
             c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0;
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
+            c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             return Next;
         }
 

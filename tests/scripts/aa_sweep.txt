@@ -1,0 +1,1522 @@
+# Anti-aim x movement and x ragebot (strafe/NOTES.txt sec. 4-5). Generated (offsets and
+# thresholds computed per case): anti-aim rotates the move keys to the nearest of 8
+# directions, so walking W the heading is off by e(theta) = |theta - 45*round(theta/45)|,
+# theta = sent - real yaw (<= 22.5 deg), and the speed along the line is cos e.
+#   base: no anti-aim, knife, W 0.9 s: dir_err_avg <= 2, along >= 98 % of 242 u/s (measured)
+#   back<o>: Backward, offset o every 7.5 deg over 360 (22.5+45k = the worst, e = 22.5)
+#   jit<o>:  Jitter 40, offset o: the heading follows the mean of the two signed errors
+#   spin<s>: Spin s deg/tick (offset unused): mean |e| over a turn is 11.25
+#   pass: dir_err_avg <= e + 2 deg, along_speed_avg >= 242 (cos e - 2 %)
+#   rage_<mode>: AK at 800, 20 shots; nospread >= 18 hits; spread: binomial floor (p 0.62)
+# Run: python tests/run.py --timeout=900 scripts/aa_sweep.txt
+spot nuke
+setup
+bots 1
+leash 0
+set aa_pitch 1
+set aa_jitter 40
+weapon knife
+wait 1
+case base no anti-aim, W
+spot 1485 -672 -416 -72.7
+set aa_enabled 0
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case back-180 Backward offset -180: e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -180
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case back-172.5 Backward offset -172.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -172.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back-165 Backward offset -165: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -165
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back-157.5 Backward offset -157.5: e 22.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -157.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 24.50
+expect along_speed_avg >= 218.7
+case back-150 Backward offset -150: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -150
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back-142.5 Backward offset -142.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -142.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back-135 Backward offset -135: e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -135
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case back-127.5 Backward offset -127.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -127.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back-120 Backward offset -120: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -120
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back-112.5 Backward offset -112.5: e 22.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -112.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 24.50
+expect along_speed_avg >= 218.7
+case back-105 Backward offset -105: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -105
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back-97.5 Backward offset -97.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -97.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back-90 Backward offset -90: e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -90
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case back-82.5 Backward offset -82.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -82.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back-75 Backward offset -75: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -75
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back-67.5 Backward offset -67.5: e 22.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -67.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 24.50
+expect along_speed_avg >= 218.7
+case back-60 Backward offset -60: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -60
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back-52.5 Backward offset -52.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -52.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back-45 Backward offset -45: e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -45
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case back-37.5 Backward offset -37.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -37.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back-30 Backward offset -30: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -30
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back-22.5 Backward offset -22.5: e 22.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -22.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 24.50
+expect along_speed_avg >= 218.7
+case back-15 Backward offset -15: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -15
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back-7.5 Backward offset -7.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset -7.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back0 Backward offset 0: e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 0
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case back7.5 Backward offset 7.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 7.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back15 Backward offset 15: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 15
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back22.5 Backward offset 22.5: e 22.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 22.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 24.50
+expect along_speed_avg >= 218.7
+case back30 Backward offset 30: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 30
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back37.5 Backward offset 37.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 37.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back45 Backward offset 45: e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 45
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case back52.5 Backward offset 52.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 52.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back60 Backward offset 60: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 60
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back67.5 Backward offset 67.5: e 22.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 67.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 24.50
+expect along_speed_avg >= 218.7
+case back75 Backward offset 75: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 75
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back82.5 Backward offset 82.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 82.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back90 Backward offset 90: e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 90
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case back97.5 Backward offset 97.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 97.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back105 Backward offset 105: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 105
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back112.5 Backward offset 112.5: e 22.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 112.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 24.50
+expect along_speed_avg >= 218.7
+case back120 Backward offset 120: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 120
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back127.5 Backward offset 127.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 127.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back135 Backward offset 135: e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 135
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case back142.5 Backward offset 142.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 142.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case back150 Backward offset 150: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 150
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back157.5 Backward offset 157.5: e 22.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 157.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 24.50
+expect along_speed_avg >= 218.7
+case back165 Backward offset 165: e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 165
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case back172.5 Backward offset 172.5: e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 1
+set aa_yaw_offset 172.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit-180 Jitter 40 offset -180: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -180
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit-172.5 Jitter 40 offset -172.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -172.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit-165 Jitter 40 offset -165: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -165
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit-157.5 Jitter 40 offset -157.5: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -157.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit-150 Jitter 40 offset -150: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -150
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit-142.5 Jitter 40 offset -142.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -142.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit-135 Jitter 40 offset -135: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -135
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit-127.5 Jitter 40 offset -127.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -127.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit-120 Jitter 40 offset -120: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -120
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit-112.5 Jitter 40 offset -112.5: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -112.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit-105 Jitter 40 offset -105: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -105
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit-97.5 Jitter 40 offset -97.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -97.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit-90 Jitter 40 offset -90: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -90
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit-82.5 Jitter 40 offset -82.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -82.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit-75 Jitter 40 offset -75: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -75
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit-67.5 Jitter 40 offset -67.5: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -67.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit-60 Jitter 40 offset -60: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -60
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit-52.5 Jitter 40 offset -52.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -52.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit-45 Jitter 40 offset -45: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -45
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit-37.5 Jitter 40 offset -37.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -37.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit-30 Jitter 40 offset -30: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -30
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit-22.5 Jitter 40 offset -22.5: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -22.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit-15 Jitter 40 offset -15: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -15
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit-7.5 Jitter 40 offset -7.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset -7.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit0 Jitter 40 offset 0: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 0
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit7.5 Jitter 40 offset 7.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 7.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit15 Jitter 40 offset 15: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 15
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit22.5 Jitter 40 offset 22.5: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 22.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit30 Jitter 40 offset 30: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 30
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit37.5 Jitter 40 offset 37.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 37.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit45 Jitter 40 offset 45: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 45
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit52.5 Jitter 40 offset 52.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 52.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit60 Jitter 40 offset 60: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 60
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit67.5 Jitter 40 offset 67.5: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 67.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit75 Jitter 40 offset 75: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 75
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit82.5 Jitter 40 offset 82.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 82.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit90 Jitter 40 offset 90: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 90
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit97.5 Jitter 40 offset 97.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 97.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit105 Jitter 40 offset 105: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 105
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit112.5 Jitter 40 offset 112.5: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 112.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit120 Jitter 40 offset 120: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 120
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit127.5 Jitter 40 offset 127.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 127.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit135 Jitter 40 offset 135: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 135
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit142.5 Jitter 40 offset 142.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 142.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case jit150 Jitter 40 offset 150: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 150
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit157.5 Jitter 40 offset 157.5: mean e 0.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 157.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+case jit165 Jitter 40 offset 165: mean e 7.5
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 165
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 9.50
+expect along_speed_avg >= 235.1
+case jit172.5 Jitter 40 offset 172.5: mean e 15.0
+spot 1485 -672 -416 -72.7
+set aa_yaw 2
+set aa_yaw_offset 172.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 17.00
+expect along_speed_avg >= 228.9
+case spin7.5 Spin 7.5 deg/tick
+spot 1485 -672 -416 -72.7
+set aa_yaw 3
+set aa_spin_speed 7.5
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 13.25
+expect along_speed_avg >= 232.5
+case spin20 Spin 20 deg/tick
+spot 1485 -672 -416 -72.7
+set aa_yaw 3
+set aa_spin_speed 20
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 13.25
+expect along_speed_avg >= 232.5
+case spin45 Spin 45 deg/tick
+spot 1485 -672 -416 -72.7
+set aa_yaw 3
+set aa_spin_speed 45
+set aa_enabled 1
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 13.25
+expect along_speed_avg >= 232.5
+case base_end no anti-aim, W (again: the baseline after the sweep)
+spot 1485 -672 -416 -72.7
+set aa_enabled 0
+move w
+wait 16t
+mark
+wait 40t
+move off
+set aa_enabled 0
+expect dir_n >= 30
+expect dir_err_avg <= 2.00
+expect along_speed_avg >= 237.2
+set aa_yaw_offset 0
+set aa_spin_speed 20
+weapon ak47
+set rage_autostop 0
+set rage_hitchance 0
+cmd weapon_accuracy_nospread 1
+case rage_off_ns anti-aim off, AK at 800, no spread, 20 shots
+set aa_enabled 0
+place bot 800
+fire 20
+set aa_enabled 0
+expect shots >= 20
+expect hits >= 18
+case rage_back_ns anti-aim back, AK at 800, no spread, 20 shots
+set aa_yaw 1
+set aa_yaw_offset 0
+set aa_enabled 1
+place bot 800
+fire 20
+set aa_enabled 0
+expect shots >= 20
+expect hits >= 18
+case rage_back22_ns anti-aim back22, AK at 800, no spread, 20 shots
+set aa_yaw 1
+set aa_yaw_offset 22.5
+set aa_enabled 1
+place bot 800
+fire 20
+set aa_enabled 0
+expect shots >= 20
+expect hits >= 18
+case rage_jitter_ns anti-aim jitter, AK at 800, no spread, 20 shots
+set aa_yaw 2
+set aa_yaw_offset 0
+set aa_enabled 1
+place bot 800
+fire 20
+set aa_enabled 0
+expect shots >= 20
+expect hits >= 18
+case rage_spin_ns anti-aim spin, AK at 800, no spread, 20 shots
+set aa_yaw 3
+set aa_enabled 1
+place bot 800
+fire 20
+set aa_enabled 0
+expect shots >= 20
+expect hits >= 18
+cmd weapon_accuracy_nospread 0
+case rage_off_sp anti-aim off, AK at 800, spread, 20 shots
+set aa_enabled 0
+place bot 800
+fire 20
+set aa_enabled 0
+expect shots >= 20
+expect_binom hits 0.62 0.001
+case rage_back_sp anti-aim back, AK at 800, spread, 20 shots
+set aa_yaw 1
+set aa_yaw_offset 0
+set aa_enabled 1
+place bot 800
+fire 20
+set aa_enabled 0
+expect shots >= 20
+expect_binom hits 0.62 0.001
+case rage_back22_sp anti-aim back22, AK at 800, spread, 20 shots
+set aa_yaw 1
+set aa_yaw_offset 22.5
+set aa_enabled 1
+place bot 800
+fire 20
+set aa_enabled 0
+expect shots >= 20
+expect_binom hits 0.62 0.001
+case rage_jitter_sp anti-aim jitter, AK at 800, spread, 20 shots
+set aa_yaw 2
+set aa_yaw_offset 0
+set aa_enabled 1
+place bot 800
+fire 20
+set aa_enabled 0
+expect shots >= 20
+expect_binom hits 0.62 0.001
+case rage_spin_sp anti-aim spin, AK at 800, spread, 20 shots
+set aa_yaw 3
+set aa_enabled 1
+place bot 800
+fire 20
+set aa_enabled 0
+expect shots >= 20
+expect_binom hits 0.62 0.001
+cmd weapon_accuracy_nospread 0
+set aa_yaw_offset 0

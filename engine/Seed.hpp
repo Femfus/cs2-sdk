@@ -15,6 +15,10 @@
 //     seed = the dword at CSHA1 +0x64 = the first digest dword, read little-endian
 //   spread (0xD216F0): tier0 RandomSeed(seed), then RandomFloat draws r1 [0,1),
 //   a1 [0,2pi), r2 [0,1), a2 [0,2pi) (features/Ragebot.hpp "hit chance").
+// Measured in game (sv_usercmd_custom_random_seed 0, the default): the stream is seeded
+// with seed + 1 (Draw). SSG 08 at 1500, rage_seedhc on: 12/12 predicted hits hit with + 1,
+// 0/10 with the plain seed; with sv_usercmd_custom_random_seed 1 (the server's own seed)
+// 3/12. The seed itself (Compute, ShotLog's "seed=" comparison) stays the digest dword.
 // tier0's RandomSeed / RandomFloat use ONE shared stream (the game's own spread and
 // everything else draws from it): calling them would change the game's numbers. So the
 // stream (CUniformRandomStream, Park-Miller with a 32-entry shuffle table) is
@@ -136,7 +140,7 @@ namespace Seed {
     struct Draws { float r1, a1, r2, a2; };
     inline Draws Draw(int32_t seed) {
         Rng r;
-        r.SetSeed(seed);
+        r.SetSeed(seed + 1);   // the game seeds the spread stream with seed + 1 (measured, see the top)
         Draws d;
         d.r1 = r.Float(0.f, 1.f);
         d.a1 = r.Float(0.f, 6.2831853f);
