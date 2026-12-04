@@ -74,6 +74,7 @@ struct Config {
     int   rage_autostop     = 1;      // Ragebot::Stop (0 off, 1 quick, 2 full)
     bool  rage_autowall     = false;  // also shoot through walls (engine/Autowall.hpp)
     int   rage_mindmg       = 20;     // least predicted damage per shot (visible or through walls), 1-120
+    bool  rage_slowwalk     = false;  // with a target: keep under 0.30 x max speed while moving, to shoot without stopping
 
     // ---- Clan tag ----
     bool  clantag_enabled   = false;
