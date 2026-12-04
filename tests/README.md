@@ -29,8 +29,16 @@ edit -> cmake --build build -> python tests/run.py <scenario> [key=value ...]
    and exits when the `DONE` line appears: 0 = every check passed, 1 = a check failed,
    4 = timeout.
 
-Options: `--timeout=S` (default 240), `--no-inject` (use what is loaded), `--reinject`,
-`--eject` (unload and exit), `--abort` (stop the running test).
+Several runs in one call print one summary at the end (exit code: 4 if one timed out, else
+1 if a check failed, else 0): `python tests/run.py smoke rage_quick scripts/cond.txt`.
+The SDK stays injected afterwards, and it is re-injected only when
+`build/bin/cs2_internal.dll` changed since the loaded copy (sha256 recorded at injection in
+`%TEMP%\MollySDK\injected.txt`), so script and setting changes never reinject.
+
+Options: `--timeout=S` (per run, default 240), `--no-inject` (use what is loaded),
+`--reinject` (always), `--eject` (unload at the end; alone: only unload), `--keep` (the
+default), `--abort` (stop the running test). `python tests/run.py list` lists the C++
+scenarios, the scripts and every setting with its type and default (no game needed).
 
 The game must be in a map (offline with bots is fine; `rage` loads `de_nuke` itself when
 its spot isn't usable). CS2 does not need to be focused: while a test runs, the per-tick
@@ -49,7 +57,7 @@ it goes down or up: `UserCmd::Cmd::SetHeld`).
 | **F6** (in game) | run `rage` |
 | **F7** (in game) | abort the running test |
 | **F8** (in game) | hide / show the test overlay (below) |
-| `%APPDATA%\MollySDK\tests\run.txt` | one line: `<scenario> [key=value ...]`, `abort` or `eject`. Polled every 250 ms, deleted when read |
+| `%APPDATA%\MollySDK\tests\run.txt` | one line: `<scenario> [key=value ...]`, `abort`, `eject`, `set <field> <value>` or `get [field]`. Polled every 250 ms, deleted when read |
 
 - Every line goes to the debug console and `%APPDATA%\MollySDK\log.txt` with a `[test]` tag.
 - Each run writes `%APPDATA%\MollySDK\tests\results\<scenario>-<yyyymmdd-hhmmss>.txt`.
@@ -302,6 +310,104 @@ anti-aim off walk, active >= 90 % of the ticks, sent yaw different from the view
 deg, spin >= 30). Measured 2026-12-04, the same before and after the O3 rework: AK out,
 off / Backward / Jitter 180 115.4 units, Spin 45 106.1 (0.4 deg off); scoped AWP on the
 `rage` spot 37.3 / 37.3 / 37.3 / ~28 units (Spin walks a little less, before and after).
+
+## Settings from outside
+
+Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a rebuild
+(`python tests/run.py list` shows them; bools take `0/1/on/off`, ints `12` or `0x1D`, colours
+`r,g,b,a`). Every value goes through `ConfigIO::Sanitize` (the menu's ranges).
+
+- `cfg.<field>=<value>` in a run: checked at the start (a typo or bad value fails the run at
+  once), set on top of the scenario's start config (`TestConfig` ends with it, so it wins
+  over the scenario's defaults, but a step that sets the field per case still sets it later).
+- `pin.<field>=<value>`: the same, and put back before every tick, so no step can change it.
+- `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
+  at once, with or without a run. During a run it changes the run's copy.
+- After a run the player's config comes back as before (in memory; `autoload.json` is never
+  written), whatever the run or a `set` changed meanwhile.
+
+```
+python tests/run.py rage_quick cfg.rage_multipoint=1 cfg.rage_head_scale=90
+python tests/run.py rage pin.rage_hitchance=80 cases=ak800
+python tests/run.py set rage_fov 30
+```
+
+## Scripts
+
+Scenarios written as text, read when the run starts: editing one needs no rebuild and no
+reinject. `tests/scripts/<name>.txt` (copied by run.py to `%APPDATA%\MollySDK\tests\scripts`,
+where the DLL reads it): `python tests/run.py scripts/<name>.txt [key=value ...]`. Examples:
+`smoke.txt` and `rage_quick.txt` (ports of the C++ ones), `hc_sweep.txt` (a `for` loop),
+`cond.txt` (the ragebot under player / bot movement conditions).
+
+```
+# hit chance sweep at a standing bot          # '#' at the start or after a space: comment
+param shots 10                                # $shots, unless the request gives shots=N
+spot nuke                                     # stand on the de_nuke spot (loads the map if needed)
+setup                                         # test server: warmup, still bots, damage scales, ShotLog
+bots 1
+weapon ak47
+place bot 800                                 # the bot 800 units in front, still
+for hc 0 30 60 90                             # the block once per value, $hc
+  case hc$hc hit chance $hc                   # new case: own stats, overlay case panel
+  set rage_hitchance $hc
+  crouch on                                   # kept up while fire runs
+  fire $shots
+  expect shots >= $shots
+  expect_binom hits 0.5 0.001
+end
+```
+
+Each instruction is one runner step named after its line, so the
+overlay shows the line, the case and its checks as for the C++ scenarios. A bad line fails the
+run with `script x.txt, line N: ...` (unknown verb / metric / setting / variable, wrong
+arguments, `repeat` without `end`), never a crash. Scripts start from `TestConfig` (the
+ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
+
+| Verb | What it does |
+|---|---|
+| `param <name> <default>` | a variable's default (`key=value` in the request wins) |
+| `repeat <n> ... end` / `for <var> <v1> <v2> ... end` | the block n times (`$i` = 1..n) / once per value (`$var`); unrolled when the run starts |
+| `map <name>` | loads the map, waits until the player is alive (8 s at least) |
+| `spot nuke \| here \| <x> <y> <z> <yaw>` | stand there (`nuke`: the `rage` spot, checks the line of sight for the farthest `place`, loads de_nuke once and starts the script again if not usable) |
+| `setup` | the rage scenarios' server: bots kicked, `sv_cheats`, endless warmup, respawn, `bot_stop`, `bot_dont_shoot`, infinite ammo, damage x0.05 / x0.02, ShotLog on (reset); restored at the end |
+| `cmd <console line>` / `cleanup <console line>` | send now / send at the end of the run (also after a failure) |
+| `set <field> <value>` | any setting (as `cfg.`), e.g. `set rage_enabled 1` |
+| `bots <n>` | kicks the bots, adds n enemy bots |
+| `botmove on\|off` | the bots walk their routes (`bot_ignore_players 1; bot_stop 0`) / stand |
+| `place bot <dist> [side]` | the player on the spot, the first enemy bot `dist` units in front (`side` to the right), still |
+| `weapon <name>` | `ak47`, `deagle`, `awp`, `ssg08`, `m4a1`, `usp_silencer`, ... (out through the command) |
+| `hold <keys> <seconds>` | keys held (`w+a+jump`; `w a s d jump duck walk attack attack2 use`), then let go |
+| `move <keys>\|off [seconds]` | keys held until `move off` (or for `seconds`) |
+| `crouch on\|off`, `walk on\|off`, `bhop on\|off` | crouched / shift-walk / jump held with bhop on, until off |
+| `jump` / `jump on [ticks]` / `jump off` | one jump / a fresh jump every N ticks (default 48) |
+| `strafe on [ticks]\|off` / `strafe <seconds> [ticks]` | A / D alternating, N ticks a side (default 32) |
+| `circle on\|off\|<seconds>` | strafing left around the bot, facing it |
+| `leash <units>` | while a movement condition is on, the player is put back on the spot when farther (default 300, 0 = off) |
+| `wait <seconds>` / `wait <N>t` / `wait still [max s]` | time / ticks / until standing still 0.3 s |
+| `fire <shots> [timeout s]` | ragebot on until that many shots fired and resolved (bot put back if it leaves its place; walking bot: shoots while it walks). With a timeout the step just ends there (no fail) |
+| `case <name> [description]` | starts a case: its own stats from here, the overlay's case panel; the run ends with a table of all cases |
+| `expect <metric> <op> <value>` | a check on the current case (`< <= > >= == !=`) |
+| `expect_binom hits <p> [alpha]` | hits >= the binomial floor for the case's shots at rate p (0..1 or %), false-fail chance alpha (default 0.001) |
+| `print <text>` | a line in the output |
+
+Movement conditions (`move`, `crouch`, `walk`, `bhop`, `jump on`, `strafe`, `circle`) are
+written into every command by `Tests::ApplyMove`, before Movement and the ragebot (which see
+them as the player's keys, auto-stop included), and they combine: `bhop on` + `strafe on` =
+strafe-jumping. They end with `off` or at the end of the run.
+
+Metrics (per case): `presses` (ragebot presses), `shots` (fired and resolved), `hits`,
+`misses`, `misses.<occlusion|moved|recoil|spread|resolver|unknown>`, `nofire`, `nofire_rate`
+(%), `pending`, `head`, `killed`, `hitrate` (% of shots), `headrate`, `latency_max`,
+`air_presses`, `speed_at_press_max` / `_avg` (speed the press was judged at),
+`shot_speed_max` (the tick after), `ticks_to_press_median` / `_max` (target found -> press),
+`target_ticks`, `rage_ticks`, `ticks`; right now: `speed`, `grounded`, `bot_dist`,
+`view_pitch`, `view_yaw`, `console_ok`, `trace_ok`, `aimpunch_ok`, `hitcounter`.
+
+The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
+own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument
+check in `Expander::Check`, its action in `Script::Exec`, its timeout in `TimeoutOf`. ShotLog
+keeps 1,024 presses after a `setup`.
 
 ## Adding a scenario
 

@@ -1,0 +1,13 @@
+# smoke as a script (the C++ one: tests/Scenarios.hpp BuildSmoke): console, aim punch,
+# server hit counter, engine trace. Run: python tests/run.py scripts/smoke.txt
+case plumbing console, aim punch, hit counter, trace
+expect console_ok == 1
+cmd setang 10 30 0
+wait 0.5
+expect view_pitch >= 9.5
+expect view_pitch <= 10.5
+expect view_yaw >= 29.5
+expect view_yaw <= 30.5
+expect aimpunch_ok == 1
+expect hitcounter >= 0
+expect trace_ok == 1

@@ -1,0 +1,106 @@
+# The ragebot under player movement conditions: one fire case per condition, the condition
+# kept up while it fires (Tests::ApplyMove writes it into every command, before Movement and
+# the ragebot). Loose checks for now (floors to be set from measurements); the table at the
+# end has hits / shots / presses in the air per case.
+# Run: python tests/run.py scripts/cond.txt [shots=8 hc=50 stop=1 dist=800 weapon=ak47]
+param shots 8
+param hc 50
+param stop 1
+param dist 800
+param weapon ak47
+param wait 40
+spot nuke
+setup
+bots 1
+weapon $weapon
+set rage_hitchance $hc
+set rage_autostop $stop
+leash 250
+
+case stand standing still
+place bot $dist
+fire $shots $wait
+expect shots >= $shots
+
+case crouch crouched
+place bot $dist
+crouch on
+wait 0.4
+fire $shots $wait
+crouch off
+expect shots >= 1
+
+case walk shift-walk, A/D every 48 ticks
+place bot $dist
+walk on
+strafe on 48
+wait 0.4
+fire $shots $wait
+strafe off
+walk off
+expect shots >= 1
+
+case run running sideways (D held)
+place bot $dist
+move d
+wait 0.4
+fire $shots $wait
+move off
+expect shots >= 1
+
+case strafe A/D every 16 ticks
+place bot $dist
+strafe on 16
+wait 0.4
+fire $shots $wait
+strafe off
+expect shots >= 1
+
+case jump a fresh jump every 64 ticks
+place bot $dist
+jump on 64
+fire $shots $wait
+jump off
+expect shots >= 1
+
+case bhop jump held, bhop on
+place bot $dist
+bhop on
+fire $shots $wait
+bhop off
+expect shots >= 1
+
+case strafe_jump bhop + A/D every 24 ticks
+place bot $dist
+bhop on
+strafe on 24
+fire $shots $wait
+strafe off
+bhop off
+expect shots >= 1
+
+case crouch_jump crouched, a jump every 64 ticks
+place bot $dist
+crouch on
+jump on 64
+fire $shots $wait
+jump off
+crouch off
+expect shots >= 1
+
+# bot conditions (console)
+case bot_crouch the bot crouches (bot_crouch 1)
+cleanup bot_crouch 0
+place bot $dist
+cmd bot_crouch 1
+wait 0.5
+fire $shots $wait
+cmd bot_crouch 0
+expect shots >= 1
+
+case bot_walks the bot walks its route (botmove on)
+place bot $dist
+botmove on
+fire $shots $wait
+botmove off
+expect shots >= 1
