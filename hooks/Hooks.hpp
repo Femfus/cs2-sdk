@@ -121,10 +121,13 @@ namespace Hooks {
     UINT WINAPI hkGetRawInputData(HRAWINPUT h, UINT cmd, LPVOID data, PUINT sz, UINT hdr) {
         InFlight::Guard inflight(InFlight::RawInput);   // R7: unload waits for this hook to return
         UINT ret = oGetRawInputData(h, cmd, data, sz, hdr);
-        if (data && cmd == RID_INPUT && ret != (UINT)-1 &&
-            reinterpret_cast<RAWINPUT*>(data)->header.dwType == RIM_TYPEMOUSE)
+        // only a whole mouse packet is read or edited (ret = bytes copied, or -1 on error)
+        bool mousePacket = data && cmd == RID_INPUT && ret != (UINT)-1 &&
+                           ret >= sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE) &&
+                           reinterpret_cast<RAWINPUT*>(data)->header.dwType == RIM_TYPEMOUSE;
+        if (mousePacket)
             Input::OnRawMouse(reinterpret_cast<RAWINPUT*>(data)->data.mouse.usButtonFlags);  // before the menu swallows it
-        if (Menu::g_open && data && cmd == RID_INPUT) {
+        if (Menu::g_open && mousePacket) {
             RAWINPUT* ri = reinterpret_cast<RAWINPUT*>(data);
             if (ri->header.dwType == RIM_TYPEMOUSE) {
                 ri->data.mouse.lLastX = 0;

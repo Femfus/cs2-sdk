@@ -61,12 +61,15 @@ namespace CreateMove {
         // feature that edits it refreshes the CRC, so the last edit is always covered.
         // Bhop first: it only touches the jump button, which anti-aim's movement fix keeps.
         // Aimbot before anti-aim: anti-aim skips ticks where attack is pressed, so shots keep the aim.
-        { Profile::Scope z(pzBhop); Movement::OnCreateMove(input, cmd); }
+        // g_active (menu closed + focused) is refreshed by Present, which may stop while the
+        // game keeps ticking (minimized): check focus here too
+        bool active = Movement::g_active && Input::Focused();
+        { Profile::Scope z(pzBhop); Movement::OnCreateMove(input, cmd, active); }
         bool silentAimed = false;
-        { Profile::Scope z(pzAim); silentAimed = Aimbot::OnCreateMove(input, cmd, Movement::g_active) && g_cfg.aimbot_silent; }
+        { Profile::Scope z(pzAim); silentAimed = Aimbot::OnCreateMove(input, cmd, active) && g_cfg.aimbot_silent; }
         {
             Profile::Scope z(pzAA);
-            if (Movement::g_active) AntiAim::Run(input, cmd);   // g_active = focused + menu closed
+            if (active) AntiAim::Run(input, cmd);
             else AntiAim::g_active = false;
             // movement keys not rotated this tick: undo the last rotated command's keys
             if (!silentAimed && !AntiAim::g_active) AntiAim::SyncKeys(input, cmd);

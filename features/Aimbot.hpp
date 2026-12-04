@@ -40,11 +40,14 @@ namespace Aimbot {
         return { pitch, yaw, 0.f };
     }
 
+    // a - b in [-180, 180). Not finite: NaN, so the target is never picked (NaN < best is
+    // false) and never aimed at (Clamp). The old while loops never ended on inf.
     inline float AngleDiff(float a, float b) {
         float d = a - b;
-        while (d >  180.f) d -= 360.f;
-        while (d < -180.f) d += 360.f;
-        return d;
+        if (!std::isfinite(d)) return NAN;
+        d = fmodf(d + 180.f, 360.f);
+        if (d < 0.f) d += 360.f;
+        return d - 180.f;
     }
 
     inline float FOVDist(const Vector3& view_ang, const Vector3& target_ang) {

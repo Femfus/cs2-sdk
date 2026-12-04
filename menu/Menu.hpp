@@ -17,10 +17,13 @@ namespace Menu {
 
     inline bool g_open = false;
 
-    // Call once per frame; Delete toggles the menu
+    // Call once per frame; Delete toggles the menu (not while typing in a menu text field,
+    // where Delete edits the text)
     inline void HandleToggle() {
         static Input::Edge del;
-        if (del.Pressed(VK_DELETE)) g_open = !g_open;
+        if (!del.Pressed(VK_DELETE)) return;
+        if (g_open && ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput) return;
+        g_open = !g_open;
     }
 
     // Flat dark theme + embedded Inter font. Call once after ImGui::CreateContext().

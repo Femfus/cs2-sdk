@@ -252,8 +252,8 @@ namespace Movement {
 
     // Called from hkCreateMove after the original, before aimbot / anti-aim (they refresh
     // the CRC again if they edit the command too).
-    inline void OnCreateMove(void* input, void* cmd) {
-        if (!g_cfg.bhop_enabled || !g_active || !input || !cmd || !Input::Down(g_cfg.bhop_key)) {
+    inline void OnCreateMove(void* input, void* cmd, bool active) {
+        if (!g_cfg.bhop_enabled || !active || !input || !cmd || !Input::Down(g_cfg.bhop_key)) {
             g_tick = -1; g_press = false; g_airPressed = false;   // the game's own command goes out untouched
             return;
         }
