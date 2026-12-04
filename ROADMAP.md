@@ -35,7 +35,7 @@ The phases are:
 | Bones + hitboxes | `features/Skeleton.hpp` | Names, parents and hitbox capsules read from the model (R2) |
 | Glow | `features/Glow.hpp` | Working (written from the render thread, see R4) |
 | Legit aimbot + FOV circle | `features/Aimbot.hpp`, `features/Visuals.hpp` | Per tick in CreateMove, normal or silent (R1) |
-| Ragebot core | `features/Ragebot.hpp` | Hitscan + multipoint, autofire, auto-scope. Not tested in game yet |
+| Ragebot core | `features/Ragebot.hpp` | Hitscan + multipoint, autofire, auto-scope, hit chance. Not tested in game yet |
 | Bhop | `features/Movement.hpp` | Per tick, edits `IN_JUMP` in the usercmd (R3) |
 | Anti-aim (pitch / yaw / jitter / spin) | `features/AntiAim.hpp` | Edits the usercmd and refreshes the CRC. Tested on `-insecure` |
 | Clan tag animations | `features/ClanTag.hpp` | Preview only: no way to send it yet |
@@ -340,11 +340,28 @@ before planning those. Signatures named below all still match the current build.
   - **Written (2026-12-04, `features/Ragebot.hpp`), not tested in game yet.** Once per
     `client_tick`, after the original CreateMove and before anti-aim: candidates are alive
     enemies in the max FOV, not spawn-protected (`m_bGunGameImmunity`), ordered by the
-    selection mode with players the visibility check saw fully hidden last. Per candidate
-    and selected hitbox (head, neck, chest, stomach, pelvis, arms, legs) it traces the
-    capsule centre and, with multipoint, two side points (radius x scale, across the line of
-    sight) plus the top of the head. A point counts when the bullet trace stops on the target
-    pawn. Up to 28 traces per tick; the first visible point wins.
+    selection mode with players the visibility check saw fully hidden last. Points per
+    selected hitbox (head, neck, chest, stomach, pelvis, arms, legs): the capsule centres
+    and, with multipoint, two side points (radius x scale, across the line of sight) plus the
+    top of the head. A point counts when the bullet trace stops on the target pawn; the
+    first visible point wins.
+  - **Cost (2026-12-04, second pass, estimated, not measured):** the first version traced
+    up to 28 points per tick (~280 us at ~10 us a trace) on top of the visibility traces,
+    against a 100 us budget for all of our tick work. Now:
+    - One "pass" goes over the centres of every candidate first, then (multipoint) the
+      surface points of every candidate. At most 6 traces per tick; when they run out, the
+      next tick carries on from the same place. A point is only used on the tick it was
+      traced, so nothing stale is shot at; the price is that a point deep in the pass is
+      found a few ticks later.
+    - Centres the visibility check traced moments ago are not traced again: a part it saw
+      visible within ~20 ms counts as visible, parts it saw hidden within 100 ms are
+      skipped (the visibility check stops at the first visible part, so the parts before it
+      are known hidden). The other capsules and surface points are always traced. Risk: a
+      centre that got covered in the last tick or two can draw one shot into the cover.
+    - The last point used is re-traced once on ticks where the pass finds nothing (budget
+      out mid-pass), so a target that stays in view costs 1 trace per tick.
+    - Estimate: enemy in the open 0-1 trace (0-10 us), worst case 7 traces (~70 us) per
+      tick. The `ragebot` profiler zone and the debug line (`traces`, `reused`) show it.
   - Autofire presses `IN_ATTACK` (button bits, changed mask, a press step at 0, the shot's
     history index) when the weapon can fire: `m_nNextPrimaryAttackTick` <= the controller's
     `m_nTickBase`, clip > 0, not reloading. The shot is aimed through the silent path; the
@@ -352,12 +369,39 @@ before planning those. Signatures named below all still match the current build.
     with an unscoped sniper. The player's own clicks are aimed too while a target is found.
   - Replaces the legit aimbot while enabled. Menu, config and the `ragebot ...` debug line
     are in; a magenta dot shows the last aim point (debug builds).
+  - Done since: the `TEMPLOG` shot line is gone; a profile key that isn't one of the menu's
+    6 choices is reset to "Always" on load.
   - **To do before ticking it:** test in game (shot timing per weapon, release on semi-autos,
-    auto-scope), remove the `TEMPLOG` shot line, and measure the cost: 28 traces at ~10 us is
-    ~280 us on a scan tick, over the 100 us tick budget, on top of the visibility traces.
-    The Key list offers 6 keys, but profiles accept any key code.
+    auto-scope, the resumed scan finding partly covered players) and measure the
+    `ragebot` profiler zone with several enemies.
 - [ ] Autowall / penetration (`HANDLEBULLETPENETRATION_PATTERN`) and minimum damage, with an override key [R2, R6]
-- [ ] Hit chance (spread simulation from the weapon's inaccuracy)
+- [~] **Hit chance** (spread simulation from the weapon's inaccuracy). Written 2026-12-04, not tested in game.
+  - **Design:** before autofire presses attack, simulate 128 bullets around the aim angle
+    and count the ones that pass through one of the target's hitbox capsules (exact
+    ray-capsule distance test against `Skeleton::HitboxPoints`, no engine traces). Hit
+    chance = hits / 128; below the menu's "Hit chance" % the shot waits (the aim and the
+    player's own clicks are not affected). 0 % = off. Default 60 %.
+  - **How CS2 spreads a bullet** (read from client.dll build 2000951, same shape as CS:GO):
+    the fire code calls two weapon virtuals, `GetSpread()` (vtable +0xBD0, just
+    `vdata->m_flSpread[m_weaponMode]`) and `GetInaccuracy(0, 0)` (vtable +0xCF8), and hands
+    them to FX_FireBullets (client+0xD20EE0), which clamps the inaccuracy to 1. The spread
+    function (client+0xD216F0) then draws r1, a1, r2, a2 from a per-shot seed and offsets
+    the bullet by `cos/sin(a1) * r1 * inaccuracy + cos/sin(a2) * r2 * spread` across the aim
+    (revolver alt-fire and the Negev's first shots reshape r1/r2). We don't predict the
+    seed: the 128 samples are fixed, evenly spread (Halton) values of r1, a1, r2, a2.
+  - **Found / checked:** the two vtable offsets come from the fire code's call pair
+    (pattern, must match once), checked at load to be plausible, and the first time a weapon
+    vtable is seen its GetSpread must start by reading `m_weaponMode` (schema offset) or hit
+    chance stays off for that weapon. The same offsets were checked offline in the vtables
+    of C_CSWeaponBase, C_CSWeaponBaseGun and several guns. If anything is missing it fails
+    open (shots allowed, one warning in the log).
+  - **Unverified:** everything in game: the getters' values (standing / moving / scoped /
+    crouched), that the % matches what lands, the revolver and Negev special cases (which
+    item each check is for was inferred from CS:GO's source), and the cost (estimated 5-30
+    us on ticks the weapon can fire). Not modelled: recoil (the ragebot has no recoil
+    compensation yet, so spraying misses after the first shots), shotgun pellet patterns,
+    walls between the eye and the other capsules.
+  - Needs auto-stop to be useful while moving: moving inaccuracy keeps the chance low.
 - [ ] Auto-stop (quick stop / full stop), auto-scope, auto-revolver-style cocking where it applies [R3]
 - [ ] Body-aim conditions (lethal, in air, after N misses) and safe point [R2]
 - [ ] Knifebot and zeusbot (range check, best stab) [R1]
