@@ -1,0 +1,689 @@
+#pragma once
+#include <Windows.h>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include "../interfaces/CUserCMD.hpp"
+#include "../math/Vector.hpp"
+
+// One user command, for one CreateMove call (ROADMAP O3). Every feature that edits the
+// command (bhop, ragebot, aimbot, anti-aim, the tests, later Lua) goes through this
+// instead of poking the CUserCmd itself.
+//
+// CCSGOInput::CreateMove (client.dll, verified on the 2026-11 build):
+//   void* CreateMove(CCSGOInput* input, int slot, CUserCmd* cmd)
+// CUserCmd layout (checked against the binary's own field accesses):
+//   +0x10 CSGOUserCmdPB  (has_bits @+0x20, input_history @+0x28, base @+0x40)
+//   +0x58 CInButtonState (value @+0x60, changed @+0x68, scroll @+0x70)
+//
+// Rules:
+//   - Every access is SEH-guarded (a Cmd method is one __try frame; the Raw helpers have
+//     none and are only called from inside one). No C++ objects with destructors in them.
+//   - The move CRC is refreshed ONCE, by Finish() at the end of hkCreateMove, if anything
+//     edited the command. `dirty` is set before the first write of an edit, so a fault
+//     halfway through still gets the CRC refreshed (the old per-feature `touched` flag).
+//   - The protobuf copy of the buttons (base->buttons_pb) is still empty after the
+//     original CreateMove: the game fills it from value / changed when it serialises
+//     the command (RefreshCrc does that too). Edits go to value / changed.
+namespace UserCmd {
+
+    // ---- button bits (InputBitMask_t) ----
+    constexpr uint64_t IN_ATTACK    = 1ull << 0;
+    constexpr uint64_t IN_JUMP      = 1ull << 1;
+    constexpr uint64_t IN_FORWARD   = 1ull << 3;
+    constexpr uint64_t IN_BACK      = 1ull << 4;
+    constexpr uint64_t IN_USE       = 1ull << 5;
+    constexpr uint64_t IN_MOVELEFT  = 1ull << 9;
+    constexpr uint64_t IN_MOVERIGHT = 1ull << 10;
+    constexpr uint64_t IN_ATTACK2   = 1ull << 11;
+    constexpr uint64_t kMoveKeys    = IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT;
+
+    // ---- layout ----
+    constexpr size_t kCsgoCmd       = 0x10;
+    constexpr size_t kButtonValue   = 0x60;   // buttons held at the end of the tick
+    constexpr size_t kButtonChanged = 0x68;   // buttons that changed since the last command
+    constexpr size_t kButtonScroll  = 0x70;
+    constexpr int    kMaxSteps      = 64;     // sanity bound for the repeated fields
+    static_assert(offsetof(CSGOUserCmdPB, has_bits) == 0x10, "CSGOUserCmdPB layout changed");
+    static_assert(offsetof(CSGOUserCmdPB, base) == 0x30, "CSGOUserCmdPB layout changed");
+    static_assert(offsetof(CSGOUserCmdPB, attack1_start_history_index) == 0x3C, "CSGOUserCmdPB layout changed");
+    static_assert(offsetof(CBaseUserCmdPB, buttons_pb) == 0x38, "CBaseUserCmdPB layout changed");
+    static_assert(offsetof(CBaseUserCmdPB, viewangles) == 0x40, "CBaseUserCmdPB layout changed");
+
+    // AddStep flags
+    enum StepFlags : int {
+        StepPlain   = 0,
+        StepDedupe  = 1,   // a step with the same button and direction is there already: done
+        StepFront   = 2,   // insert at the front instead of after the steps with when <= `when`
+        StepOntoFree = 4,  // no spare object: put the button onto a step that has none (see AddStep)
+    };
+
+    // Both components within 0.01 deg. Copies are exact (measured), so a small tolerance
+    // is enough.
+    inline bool SameAngles(float x0, float y0, float x1, float y1) {
+        auto diff = [](float a, float b) { float d = fmodf(a - b + 540.f, 360.f) - 180.f; return fabsf(d); };
+        return diff(x0, x1) < 0.01f && diff(y0, y1) < 0.01f;
+    }
+
+    // ---- raw helpers: no SEH, only call them from inside a __try ----
+    namespace Raw {
+        inline CSGOUserCmdPB*  Pb(uintptr_t c)      { return reinterpret_cast<CSGOUserCmdPB*>(c + kCsgoCmd); }
+        inline CBaseUserCmdPB* Base(uintptr_t c)    { return Pb(c)->base; }
+        inline uint64_t*       Value(uintptr_t c)   { return reinterpret_cast<uint64_t*>(c + kButtonValue); }
+        inline uint64_t*       Changed(uintptr_t c) { return reinterpret_cast<uint64_t*>(c + kButtonChanged); }
+
+        inline bool HasStep(CBaseUserCmdPB* base, uint64_t button, bool pressed) {
+            auto& f = base->subtick_moves;
+            int n = f.current_size;
+            if (!f.rep || n <= 0 || n > kMaxSteps) return false;
+            for (int i = 0; i < n; ++i) {
+                CSubtickMoveStep* st = f.rep->elements[i];
+                if (st && st->button == button && st->pressed == pressed) return true;
+            }
+            return false;
+        }
+
+        inline void SetButtonStep(CSubtickMoveStep* st, uint64_t button, bool pressed, float when) {
+            st->has_bits = CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED | CSUBTICKMOVESTEP_BITS_WHEN;
+            st->button   = button;
+            st->pressed  = pressed;
+            st->when     = when;
+            st->analog_forward_delta = st->analog_left_delta = 0.f;
+            st->pitch_delta = st->yaw_delta = 0.f;
+        }
+
+        // A button step (press or release) at `when` (fraction of the tick), from a spare
+        // step object.
+        //
+        // The step list is a protobuf RepeatedPtrField: Clear() keeps the message objects
+        // (allocated_size) and only resets current_size, so a spare one can be reused
+        // without allocating. The game rebuilds the list on every call, so a step is added
+        // again each time. Steps are kept in time order: after the steps with when <=
+        // `when` (StepFront: at the very front).
+        //
+        // StepOntoFree, when there is no spare object: measured (ragebot), the first call of
+        // a tick has one, but the game's later calls on the same command take it back for
+        // their own mouse step, and the press was lost (the last call is what gets sent).
+        // Then the button goes onto a step that has no button yet (a mouse step), at that
+        // step's time; its view deltas stay (the aimed path strips them anyway).
+        // False if no step could be added: the button bits alone then act one tick later.
+        inline bool AddStep(CBaseUserCmdPB* base, uint64_t button, bool pressed, float when, int flags) {
+            auto& f = base->subtick_moves;
+            auto* rep = f.rep;
+            int n = f.current_size;
+            if (!rep || n < 0 || n > kMaxSteps) return false;
+            if ((flags & StepDedupe) && HasStep(base, button, pressed)) return true;   // the game's own, or an earlier call's
+            if (n >= rep->allocated_size || n >= f.total_size) {
+                if (!(flags & StepOntoFree)) return false;
+                for (int i = 0; i < n; ++i) {
+                    CSubtickMoveStep* m = rep->elements[i];
+                    if (!m || m->button) continue;
+                    m->has_bits |= CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED | CSUBTICKMOVESTEP_BITS_WHEN;
+                    m->button  = button;
+                    m->pressed = pressed;
+                    return true;
+                }
+                return false;
+            }
+            CSubtickMoveStep* st = rep->elements[n];
+            if (!st) return false;
+            SetButtonStep(st, button, pressed, when);
+            int pos = n;
+            if (flags & StepFront) {
+                for (; pos > 0; --pos) rep->elements[pos] = rep->elements[pos - 1];
+            } else {
+                while (pos > 0 && rep->elements[pos - 1] && rep->elements[pos - 1]->when > when) {
+                    rep->elements[pos] = rep->elements[pos - 1];
+                    --pos;
+                }
+            }
+            rep->elements[pos] = st;
+            f.current_size = n + 1;
+            return true;
+        }
+
+        // Drops every step of `button`; the objects stay allocated behind the live ones,
+        // so nothing leaks and they can be reused as spares.
+        inline void RemoveSteps(CBaseUserCmdPB* base, uint64_t button) {
+            auto& f = base->subtick_moves;
+            auto* rep = f.rep;
+            int n = f.current_size;
+            if (!rep || n <= 0 || n > kMaxSteps) return;
+            CSubtickMoveStep* removed[kMaxSteps]; int nr = 0, w = 0;
+            for (int i = 0; i < n; ++i) {
+                CSubtickMoveStep* st = rep->elements[i];
+                if (st && st->button == button) removed[nr++] = st;
+                else rep->elements[w++] = st;
+            }
+            if (!nr) return;
+            for (int i = 0; i < nr; ++i) rep->elements[w + i] = removed[i];
+            f.current_size = w;
+        }
+
+        // Removes the mouse-look deltas from subtick steps (they would leak the real angles,
+        // or re-add the pre-aim movement on an aimed command). Button steps (WASD, jump,
+        // attack) are kept so the step list stays valid.
+        inline void StripViewDeltas(CBaseUserCmdPB* base) {
+            int n = base->subtick_moves.current_size;
+            auto* rep = base->subtick_moves.rep;
+            if (!rep || n <= 0 || n > kMaxSteps) return;
+            for (int i = 0; i < n; ++i) {
+                CSubtickMoveStep* s = rep->elements[i];
+                if (!s) continue;
+                s->has_bits &= ~(CSUBTICKMOVESTEP_BITS_PITCH_DELTA | CSUBTICKMOVESTEP_BITS_YAW_DELTA);
+                s->pitch_delta = 0.f;
+                s->yaw_delta   = 0.f;
+            }
+        }
+
+        // ---- movement keys ----
+        struct Rot { float c, s; };
+        inline void Rotate(const Rot& r, float f, float l, float& nf, float& nl) {
+            // in the sent frame, the wish direction must point the same way in world space
+            nf =  f * r.c + l * r.s;
+            nl = -f * r.s + l * r.c;
+        }
+
+        // The keys to send for a set of held movement keys: their combined direction, rotated
+        // into the sent frame, as one of 8 directions (a key per axis whose component is more
+        // than sin 22.5 deg of the length). Mapping the whole set, not key by key, keeps two keys
+        // from merging into one (W+A at 45 deg used to become W,W, and a release of A then
+        // released W).
+        inline uint64_t MapState(const Rot& r, uint64_t keys) {
+            float f = ((keys & IN_FORWARD)   ? 1.f : 0.f) - ((keys & IN_BACK)      ? 1.f : 0.f);
+            float l = ((keys & IN_MOVELEFT)  ? 1.f : 0.f) - ((keys & IN_MOVERIGHT) ? 1.f : 0.f);
+            if (f == 0.f && l == 0.f) return 0;          // nothing held, or opposite keys cancel
+            float nf, nl; Rotate(r, f, l, nf, nl);
+            float k = 0.38268343f * sqrtf(nf * nf + nl * nl);
+            uint64_t out = 0;
+            if (nf > k) out |= IN_FORWARD;  else if (nf < -k) out |= IN_BACK;
+            if (nl > k) out |= IN_MOVELEFT; else if (nl < -k) out |= IN_MOVERIGHT;
+            return out;
+        }
+
+        // A step that presses or releases one movement key.
+        inline bool IsKeyStep(const CSubtickMoveStep* st) {
+            if (!st || !(st->has_bits & CSUBTICKMOVESTEP_BITS_BUTTON)) return false;
+            uint64_t b = st->button;
+            return b && !(b & ~kMoveKeys) && !(b & (b - 1));
+        }
+
+        // The buttons the server holds at the start of this tick. Measured: the game sets
+        // the changed mask (cmd+0x68) to "previous sent buttons ^ these buttons", where the
+        // previous buttons are the ones actually sent (after our edits), so they can be read
+        // back. Only valid before value / changed are edited on this command.
+        inline uint64_t PrevSent(uintptr_t c) { return *Changed(c) ^ *Value(c); }
+        inline uint64_t PrevSentKeys(uintptr_t c) { return PrevSent(c) & kMoveKeys; }
+
+        // The keys the player held at the start of this tick: the end state with this
+        // tick's key steps undone.
+        inline uint64_t RawStartKeys(CBaseUserCmdPB* base, uint64_t rawEnd) {
+            uint64_t k = rawEnd;
+            auto& f = base->subtick_moves;
+            int n = f.current_size;
+            if (!f.rep || n <= 0 || n > kMaxSteps) return k;
+            for (int i = n - 1; i >= 0; --i) {
+                CSubtickMoveStep* st = f.rep->elements[i];
+                if (!IsKeyStep(st)) continue;
+                k = st->pressed ? (k & ~st->button) : (k | st->button);
+            }
+            return k;
+        }
+
+        // Rewrites the command's movement keys (button state and key steps) for the rotation r.
+        //
+        // Measured in game: the server starts each tick with the keys of the previous command
+        // and only changes them at this command's steps; the button state itself only becomes
+        // the start of the next tick. So whenever the mapping changes between two commands
+        // (jitter, spin, anti-aim switching on or off) the new keys need steps of their own:
+        // before this, jitter with a 180 deg range walked backwards with W held, and spin walked
+        // 45 deg off, because every tick ran on the previous tick's keys.
+        //
+        // The key steps are rebuilt: at when = 0 the keys go from what the previous command left
+        // held to the mapped start state, then at each of the player's key steps to the mapped
+        // new state. Step objects come from the replaced key steps and the list's spare ones; if
+        // they run out the rest is dropped and the next tick's when = 0 steps catch up.
+        inline void RemapKeys(uintptr_t c, CBaseUserCmdPB* base, const Rot& r) {
+            uint64_t* value   = Value(c);
+            uint64_t* changed = Changed(c);
+            uint64_t rawEnd   = *value & kMoveKeys;
+            uint64_t prevSent = PrevSentKeys(c);
+
+            auto& f = base->subtick_moves;
+            auto* rep = f.rep;
+            int n = f.current_size;
+            if (n < 0 || n > kMaxSteps || (n > 0 && !rep)) return;
+            int alloc = rep ? rep->allocated_size : 0;
+            if (alloc > f.total_size) alloc = f.total_size;
+            if (alloc > kMaxSteps) alloc = kMaxSteps;
+            if (alloc < n) alloc = n;
+
+            // (the spare objects only exist up to the most steps a command has had so far, and
+            // a jitter flip needs up to four key changes, so every reusable object counts)
+            // events: key changes to send, in time order
+            struct Ev { uint64_t key; bool pressed; float when; };
+            Ev ev[kMaxSteps]; int ne = 0;
+            uint64_t cur = prevSent;
+            auto emit = [&](uint64_t target, float when) {
+                for (uint64_t k : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT })   // releases first
+                    if ((cur & k) && !(target & k) && ne < kMaxSteps) ev[ne++] = { k, false, when };
+                for (uint64_t k : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT })
+                    if (!(cur & k) && (target & k) && ne < kMaxSteps) ev[ne++] = { k, true, when };
+                cur = target;
+            };
+            uint64_t state = RawStartKeys(base, rawEnd);
+            emit(MapState(r, state), 0.f);
+
+            CSubtickMoveStep* keep[kMaxSteps]; int nk = 0;    // steps kept as they are
+            CSubtickMoveStep* pool[kMaxSteps]; int np = 0;    // objects free for the key events
+            for (int i = 0; i < n; ++i) {
+                CSubtickMoveStep* st = rep->elements[i];
+                if (!st) continue;
+                // nothing left but its time (a mouse step after StripViewDeltas): reusable
+                if (!(st->has_bits & ~CSUBTICKMOVESTEP_BITS_WHEN)) { pool[np++] = st; continue; }
+                if (!IsKeyStep(st)) { keep[nk++] = st; continue; }
+                state = st->pressed ? (state | st->button) : (state & ~st->button);
+                emit(MapState(r, state), st->when);
+                constexpr uint32_t kAnalog = CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA;
+                if (st->has_bits & kAnalog) {
+                    // also carries an analog change: keep that part (rotated by FixMovement), drop the key
+                    st->has_bits &= ~(CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED);
+                    st->button = 0; st->pressed = false;
+                    keep[nk++] = st;
+                } else {
+                    pool[np++] = st;
+                }
+            }
+            for (int i = n; i < alloc && np < kMaxSteps; ++i)
+                if (CSubtickMoveStep* st = rep->elements[i]) pool[np++] = st;
+
+            // apply as many events as there are objects; the keys then end where the steps end
+            int use = ne < np ? ne : np;
+            uint64_t sent = prevSent;
+            for (int i = 0; i < use; ++i)
+                sent = ev[i].pressed ? (sent | ev[i].key) : (sent & ~ev[i].key);
+
+            if (rep) {
+                // merge kept steps and events by time; unused objects go behind the live ones
+                CSubtickMoveStep* out[kMaxSteps]; int no = 0, ik = 0, ie = 0;
+                while ((ik < nk || ie < use) && no < kMaxSteps) {
+                    if (ie < use && (ik >= nk || ev[ie].when <= keep[ik]->when)) {
+                        CSubtickMoveStep* st = pool[ie];
+                        SetButtonStep(st, ev[ie].key, ev[ie].pressed, ev[ie].when);
+                        out[no++] = st; ++ie;
+                    } else {
+                        out[no++] = keep[ik++];
+                    }
+                }
+                int live = no;
+                for (int i = use; i < np && no < kMaxSteps; ++i) out[no++] = pool[i];
+                for (int i = 0; i < no; ++i) rep->elements[i] = out[i];
+                f.current_size = live;
+            }
+
+            *value   = (*value   & ~kMoveKeys) | sent;
+            *changed = (*changed & ~kMoveKeys) | (prevSent ^ sent);
+            if (CInButtonStatePB* pb = base->buttons_pb) {   // protobuf copy, if already filled
+                if (pb->buttonstate1 & kMoveKeys) pb->buttonstate1 = (pb->buttonstate1 & ~kMoveKeys) | sent;
+                if (pb->buttonstate2 & kMoveKeys) pb->buttonstate2 = (pb->buttonstate2 & ~kMoveKeys) | (prevSent ^ sent);
+            }
+        }
+
+        // Makes the sent command move the player relative to the real view yaw.
+        //
+        // Forward/left are rotated as analog values, and CS2 also sends the movement keys
+        // (button state + per-key subtick steps) and the steps' analog deltas: they are
+        // rotated the same way (RemapKeys) so the command never says "W" while the analog
+        // value says "back". Measured with W held for 0.7 s: Backward, Jitter 40 and 180 and
+        // Spin 45 walk 157-169 units straight ahead with sv_quantize_movement_input 1, like
+        // anti-aim off. With 0, Spin is still about 10 deg off (the analog value seems to
+        // carry over from the previous command's frame); jitter is fine.
+        inline void FixMovement(uintptr_t c, CBaseUserCmdPB* base, float realYaw, float sentYaw) {
+            float delta = (sentYaw - realYaw) * (3.14159265f / 180.f);
+            Rot r{ cosf(delta), sinf(delta) };
+
+            float nf, nl; Rotate(r, base->forwardmove, base->leftmove, nf, nl);
+            base->forwardmove = (nf > 1.f) ? 1.f : (nf < -1.f ? -1.f : nf);
+            base->leftmove    = (nl > 1.f) ? 1.f : (nl < -1.f ? -1.f : nl);
+            base->has_bits |= CBASEUSERCMDPB_BITS_FORWARDMOVE | CBASEUSERCMDPB_BITS_LEFTMOVE;
+
+            RemapKeys(c, base, r);
+
+            // analog deltas of the remaining steps
+            int n = base->subtick_moves.current_size;
+            auto* rep = base->subtick_moves.rep;
+            if (!rep || n <= 0 || n > kMaxSteps) return;
+            for (int i = 0; i < n; ++i) {
+                CSubtickMoveStep* st = rep->elements[i];
+                if (!st) continue;
+                if (st->has_bits & (CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA)) {
+                    float df, dl; Rotate(r, st->analog_forward_delta, st->analog_left_delta, df, dl);
+                    st->analog_forward_delta = df;
+                    st->analog_left_delta    = dl;
+                    st->has_bits |= CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA;
+                }
+            }
+        }
+    }
+
+    // SetViewAngles flags
+    enum ViewFlags : int {
+        ViewBase    = 0,
+        ViewHistory = 1,   // every input history entry too: the server uses those for subtick shots
+        ViewStrip   = 2,   // strip the subtick mouse deltas (StripViewDeltas)
+    };
+
+    // The command of one CreateMove call. Built by TickContext; features use the methods.
+    struct Cmd {
+        void* input = nullptr;          // CCSGOInput
+        void* cmd   = nullptr;          // CUserCmd
+        volatile bool dirty = false;    // edited since the last CRC refresh (set before the first write)
+
+        bool Ok() const { return input && cmd; }
+        uintptr_t C() const { return reinterpret_cast<uintptr_t>(cmd); }
+        void Touch() { dirty = true; }
+
+        // ---- reads ----
+        // The command's tick number (client_tick), or -1 if it can't be read.
+        int Tick() const {
+            if (!cmd) return -1;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                return base ? base->client_tick : -1;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+        }
+        // Buttons held at the end of the tick (0 if unreadable).
+        uint64_t Buttons() const {
+            if (!cmd) return 0;
+            __try { return *Raw::Value(C()); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+        }
+        uint64_t ChangedMask() const {
+            if (!cmd) return 0;
+            __try { return *Raw::Changed(C()); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+        }
+        // True if the command presses any of `mask`: held at the end of the tick, or pressed
+        // by a subtick step. A click pressed and released inside one tick (short tap at high
+        // fps) is only in the steps; the server still fires it, so it counts. Unreadable:
+        // true (unknown counts as pressed: anti-aim then leaves the command alone).
+        bool Presses(uint64_t mask) const {
+            if (!cmd) return false;
+            __try {
+                uintptr_t c = C();
+                if (*Raw::Value(c) & mask) return true;
+                CBaseUserCmdPB* base = Raw::Base(c);
+                if (!base) return false;
+                auto& f = base->subtick_moves;
+                int n = f.current_size;
+                if (!f.rep || n <= 0 || n > kMaxSteps) return false;
+                for (int i = 0; i < n; ++i) {
+                    CSubtickMoveStep* st = f.rep->elements[i];
+                    if (st && st->pressed && (st->button & mask)) return true;
+                }
+                return false;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return true; }
+        }
+        // A step for exactly `button` in that direction.
+        bool HasStep(uint64_t button, bool pressed) const {
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                return base && Raw::HasStep(base, button, pressed);
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        // The command's view angles (pitch, yaw, 0).
+        bool ViewAngles(Vector3& out) const {
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base || !base->viewangles) return false;
+                out = Vector3(base->viewangles->x, base->viewangles->y, 0.f);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        bool Move(float& forward, float& left) const {
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base) return false;
+                forward = base->forwardmove; left = base->leftmove;
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        // ---- buttons ----
+        // The button state bits only: value (held at the end) and changed (vs. the last
+        // command). No step: alone, a change acts one tick late (see AddStep).
+        bool SetButtonBits(uint64_t button, bool down, bool changed) {
+            if (!cmd) return false;
+            __try {
+                uintptr_t c = C();
+                if (!Raw::Base(c)) return false;
+                Touch();
+                if (down) *Raw::Value(c) |= button; else *Raw::Value(c) &= ~button;
+                if (changed) *Raw::Changed(c) |= button; else *Raw::Changed(c) &= ~button;
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        // A button step at `when`, see Raw::AddStep and StepFlags.
+        bool AddStep(uint64_t button, bool pressed, float when, int flags = StepPlain) {
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base) return false;
+                Touch();
+                return Raw::AddStep(base, button, pressed, when, flags);
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        bool RemoveSteps(uint64_t button) {
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base) return false;
+                Touch();
+                Raw::RemoveSteps(base, button);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        // Press: value + changed bit and a press step at when = 0. Release: value bit off,
+        // changed bit on (the last command held it) and a release step at 0. Steps are
+        // deduplicated and fall back onto a button-less step (StepOntoFree). A press of
+        // IN_ATTACK also sets the shot's history entry (SetAttack1Start).
+        bool Button(uint64_t button, bool press) {
+            if (!cmd) return false;
+            __try {
+                uintptr_t c = C();
+                CBaseUserCmdPB* base = Raw::Base(c);
+                if (!base) return false;
+                Touch();
+                if (press) *Raw::Value(c) |= button; else *Raw::Value(c) &= ~button;
+                *Raw::Changed(c) |= button;
+                Raw::AddStep(base, button, press, 0.f, StepDedupe | StepOntoFree);
+                if (press && button == IN_ATTACK) SetAttack1StartRaw(c);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        bool Press(uint64_t button)   { return Button(button, true); }
+        bool Release(uint64_t button) { return Button(button, false); }
+
+        // A key the player holds (or lets go of), the way the game itself writes it: value
+        // bit; when the last sent command differed, the changed bit and a step at when = 0,
+        // else the changed bit cleared. For commands the game built without the key (the
+        // tests drive an unfocused game; later Lua). Only valid before anything else edited
+        // value / changed on this command (the last sent buttons are read back from them).
+        bool SetHeld(uint64_t button, bool held) {
+            if (!cmd) return false;
+            __try {
+                uintptr_t c = C();
+                CBaseUserCmdPB* base = Raw::Base(c);
+                if (!base) return false;
+                bool was = (Raw::PrevSent(c) & button) != 0;
+                Touch();
+                if (held) *Raw::Value(c) |= button; else *Raw::Value(c) &= ~button;
+                if (was == held) { *Raw::Changed(c) &= ~button; return true; }
+                *Raw::Changed(c) |= button;
+                Raw::AddStep(base, button, held, 0.f, StepDedupe);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        // The shot's input history entry: the game sets this when the player clicks.
+        static void SetAttack1StartRaw(uintptr_t c) {
+            CSGOUserCmdPB* pb = Raw::Pb(c);
+            if (pb->attack1_start_history_index < 0 && pb->input_history.current_size > 0) {
+                pb->attack1_start_history_index = 0;
+                pb->has_bits |= CSGOUSERCMDPB_BITS_ATTACK1_START_HISTORY_INDEX;
+            }
+        }
+        bool SetAttack1Start() {
+            if (!cmd) return false;
+            __try { Touch(); SetAttack1StartRaw(C()); return true; }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        // ---- angles ----
+        // Writes pitch (NaN = keep the command's) and yaw into the base command's angles
+        // (+ has_bits); ViewHistory: every input history entry too; ViewStrip: strips the
+        // subtick mouse deltas. prev = the angles before (the real view). False (nothing
+        // written) if the command has no angles.
+        bool SetViewAngles(float pitch, float yaw, int flags, Vector3* prev = nullptr) {
+            if (!cmd) return false;
+            __try {
+                CSGOUserCmdPB* pb = Raw::Pb(C());
+                CBaseUserCmdPB* base = pb->base;
+                if (!base || !base->viewangles) return false;
+                Touch();
+                if (prev) *prev = Vector3(base->viewangles->x, base->viewangles->y, 0.f);
+                if (std::isfinite(pitch)) base->viewangles->x = pitch;
+                base->viewangles->y = yaw;
+                base->viewangles->has_bits |= CMSGQANGLE_BITS_X | CMSGQANGLE_BITS_Y;
+                base->has_bits |= CBASEUSERCMDPB_BITS_VIEWANGLES;
+                if (flags & ViewHistory) {
+                    int n = pb->input_history.current_size;
+                    auto* rep = pb->input_history.rep;
+                    if (rep && n > 0 && n <= kMaxSteps) {
+                        for (int i = 0; i < n; ++i) {
+                            CSGOInputHistoryEntryPB* e = rep->elements[i];
+                            if (!e || !e->view_angles) continue;
+                            if (std::isfinite(pitch)) e->view_angles->x = pitch;
+                            e->view_angles->y = yaw;
+                            e->view_angles->has_bits |= CMSGQANGLE_BITS_X | CMSGQANGLE_BITS_Y;
+                            e->has_bits |= CSGOINPUTHISTORYENTRYPB_BITS_VIEW_ANGLES;
+                        }
+                    }
+                }
+                if (flags & ViewStrip) Raw::StripViewDeltas(base);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        // If the base angles are (fromX, fromY): puts (toX, toY) there and into every input
+        // history entry that also holds them. True if it replaced them.
+        bool ReplaceViewAngles(float fromX, float fromY, float toX, float toY) {
+            if (!cmd) return false;
+            __try {
+                CSGOUserCmdPB* pb = Raw::Pb(C());
+                CBaseUserCmdPB* base = pb->base;
+                if (!base || !base->viewangles) return false;
+                if (!SameAngles(base->viewangles->x, base->viewangles->y, fromX, fromY)) return false;
+                Touch();
+                base->viewangles->x = toX;
+                base->viewangles->y = toY;
+                int n = pb->input_history.current_size;
+                auto* rep = pb->input_history.rep;
+                if (rep && n > 0 && n <= kMaxSteps) {
+                    for (int i = 0; i < n; ++i) {
+                        CSGOInputHistoryEntryPB* e = rep->elements[i];
+                        if (!e || !e->view_angles) continue;
+                        if (!SameAngles(e->view_angles->x, e->view_angles->y, fromX, fromY)) continue;
+                        e->view_angles->x = toX;
+                        e->view_angles->y = toY;
+                    }
+                }
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        bool StripViewDeltas() {
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base) return false;
+                Touch();
+                Raw::StripViewDeltas(base);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        // ---- movement ----
+        // Analog forward / left (-1..1), as the player's keys would set them.
+        bool SetMove(float forward, float left) {
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base) return false;
+                Touch();
+                base->forwardmove = forward;
+                base->leftmove    = left;
+                base->has_bits |= CBASEUSERCMDPB_BITS_FORWARDMOVE | CBASEUSERCMDPB_BITS_LEFTMOVE;
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        // The command is sent with yaw sentYaw but must move like realYaw: Raw::FixMovement.
+        bool FixMovement(float realYaw, float sentYaw) {
+            if (!cmd) return false;
+            __try {
+                uintptr_t c = C();
+                CBaseUserCmdPB* base = Raw::Base(c);
+                if (!base) return false;
+                Touch();
+                Raw::FixMovement(c, base, realYaw, sentYaw);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        // For a command nobody rotated (anti-aim off or skipped this tick, menu open, eject):
+        // if the previous command was rotated, the server still holds its keys, so steps at
+        // when = 0 put the player's own keys back. Without this the first tick after anti-aim
+        // (or a shot with it on) ran on the rotated keys. A no-op when nothing was rotated.
+        bool SyncKeys() {
+            if (!cmd) return false;
+            __try {
+                uintptr_t c = C();
+                CBaseUserCmdPB* base = Raw::Base(c);
+                if (!base) return false;
+                uint64_t raw = *Raw::Value(c) & kMoveKeys;
+                if (Raw::PrevSentKeys(c) == Raw::RawStartKeys(base, raw)) return false;
+                Touch();
+                Raw::RemapKeys(c, base, Raw::Rot{ 1.f, 0.f });
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        // ---- other fields ----
+        // Weapon switch by entity index (what "slot1" / "use" end up sending).
+        bool SetWeaponSelect(int index) {
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base) return false;
+                Touch();
+                base->weaponselect = index;
+                base->has_bits |= CBASEUSERCMDPB_BITS_WEAPONSELECT;
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        // ---- CRC ----
+        // Refresh the move CRC: CCSGOInput vtable[6](input, cmd), which re-serialises the
+        // base command (verified: it reads cmd+0x40 -> base -> viewangles).
+        void RefreshCrc() {
+            if (!Ok()) return;
+            __try {
+                void** vt = *reinterpret_cast<void***>(input);
+                using fn_t = void(__fastcall*)(void*, void*);
+                reinterpret_cast<fn_t>(vt[6])(input, cmd);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        // End of hkCreateMove: one refresh covers every edit of this call.
+        void Finish() {
+            if (dirty) { RefreshCrc(); dirty = false; }
+        }
+    };
+}

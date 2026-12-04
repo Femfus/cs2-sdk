@@ -21,7 +21,9 @@
 #include "../features/EntityList.hpp"
 #include "../features/EntityCache.hpp"
 #include "../features/ShotLog.hpp"
+#include "../features/Movement.hpp"
 #include "../engine/Console.hpp"
+#include "../engine/TickContext.hpp"
 
 // Runner. A scenario is a named list of steps; each step is a function called once per
 // game tick (from hkCreateMove, after the ragebot) until it returns Next (go on), Fail
@@ -66,6 +68,7 @@ namespace Tests {
         // per-tick context (set before every step call)
         int         tick = -1;
         uintptr_t   client = 0, local = 0;
+        TickContext* ctx = nullptr;          // this call's context (only valid inside a step)
 
         ULONGLONG StepMs() const { return GetTickCount64() - stepStart; }
         bool First() const { return !stepEntered; }
@@ -125,8 +128,26 @@ namespace Tests {
     // game's input and do nothing while CS2 is not focused. ApplyCmd puts it in
     // base.weaponselect (has bit 0x400) of each command until the step clears it.
     inline int          g_weaponSelect = 0;
+    // Keys the run "holds" (tests/README.md: the game runs unfocused, so its own commands
+    // carry no keys): PreCmd writes them into every command before the features run, the
+    // way the game writes a held key (UserCmd::Cmd::SetHeld). Keys let go are released
+    // with a step for a few ticks (until the server has seen it). g_holdMove: forward /
+    // left analog values too (what W / A set).
+    inline uint64_t     g_holdButtons = 0, g_releaseButtons = 0;
+    inline int          g_releaseTick = -1;
+    inline bool         g_holdMove = false;
+    inline float        g_holdForward = 0.f, g_holdLeft = 0.f;
 
     inline bool Active() { return g_active; }
+
+    // Hold `buttons` (and the analog move, if move) from the next command on; 0 lets go.
+    inline void Hold(uint64_t buttons, bool move = false, float forward = 0.f, float left = 0.f) {
+        uint64_t released = g_holdButtons & ~buttons;
+        if (released) { g_releaseButtons |= released; g_releaseTick = -1; }
+        g_releaseButtons &= ~buttons;
+        g_holdButtons = buttons;
+        g_holdMove = move; g_holdForward = forward; g_holdLeft = left;
+    }
     inline bool EjectRequested() { return g_eject; }
 
     inline void Request(const std::string& line) {
@@ -168,6 +189,8 @@ namespace Tests {
         Run& r = *g_run;
         g_cfg = g_savedCfg;                      // the player's config back
         g_weaponSelect = 0;
+        Hold(0);
+        Movement::g_testHold = false;
         ShotLog::g_enabled = false;
         if (canSendCmds) for (auto& c : r.cleanup) r.Cmd("%s", c.c_str());
         int pass = 0, fail = 0;
@@ -236,11 +259,28 @@ namespace Tests {
         }
     }
 
-    // hkCreateMove, after the ragebot. `tick` = the command's client_tick.
-    inline void OnCreateMove(int tick) {
+    // hkCreateMove, right after the context is built, before any feature: the held keys.
+    inline void PreCmd(TickContext& ctx) {
+        if (!(g_holdButtons | g_releaseButtons) && !g_holdMove) return;
+        if (!ctx.cmd.Ok()) return;
+        for (int b = 0; b < 64; ++b) {
+            uint64_t bit = 1ull << b;
+            if (g_holdButtons & bit)         ctx.cmd.SetHeld(bit, true);
+            else if (g_releaseButtons & bit) ctx.cmd.SetHeld(bit, false);
+        }
+        if (g_holdMove) ctx.cmd.SetMove(g_holdForward, g_holdLeft);
+        if (g_releaseButtons) {
+            if (g_releaseTick < 0) g_releaseTick = ctx.tick;
+            else if (ctx.tick - g_releaseTick > 16 || ctx.tick < g_releaseTick) g_releaseButtons = 0;
+        }
+    }
+
+    // hkCreateMove, after the ragebot.
+    inline void OnCreateMove(TickContext& ctx) {
         g_lastTickMs = GetTickCount64();
-        uintptr_t client = Offsets::ClientBase();
-        uintptr_t local  = GetLocalPawn(client);
+        int tick = ctx.tick;
+        uintptr_t client = ctx.client;
+        uintptr_t local  = ctx.pawn;
         ShotLog::Tick(tick, client, local);
 
         std::string req;
@@ -259,7 +299,9 @@ namespace Tests {
         if (r.i >= r.steps.size()) { Finish(false, nullptr, true); return; }
         Step& s = r.steps[r.i];
         r.jumped = false;
+        r.ctx = &ctx;
         Res res = s.fn(r);
+        if (g_run) g_run->ctx = nullptr;
         if (!r.jumped) r.stepEntered = true;
         if (res == Fail) { Finish(false, nullptr, true); return; }
         if (res == Wait) {
@@ -308,35 +350,25 @@ namespace Tests {
         if (qpc > g_rageMaxQpc) g_rageMaxQpc = qpc;
     }
 
-    // Weapon switch through the command: see ApplyCmd
-    inline bool SelectWeaponSeh(void* cmd, int index) {
-        __try {
-            auto* base = *reinterpret_cast<CBaseUserCmdPB**>(reinterpret_cast<uintptr_t>(cmd) + AntiAim::kCmdBase);
-            if (!base) return false;
-            base->weaponselect = index;
-            base->has_bits |= CBASEUSERCMDPB_BITS_WEAPONSELECT;
-            return true;
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            return false;
-        }
-    }
-
-    inline void ApplyCmd(void* input, void* cmd) {
-        if (!g_active || !g_weaponSelect || !input || !cmd) return;
-        if (SelectWeaponSeh(cmd, g_weaponSelect)) AntiAim::RefreshCrc(input, cmd);
+    // Weapon switch through the command (g_weaponSelect), after the step decided.
+    inline void ApplyCmd(TickContext& ctx) {
+        if (!g_active || !g_weaponSelect || !ctx.cmd.Ok()) return;
+        ctx.cmd.SetWeaponSelect(g_weaponSelect);
     }
 }
 
 #include "Scenarios.hpp"
 
 #else   // !SDK_TESTS: what the hooks call compiles to nothing
+#include "../engine/TickContext.hpp"
 namespace Tests {
     inline bool Active() { return false; }
     inline bool EjectRequested() { return false; }
     inline void Init() {}
     inline void Shutdown() {}
-    inline void OnCreateMove(int) {}
-    inline void ApplyCmd(void*, void*) {}
+    inline void PreCmd(TickContext&) {}
+    inline void OnCreateMove(TickContext&) {}
+    inline void ApplyCmd(TickContext&) {}
     inline void OnFrame() {}
     inline void AddRageCost(long long) {}
 }

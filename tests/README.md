@@ -37,7 +37,10 @@ its spot isn't usable). CS2 does not need to be focused: while a test runs, the 
 features run unfocused and `engine_no_focus_sleep 0` keeps the frame rate up. Commands
 that go through the game's input (`slot1`, `use`, `drop`) do nothing while unfocused, so
 the scenarios avoid them: weapons are switched through the user command's
-`weaponselect` and removed with `ent_fire <class> kill`.
+`weaponselect` and removed with `ent_fire <class> kill`. Keys are "held" the same way:
+`Tests::Hold(buttons, move, forward, left)` writes them into every command before the
+features run, as the game writes a held key (button bit, and a step + changed bit when
+it goes down or up: `UserCmd::Cmd::SetHeld`).
 
 ## Triggers and output
 
@@ -60,6 +63,8 @@ the scenarios avoid them: weapons are switched through the user command's
 | Name | Time | What it does |
 |---|---|---|
 | `smoke` | < 1 s | Console commands work (`setang` moves the view), the aim punch, the server hit counter and the engine trace resolve |
+| `bhop` | ~7 s | Jump held through the command: once with bhop off, 4 s with bhop on; jumps and grounded ticks per landing |
+| `antiaim` | ~8 s | W held through the command for 0.7 s with anti-aim off / Backward / Jitter 180 / Spin 45: walk distance and direction, sent yaw, camera |
 | `rage_quick` | ~4 s | `rage` with the AK at 800 units, 15 shots |
 | `rage` | ~35 s | The ragebot against one standing bot; cases below |
 | `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot) |
@@ -137,8 +142,9 @@ be told apart exactly.
 ### Thresholds
 
 Checks per case: all shots fired and resolved; at most 25 % of presses did not fire;
-press-to-hit latency <= 8 ticks (or the hit pairing above can't be trusted); and, with
-`rcs=1`, a minimum hit rate:
+press-to-hit latency <= 8 ticks (or the hit pairing above can't be trusted); the camera
+moved < 0.05 deg during the case (the ragebot aims silently: only the sent command); and,
+with `rcs=1`, a minimum hit rate:
 
 | Case | spread on | `nospread=1` |
 |---|---|---|
@@ -154,6 +160,27 @@ the floors are regression guards set well under the measured rates (ROADMAP "Tes
 5 sniper shots make one miss 20 %, so those are loose. `rcs=0` runs report but do not
 check the hit rate.
 
+### `bhop`
+
+Stands where you are. Phase 1: jump held 1.5 s with bhop off: must jump at most once (a
+jump needs a fresh press; `sv_autobunnyhopping 0` is set). Phase 2: jump held `secs`
+(default 4) with bhop on (`Movement::g_testHold` stands in for the key). Sampled once per
+tick: a takeoff is the vertical speed rising > 150 u/s in one tick to above 100 u/s;
+grounded ticks are the ticks with `FL_ONGROUND` between two takeoffs. Checks: >= 1.2
+takeoffs per second, no landing grounded 3+ ticks, at least half grounded <= 1 tick.
+Standing jumps land too slowly for the jump at the landing itself, so measured
+(2026-12-04): 6 takeoffs, grounded ticks 1,1,1,2,2, every run the same. `forward=1` holds W too.
+
+### `antiaim`
+
+Finds a direction with 400 units clear (the view yaw first, then 45 deg steps), then per
+case: `setpos` / `setang` back to the start, standing still, W held through the command
+(button + forward 1.0) for 0.7 s. Checks: direction within 10 deg of the view, camera
+still on the real angles (< 0.5 deg), and with anti-aim: walked within 15 units of the
+anti-aim off walk, active >= 90 % of the ticks, sent yaw different from the view (>= 90
+deg, spin >= 30). Measured 2026-12-04 with an AWP out: off / Backward / Jitter 180 106.8
+units, Spin 45 94.6 units (1.3 deg off).
+
 ## Adding a scenario
 
 1. Write `BuildX(Run& r)` in `tests/Scenarios.hpp`: push steps
@@ -161,7 +188,9 @@ check the hit rate.
    until it returns `Next`; `Wait` = call again next tick (fails after `timeoutMs`);
    `Fail` (or `r.Failf("why")`) stops the run. `r.First()` is true on a step's first call,
    `r.StepMs()` is the time in the step, `r.Goto(i)` jumps.
-2. In a step: `r.Cmd("...")` sends a console line, `g_cfg.x = ...` sets the config (the
+2. In a step: `r.ctx` is the call's `TickContext` (engine/TickContext.hpp: local pawn,
+   eye, view, weapon, the command as `r.ctx->cmd`), `Hold(...)` holds keys from the next
+   command on, `r.Cmd("...")` sends a console line, `g_cfg.x = ...` sets the config (the
    player's comes back at the end), `r.Out(...)` prints and goes into the result file,
    `r.AddCheck(pass, "...")` is a check line, `r.Param("key", "default")` reads
    `key=value` from the request. State shared between steps goes in a

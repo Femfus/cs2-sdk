@@ -33,6 +33,7 @@ namespace Movement {
     inline volatile bool g_active = false;
     inline bool g_press = false;   // this tick's command presses jump (debug)
     inline int  g_jumps = 0;       // presses issued (debug)
+    inline bool g_testHold = false; // tests: act as if the bhop key were held (tests/Scenarios.hpp "bhop")
 
     inline uintptr_t m_vecAbsVelocity = 0x3F8;  // C_BaseEntity, Vector (schema-resolved)
 
@@ -253,7 +254,7 @@ namespace Movement {
     // Called from hkCreateMove after the original, before aimbot / anti-aim (they refresh
     // the CRC again if they edit the command too).
     inline void OnCreateMove(void* input, void* cmd, bool active) {
-        if (!g_cfg.bhop_enabled || !active || !input || !cmd || !Input::Down(g_cfg.bhop_key)) {
+        if (!g_cfg.bhop_enabled || !active || !input || !cmd || !(Input::Down(g_cfg.bhop_key) || g_testHold)) {
             g_tick = -1; g_press = false; g_airPressed = false;   // the game's own command goes out untouched
             return;
         }

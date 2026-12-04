@@ -90,13 +90,16 @@ inline uintptr_t GetLocalController(uintptr_t client_base) {
 // (client+0x96AC20 on build 2000951), and dwLocalPlayerPawn has no code reference to
 // sign, so this does the same. The dumper default is only trusted as a fallback when
 // every scanned offset matched its default (i.e. the build hasn't changed).
-inline uintptr_t GetLocalPawn(uintptr_t client_base) {
+inline uintptr_t GetLocalPawn(uintptr_t client_base, uintptr_t controller) {
     if (!client_base) return 0;
-    if (uintptr_t pawn = GetPawnFromController(client_base, GetLocalController(client_base)))
+    if (uintptr_t pawn = GetPawnFromController(client_base, controller))
         return pawn;
     if (Offsets::g_buildMatchesDefaults)
         return Read<uintptr_t>(client_base + offsets::client::dwLocalPlayerPawn);
     return 0;
+}
+inline uintptr_t GetLocalPawn(uintptr_t client_base) {
+    return GetLocalPawn(client_base, GetLocalController(client_base));
 }
 
 // ---- weapon helpers (a2x/cs2-dumper) ----

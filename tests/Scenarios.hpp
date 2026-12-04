@@ -6,6 +6,8 @@
 #include <type_traits>
 #include "../features/Ragebot.hpp"
 #include "../features/AimPunch.hpp"
+#include "../features/AntiAim.hpp"
+#include "../features/Movement.hpp"
 #include "../engine/Trace.hpp"
 #include "../offsets/offsets.hpp"
 
@@ -145,7 +147,8 @@ namespace Tests {
         int64_t    costQpc0 = 0; int costCalls0 = 0; int64_t costMax = 0;
         struct Result { int presses, fired, nofire, hits, misses, head, killed, reasons[ShotLog::RCount];
                         float hcSum; int hcN; float punchSum; int latMin, latMax, latSum;
-                        float costAvg, costMax; };
+                        float costAvg, costMax; float camMove; };
+        Vector3    cam0{};             // camera at the start of the case (silent aim: must not move)
         std::vector<Result> results;
     };
 
@@ -346,6 +349,7 @@ namespace Tests {
                 ShotLog::g_tag = (int)st->ci;
                 st->logStart = ShotLog::g_count;
                 st->costQpc0 = g_rageQpc; st->costCalls0 = g_rageCalls; g_rageMaxQpc = 0;
+                st->cam0 = ViewAngles(r.client);
                 g_cfg.rage_hitchance = r.Param("hc", nullptr) ? r.ParamF("hc", 0.f) : c.hc;
                 g_cfg.rage_enabled = true;
             }
@@ -381,6 +385,8 @@ namespace Tests {
             RageState::Result res{};
             res.costAvg = calls ? (float)((g_rageQpc - st->costQpc0) * us / calls) : 0.f;
             res.costMax = (float)(g_rageMaxQpc * us);
+            Vector3 cam = ViewAngles(r.client);
+            res.camMove = fmaxf(fabsf(cam.x - st->cam0.x), fabsf(Aimbot::AngleDiff(cam.y, st->cam0.y)));
             res.latMin = 1 << 30;
             for (int i = st->logStart; i < ShotLog::g_count; ++i) {
                 const ShotLog::Shot& s = ShotLog::g_shots[i];
@@ -455,6 +461,7 @@ namespace Tests {
                 r.AddCheck(x.fired >= want, "%s: %d/%d shots fired and resolved", c.name, x.fired, want);
                 r.AddCheck(x.nofire * 4 <= x.presses, "%s: presses that did not fire %d/%d (<= 25%%)", c.name, x.nofire, x.presses);
                 if (x.hits) r.AddCheck(x.latMax <= 8, "%s: hit pairing latency %d-%d ticks (<= 8)", c.name, x.latMin, x.latMax);
+                r.AddCheck(x.camMove < 0.05f, "%s: camera moved %.3f deg while firing (silent aim: < 0.05)", c.name, x.camMove);
                 if (r.ParamI("rcs", 1)) {
                     float need = 0.f;
                     for (auto& t : kRageThresholds) if (!strcmp(t.name, c.name)) need = nospread ? t.nospread : t.spread;
@@ -504,6 +511,235 @@ namespace Tests {
         }, 1000 });
     }
 
+    // ---- movement helpers (bhop / antiaim scenarios) ----
+    inline uint32_t Flags(uintptr_t pawn)    { return Read<uint32_t>(pawn + Movement::m_fFlags); }
+    inline bool     Grounded(uintptr_t pawn) { return (Flags(pawn) & Movement::FL_ONGROUND) != 0; }
+    inline Vector3  Velocity(uintptr_t pawn) { return Read<Vector3>(pawn + Movement::m_vecAbsVelocity); }
+    inline float    Speed2D(const Vector3& v) { return sqrtf(v.x * v.x + v.y * v.y); }
+
+    // ---- scenario "bhop": hold jump through the command, count jumps and grounded ticks ----
+    // The run holds IN_JUMP the way the game writes a held key (Tests::Hold). Phase 1, bhop
+    // off: holding jump jumps once (a jump needs a fresh press). Phase 2, bhop on (key
+    // "held" through Movement::g_testHold): every landing jumps again. Per tick (one step
+    // call per tick): a takeoff is the vertical speed jumping up by > 150 u/s from one tick
+    // to the next and ending above 100 u/s (a landing only stops the fall at 0); grounded ticks are the ticks with FL_ONGROUND between two takeoffs.
+    // Standing in place (forward=1: W held too). Parameters: secs=N (default 4).
+    struct BhopState {
+        ULONGLONG t0 = 0;
+        float     lastVz = 0.f;
+        bool      have = false;
+        int       takeoffs = 0, grounded = 0, offTakeoffs = 0, jumps0 = 0;
+        std::vector<int> runs;   // grounded ticks before each takeoff after the first
+    };
+
+    inline void BuildBhop(Run& r) {
+        auto st = std::make_shared<BhopState>();
+        float secs = r.ParamF("secs", 4.f);
+        bool  fwd  = r.ParamI("forward", 0) != 0;
+        r.cleanup = { "sv_autobunnyhopping 0" };
+        r.steps.push_back({ "setup", [](Run& r) -> Res {
+            if (!Console::Ok()) return r.Failf("console commands unavailable");
+            if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first");
+            TestConfig(r);
+            r.Cmd("sv_cheats 1; engine_no_focus_sleep 0; sv_autobunnyhopping 0");
+            return Next;
+        }, 1000 });
+        auto settle = [](Run& r) -> Res {
+            Hold(0);
+            if (!Grounded(r.local) || Speed2D(Velocity(r.local)) > 5.f || fabsf(Velocity(r.local).z) > 1.f) return Wait;
+            return r.StepMs() > 400 ? Next : Wait;
+        };
+        auto track = [st](Run& r) {
+            Vector3 v = Velocity(r.local);
+            if (st->have && v.z - st->lastVz > 150.f && v.z > 100.f) {
+                if (st->takeoffs > 0) st->runs.push_back(st->grounded);
+                ++st->takeoffs;
+                st->grounded = 0;
+            } else if (Grounded(r.local)) {
+                ++st->grounded;
+            }
+            st->lastVz = v.z; st->have = true;
+        };
+        r.steps.push_back({ "settle", settle, 5000 });
+        r.steps.push_back({ "hold, bhop off", [st, track, fwd](Run& r) -> Res {
+            if (r.First()) {
+                g_cfg.bhop_enabled = false;
+                Hold(UserCmd::IN_JUMP | (fwd ? UserCmd::IN_FORWARD : 0), fwd, fwd ? 1.f : 0.f);
+                st->t0 = GetTickCount64(); st->have = false; st->takeoffs = 0; st->grounded = 0; st->runs.clear();
+            }
+            track(r);
+            if (GetTickCount64() - st->t0 < 1500) return Wait;
+            Hold(0);
+            st->offTakeoffs = st->takeoffs;
+            r.Out("bhop off, jump held 1.5 s: %d takeoff(s)", st->takeoffs);
+            return Next;
+        }, 3000 });
+        r.steps.push_back({ "settle", settle, 5000 });
+        r.steps.push_back({ "hold, bhop on", [st, track, secs, fwd](Run& r) -> Res {
+            if (r.First()) {
+                g_cfg.bhop_enabled = true;
+                Movement::g_testHold = true;
+                st->jumps0 = Movement::g_jumps;
+                Hold(UserCmd::IN_JUMP | (fwd ? UserCmd::IN_FORWARD : 0), fwd, fwd ? 1.f : 0.f);
+                st->t0 = GetTickCount64(); st->have = false; st->takeoffs = 0; st->grounded = 0; st->runs.clear();
+            }
+            track(r);
+            if (GetTickCount64() - st->t0 < (ULONGLONG)(secs * 1000.f)) return Wait;
+            Hold(0);
+            Movement::g_testHold = false;
+            g_cfg.bhop_enabled = false;
+            int hist[4] = {};
+            for (int g : st->runs) ++hist[g < 3 ? g : 3];
+            int n = (int)st->runs.size();
+            int le1 = hist[0] + hist[1];
+            r.Out("bhop on, jump held %.1f s: %d takeoffs, grounded ticks per landing: 0:%d 1:%d 2:%d 3+:%d (jumps issued %d)",
+                  secs, st->takeoffs, hist[0], hist[1], hist[2], hist[3], Movement::g_jumps - st->jumps0);
+            r.AddCheck(st->offTakeoffs <= 1, "bhop off: holding jump jumped %d time(s) (<= 1: a jump needs a fresh press)", st->offTakeoffs);
+            int want = (int)(secs * 1.2f);   // ~0.65 s per standing jump
+            r.AddCheck(st->takeoffs >= want, "bhop on: %d takeoffs in %.1f s (>= %d)", st->takeoffs, secs, want);
+            // Standing jumps land too slowly for the jump at the landing itself (Movement, "modern
+            // jump"): measured 2026-12-04 (before the O3 rework), 3 of 5 landings left the
+            // ground after 1 sampled grounded tick and 2 after 2, every run the same. 3+ means a
+            // landing that did not jump again at once (the bhop missed it).
+            r.AddCheck(n > 0 && hist[3] == 0 && le1 * 2 >= n,
+                       "bhop on: grounded ticks per landing 0:%d 1:%d 2:%d 3+:%d (none 3+, at least half <= 1)",
+                       hist[0], hist[1], hist[2], hist[3]);
+            return Next;
+        }, (DWORD)(secs * 1000.f) + 3000 });
+        r.steps.push_back({ "settle", settle, 5000 });
+    }
+
+    // ---- scenario "antiaim": walk forward with anti-aim on and off ----
+    // Stands somewhere with room ahead (the view yaw, else the first of 8 directions with
+    // 400 units clear), then per case: back to the start, W held through the command for
+    // 0.7 s, distance and direction of the walk. With anti-aim the command is sent with a
+    // fake yaw and the movement keys / analog values rotated (UserCmd FixMovement): the
+    // walk must match anti-aim off, the sent yaw must differ from the view, and the camera
+    // must stay on the real angles (AntiAim::RestoreView / FixStaleCmd).
+    // Measured before (ROADMAP, Anti-aim notes): 157-169 units for every mode.
+    struct AaCase { const char* name; int yaw; float jitter, spin; };
+    inline const AaCase kAaCases[] = {
+        { "off",       AntiAim::YawNone,     0.f,   0.f },
+        { "backward",  AntiAim::YawBackward, 0.f,   0.f },
+        { "jitter180", AntiAim::YawJitter,   180.f, 0.f },
+        { "spin45",    AntiAim::YawSpin,     0.f,   45.f },
+    };
+    struct AaState {
+        Vector3 start{}; float yaw = 0.f;
+        size_t  ci = 0;
+        ULONGLONG t0 = 0, still = 0;
+        Vector3 o0{};
+        int     ticks = 0, aaTicks = 0;
+        float   minDiff = 999.f, maxDiff = 0.f;
+        struct Res { float dist, dirErr, minDiff, maxDiff, camMove; int aaTicks, ticks; };
+        std::vector<Res> res;
+    };
+
+    inline void BuildAntiAim(Run& r) {
+        auto st = std::make_shared<AaState>();
+        r.steps.push_back({ "setup", [st](Run& r) -> Res {
+            if (!Console::Ok()) return r.Failf("console commands unavailable");
+            if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first");
+            if (!Trace::Ok()) return r.Failf("engine trace unavailable");
+            TestConfig(r);
+            r.Cmd("sv_cheats 1; engine_no_focus_sleep 0");
+            Vector3 o = GetAbsOrigin(r.local), eye = EyePos(r.local), low = o; low.z += 40.f;
+            float view = ViewAngles(r.client).y;
+            for (int k = 0; k < 8; ++k) {
+                float yaw = Aimbot::AngleDiff(view + k * 45.f, 0.f);
+                if (FreeDist(r.local, eye, yaw, 400.f) >= 399.f && FreeDist(r.local, low, yaw, 400.f) >= 399.f) {
+                    st->start = o; st->yaw = yaw;
+                    r.Out("start (%.0f %.0f %.0f), walking along yaw %.0f", o.x, o.y, o.z, yaw);
+                    return Next;
+                }
+            }
+            return r.Failf("no direction with 400 units clear here: stand somewhere open");
+        }, 1000 });
+        // 1 place: back to the start, facing the walk direction, standing still
+        r.steps.push_back({ "place", [st](Run& r) -> Res {
+            if (r.First()) {
+                g_cfg.aa_enabled = false;
+                Hold(0);
+                r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", st->start.x, st->start.y, st->start.z + 4.f, st->yaw);
+                st->still = 0;
+                return Wait;
+            }
+            Vector3 o = GetAbsOrigin(r.local);
+            Vector3 v = ViewAngles(r.client);
+            bool ok = Dist2D(o, st->start) < 4.f && Speed2D(Velocity(r.local)) < 1.f && Grounded(r.local) &&
+                      fabsf(Aimbot::AngleDiff(v.y, st->yaw)) < 0.5f;
+            if (!ok && r.StepMs() > 4000)
+                return r.Failf("not back at the start: %.1f units off, speed %.1f, grounded %d, yaw %.1f (want %.1f)",
+                               Dist2D(o, st->start), Speed2D(Velocity(r.local)), Grounded(r.local), v.y, st->yaw);
+            if (!ok && (r.tick % 64) == 0)
+                r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", st->start.x, st->start.y, st->start.z + 4.f, st->yaw);
+            if (!ok) { st->still = 0; return Wait; }
+            if (!st->still) st->still = GetTickCount64();
+            return GetTickCount64() - st->still >= 300 ? Next : Wait;
+        }, 5000 });
+        // 2 walk 0.7 s with this case's anti-aim
+        r.steps.push_back({ "walk", [st](Run& r) -> Res {
+            const AaCase& c = kAaCases[st->ci];
+            if (r.First()) {
+                g_cfg.aa_enabled = c.yaw != AntiAim::YawNone;
+                g_cfg.aa_pitch = AntiAim::PitchDown;
+                g_cfg.aa_yaw = c.yaw;
+                g_cfg.aa_yaw_offset = 0.f;
+                g_cfg.aa_jitter = c.jitter;
+                g_cfg.aa_spin_speed = c.spin;
+                st->o0 = GetAbsOrigin(r.local);
+                st->t0 = GetTickCount64();
+                st->ticks = st->aaTicks = 0; st->minDiff = 999.f; st->maxDiff = 0.f;
+                Hold(UserCmd::IN_FORWARD, true, 1.f, 0.f);
+                return Wait;
+            }
+            ++st->ticks;
+            if (AntiAim::g_active) {
+                ++st->aaTicks;
+                float d = fabsf(Aimbot::AngleDiff(AntiAim::g_sentYaw, ViewAngles(r.client).y));
+                st->minDiff = fminf(st->minDiff, d); st->maxDiff = fmaxf(st->maxDiff, d);
+            }
+            if (GetTickCount64() - st->t0 < 700) return Wait;
+            Hold(0);
+            Vector3 o = GetAbsOrigin(r.local);
+            Vector3 d = o - st->o0;
+            float dist = Speed2D(d);
+            float dir = atan2f(d.y, d.x) * 57.29578f;
+            Vector3 v = ViewAngles(r.client);
+            AaState::Res res{ dist, fabsf(Aimbot::AngleDiff(dir, st->yaw)), st->aaTicks ? st->minDiff : 0.f, st->maxDiff,
+                              fmaxf(fabsf(v.x), fabsf(Aimbot::AngleDiff(v.y, st->yaw))), st->aaTicks, st->ticks };
+            st->res.push_back(res);
+            r.Out("%-10s walked %6.1f units, direction off by %5.1f deg, sent yaw - view %5.1f..%5.1f deg (%d/%d ticks with anti-aim), camera moved %.2f deg",
+                  c.name, res.dist, res.dirErr, res.minDiff, res.maxDiff, res.aaTicks, res.ticks, res.camMove);
+            return Next;
+        }, 3000 });
+        // 3 stop: anti-aim off once the keys are let go (SyncKeys puts the real keys back)
+        r.steps.push_back({ "stop", [st](Run& r) -> Res {
+            if (r.StepMs() < 200) return Wait;
+            g_cfg.aa_enabled = false;
+            if (++st->ci < sizeof(kAaCases) / sizeof(kAaCases[0])) { r.Goto(1); return Wait; }
+            return Next;
+        }, 1000 });
+        // 4 checks
+        r.steps.push_back({ "report", [st](Run& r) -> Res {
+            if (st->res.size() != sizeof(kAaCases) / sizeof(kAaCases[0])) return r.Failf("missing results");
+            float base = st->res[0].dist;
+            r.AddCheck(base >= 80.f && base <= 220.f, "off: walked %.1f units in 0.7 s (80-220)", base);
+            for (size_t k = 0; k < st->res.size(); ++k) {
+                const auto& x = st->res[k];
+                const AaCase& c = kAaCases[k];
+                r.AddCheck(x.dirErr <= 10.f, "%s: walk direction off by %.1f deg (<= 10)", c.name, x.dirErr);
+                r.AddCheck(x.camMove < 0.5f, "%s: camera stayed on the real angles (moved %.2f deg, < 0.5)", c.name, x.camMove);
+                if (!k) continue;
+                r.AddCheck(fabsf(x.dist - base) <= 15.f, "%s: walked %.1f units vs %.1f with anti-aim off (within 15)", c.name, x.dist, base);
+                r.AddCheck(x.aaTicks * 10 >= x.ticks * 9, "%s: anti-aim active %d/%d ticks (>= 90%%)", c.name, x.aaTicks, x.ticks);
+                float want = c.yaw == AntiAim::YawSpin ? 30.f : 90.f;   // spin passes near 0 now and then
+                r.AddCheck(x.maxDiff >= want, "%s: sent yaw differs from the view by up to %.1f deg (>= %.0f)", c.name, x.maxDiff, want);
+            }
+            return Next;
+        }, 0 });
+    }
+
     // ---- scenario "probe": where am I, how far can I see (to pick spots) ----
     inline void BuildProbe(Run& r) {
         r.steps.push_back({ "probe", [](Run& r) -> Res {
@@ -531,12 +767,14 @@ namespace Tests {
         }, 1000 });
     }
 
-    inline const char* ScenarioList() { return "rage, rage_quick, smoke, probe, cmd"; }
+    inline const char* ScenarioList() { return "rage, rage_quick, smoke, bhop, antiaim, probe, cmd"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
         if (r.scenario == "rage_quick") { BuildRage(r, true);  return true; }
         if (r.scenario == "smoke")      { BuildSmoke(r); return true; }
+        if (r.scenario == "bhop")       { BuildBhop(r); return true; }
+        if (r.scenario == "antiaim")    { BuildAntiAim(r); return true; }
         if (r.scenario == "probe")      { BuildProbe(r); return true; }
         if (r.scenario == "cmd")        { BuildCmd(r); return true; }
         return false;

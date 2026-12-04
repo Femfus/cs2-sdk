@@ -12,6 +12,7 @@
 #include "../features/Aimbot.hpp"
 #include "../features/Ragebot.hpp"
 #include "../engine/Visibility.hpp"
+#include "../engine/TickContext.hpp"
 #include "../tests/Tests.hpp"
 #include "InFlight.hpp"
 
@@ -60,6 +61,10 @@ namespace CreateMove {
         void* ret = oCreateMove(input, slot, cmd);
         AntiAim::FixStaleCmd(Offsets::ClientBase(), input, cmd);   // command started from the last fake angles
         int64_t t1 = pzTick ? Profile::Now() : 0;
+        static int s_lastTick = -1;
+        TickContext ctx;
+        ctx.Build(input, cmd, (Movement::g_active && Input::Focused()) || Tests::Active(), s_lastTick);
+        Tests::PreCmd(ctx);   // keys a test run holds, before any feature reads the command
         // Post-original: edit the finished command (buttons, angles, movement); each
         // feature that edits it refreshes the CRC, so the last edit is always covered.
         // Bhop first: it only touches the jump button, which anti-aim's movement fix keeps.
@@ -78,8 +83,8 @@ namespace CreateMove {
             if (r0) Tests::AddRageCost(Profile::Now() - r0);
         }
         // tests: shot log + the running scenario's step (after the ragebot decided)
-        Tests::OnCreateMove(AntiAim::CmdTickSeh(cmd));
-        Tests::ApplyCmd(input, cmd);
+        Tests::OnCreateMove(ctx);
+        Tests::ApplyCmd(ctx);
         if (!g_cfg.rage_enabled)
         { Profile::Scope z(pzAim); silentAimed = Aimbot::OnCreateMove(input, cmd, active) && g_cfg.aimbot_silent; }
         {
@@ -91,6 +96,7 @@ namespace CreateMove {
         }
         // Line-of-sight for ESP / aimbot: the engine trace must run on the game thread.
         { Profile::Scope z(pzVis); Visibility::Update(); }
+        ctx.cmd.Finish();   // the CRC, if the context's own edits (tests) changed the command
         if (pzTick) pzTick->Add(pre + (Profile::Now() - t1), true);
         return ret;
     }
