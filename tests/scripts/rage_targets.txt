@@ -50,9 +50,9 @@ place bot $dist
 botmove on
 mark
 wait 1
-expect bot_speed_max >= 80
 fire $shots $wait
 botmove off
+expect bot_speed_max >= 80     # over the fire too: a kept bot may stand until fire puts it back (measured 0 u/s in the 1 s wait)
 expect shots >= $shots
 expect misses.recoil == 0
 expect nofire_rate <= 25

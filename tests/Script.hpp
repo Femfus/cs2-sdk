@@ -843,10 +843,14 @@ namespace Tests { namespace Script {
             if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first (offline with bots)");
             if (!Trace::Ok()) return r.Failf("engine trace unavailable");
             // the rage scenarios' server (PushRageSetup): no damage that kills, endless warmup, still bots.
-            // Bots already there stay ("bots N" kicks only a wrong count / team).
+            // Bots already there stay ("bots N" kicks only a wrong count / team). No spawn immunity:
+            // mp_respawn_immunitytime -1 (negative = off). 0 is NOT off: a respawned bot that stands
+            // still (bot_stop) kept m_bGunGameImmunity for good, so the ragebot skipped it (measured:
+            // every other rage_move engagement no target, rage_jump / rage_settings no presses, in
+            // every run after a script had set 0; the server keeps the value).
             r.Cmd("sv_cheats 1; engine_no_focus_sleep 0; mp_ignore_round_win_conditions 1; mp_respawn_on_death_t 1; "
                   "mp_respawn_on_death_ct 1; mp_autoteambalance 0; mp_limitteams 0; bot_dont_shoot 1; bot_stop 1; "
-                  "sv_infinite_ammo 1; mp_freezetime 0; mp_respawn_immunitytime 0");
+                  "sv_infinite_ammo 1; mp_freezetime 0; mp_respawn_immunitytime -1");
             r.Cmd("mp_warmup_pausetimer 1; mp_warmup_start");
             r.Cmd("mp_damage_scale_ct_head 0.05; mp_damage_scale_t_head 0.05; mp_damage_scale_ct_body 0.02; mp_damage_scale_t_body 0.02");
             ShotLog::Reset();
@@ -1233,7 +1237,7 @@ namespace Tests { namespace Script {
                 // the server's per-shot lines (resolver/NOTES.txt sec. 1a), then the listener + echo probe
                 r.Cmd("weapon_accuracy_logging 1; log_verbosity Shooting detailed; sv_csgo_shoot_assert_lagcompensation_error 1; "
                       "sv_csgo_shoot_lagcompensation_max_error 0; cl_lagcompensation_test_auto_target 1; "
-                      "cl_lagcompensation_test_target -1; mp_respawn_immunitytime 0");
+                      "cl_lagcompensation_test_target -1; mp_respawn_immunitytime -1");
                 if (!S.truthClean) {
                     S.truthClean = true;
                     r.cleanup.push_back("weapon_accuracy_logging 0; sv_csgo_shoot_assert_lagcompensation_error 0; "

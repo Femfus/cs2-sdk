@@ -268,16 +268,21 @@ namespace UserCmd {
             // events: key changes to send, in time order
             struct Ev { uint64_t key; bool pressed; float when; };
             Ev ev[kMaxSteps]; int ne = 0;
-            uint64_t cur = prevSent;
-            auto emit = [&](uint64_t target, float when) {
-                for (uint64_t k : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT })   // releases first
-                    if ((cur & k) && !(target & k) && ne < kMaxSteps) ev[ne++] = { k, false, when };
-                for (uint64_t k : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT })
-                    if (!(cur & k) && (target & k) && ne < kMaxSteps) ev[ne++] = { k, true, when };
-                cur = target;
+            // mapped key state from each point in time on. Points at the same time are one: only
+            // the last state there counts (the server moves no distance between them). Without
+            // this a key step at when = 0 on top of the start state (a press the previous
+            // command's rotated keys made look new) released and re-pressed every mapped key at
+            // 0: up to four events for no change, more than the spare step objects of a tick,
+            // so the last press was dropped and the keys alternated tick by tick (Backward +45:
+            // B+L, B, B+L, ... = 17-19 deg off and 10 % slower; tests/scripts/aa_sweep.txt).
+            struct Cp { float when; uint64_t keys; };
+            Cp cp[kMaxSteps + 1]; int ncp = 0;
+            auto point = [&](float when, uint64_t target) {
+                if (ncp > 0 && cp[ncp - 1].when == when) cp[ncp - 1].keys = target;
+                else if (ncp <= kMaxSteps) cp[ncp++] = { when, target };
             };
             uint64_t state = forced >= 0 ? ((uint64_t)forced & kMoveKeys) : RawStartKeys(base, rawEnd);
-            emit(MapState(r, state), 0.f);
+            point(0.f, MapState(r, state));
 
             CSubtickMoveStep* keep[kMaxSteps]; int nk = 0;    // steps kept as they are
             CSubtickMoveStep* pool[kMaxSteps]; int np = 0;    // objects free for the key events
@@ -289,7 +294,7 @@ namespace UserCmd {
                 if (!IsKeyStep(st)) { keep[nk++] = st; continue; }
                 if (forced < 0) {
                     state = st->pressed ? (state | st->button) : (state & ~st->button);
-                    emit(MapState(r, state), st->when);
+                    point(st->when, MapState(r, state));
                 }
                 constexpr uint32_t kAnalog = CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA;
                 if (st->has_bits & kAnalog) {
@@ -303,6 +308,17 @@ namespace UserCmd {
             }
             for (int i = n; i < alloc && np < kMaxSteps; ++i)
                 if (CSubtickMoveStep* st = rep->elements[i]) pool[np++] = st;
+
+            // the key changes between the points, releases first at each
+            uint64_t cur = prevSent;
+            for (int p = 0; p < ncp; ++p) {
+                uint64_t target = cp[p].keys;
+                for (uint64_t k : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT })
+                    if ((cur & k) && !(target & k) && ne < kMaxSteps) ev[ne++] = { k, false, cp[p].when };
+                for (uint64_t k : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT })
+                    if (!(cur & k) && (target & k) && ne < kMaxSteps) ev[ne++] = { k, true, cp[p].when };
+                cur = target;
+            }
 
             // apply as many events as there are objects; the keys then end where the steps end
             int use = ne < np ? ne : np;
@@ -338,12 +354,13 @@ namespace UserCmd {
 
         // Makes the sent command move the player relative to the real view yaw.
         //
-        // Forward/left are rotated as analog values, and CS2 also sends the movement keys
-        // (button state + per-key subtick steps) and the steps' analog deltas: they are
-        // rotated the same way (RemapKeys) so the command never says "W" while the analog
-        // value says "back". Measured with W held for 0.7 s: Backward, Jitter 40 and 180 and
-        // Spin 45 walk 157-169 units straight ahead with sv_quantize_movement_input 1, like
-        // anti-aim off. With 0, Spin is still about 10 deg off (the analog value seems to
+        // The movement keys (button state + per-key subtick steps) are mapped to the nearest
+        // of 8 directions in the sent frame (RemapKeys), forward / left then say those keys
+        // (a controller's analog value with no key held is rotated as it is), and the steps'
+        // analog deltas are rotated, so the command never says "W" while the analog value
+        // says "back" (tests/scripts/aa_sweep.txt checks every 7.5 deg of offset). Measured
+        // with W held for 0.7 s: Backward, Jitter 40 and 180 and Spin 45 walk 157-169 units
+        // straight ahead with sv_quantize_movement_input 1, like anti-aim off. With 0, Spin is still about 10 deg off (the analog value seems to
         // carry over from the previous command's frame); jitter is fine. (tests/run.py
         // antiaim checks this.) The player standing still with yaw Backward was a different
         // bug: fake angles leaking into the camera, see AntiAim::RestoreView.
@@ -351,12 +368,25 @@ namespace UserCmd {
             float delta = (sentYaw - realYaw) * (3.14159265f / 180.f);
             Rot r{ cosf(delta), sinf(delta) };
 
+            uint64_t rawKeys = forced >= 0 ? ((uint64_t)forced & kMoveKeys) : (*Value(c) & kMoveKeys);
             float nf, nl; Rotate(r, base->forwardmove, base->leftmove, nf, nl);
             base->forwardmove = (nf > 1.f) ? 1.f : (nf < -1.f ? -1.f : nf);
             base->leftmove    = (nl > 1.f) ? 1.f : (nl < -1.f ? -1.f : nl);
             base->has_bits |= CBASEUSERCMDPB_BITS_FORWARDMOVE | CBASEUSERCMDPB_BITS_LEFTMOVE;
 
             RemapKeys(c, base, r, forced);
+
+            // Keyboard movement: forward / left = the sent keys (+-1 / 0 per axis), as the game
+            // writes them for held keys. The server moves a tick with the PREVIOUS command's
+            // forward / left (plus this command's steps), rounded to -1 / 0 / +1
+            // (sv_quantize_movement_input 1). The exact rotated value rounds to a different
+            // direction than the keys whenever an axis is near 0.5 (Jitter 40 at +45: B, then L
+            // in the next tick's frame = +-65 deg, 40 % speed), so it must say the keys.
+            if (rawKeys) {
+                uint64_t k = *Value(c) & kMoveKeys;
+                base->forwardmove = ((k & IN_FORWARD)  ? 1.f : 0.f) - ((k & IN_BACK)      ? 1.f : 0.f);
+                base->leftmove    = ((k & IN_MOVELEFT) ? 1.f : 0.f) - ((k & IN_MOVERIGHT) ? 1.f : 0.f);
+            }
 
             // analog deltas of the remaining steps
             int n = base->subtick_moves.current_size;

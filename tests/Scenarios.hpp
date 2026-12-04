@@ -674,7 +674,7 @@ namespace Tests {
     struct AaState {
         Vector3 start{}; float yaw = 0.f;
         size_t  ci = 0;
-        ULONGLONG t0 = 0, still = 0;
+        ULONGLONG t0 = 0, still = 0, movedMs = 0;   // movedMs: sent to the rage spot (nothing open here)
         Vector3 o0{};
         int     ticks = 0, aaTicks = 0;
         float   minDiff = 999.f, maxDiff = 0.f;
@@ -689,19 +689,39 @@ namespace Tests {
             if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first");
             if (!Trace::Ok()) return r.Failf("engine trace unavailable");
             TestConfig(r);
-            r.Cmd("sv_cheats 1; engine_no_focus_sleep 0");
+            if (r.First()) r.Cmd("sv_cheats 1; engine_no_focus_sleep 0");
+            if (st->movedMs && GetTickCount64() - st->movedMs < 500) return Wait;   // the setpos lands
             Vector3 o = GetAbsOrigin(r.local), eye = EyePos(r.local), low = o; low.z += 40.f;
             float view = ViewAngles(r.client).y;
+            // the whole hull's path (32 units wide: rays at the sides too), not only its centre line:
+            // from (1443 -752) along -118 the centre lines were clear but the player slid along
+            // something at its side, 12.4 deg off with anti-aim off as with every mode
+            auto clear = [&](float yaw) {
+                const float kDeg = 0.017453292f;
+                Vector3 side(-sinf(yaw * kDeg) * 16.f, cosf(yaw * kDeg) * 16.f, 0.f);
+                for (float sd : { 0.f, -1.f, 1.f })
+                    if (FreeDist(r.local, eye + side * sd, yaw, 400.f) < 399.f || FreeDist(r.local, low + side * sd, yaw, 400.f) < 399.f)
+                        return false;
+                return true;
+            };
             for (int k = 0; k < 8; ++k) {
                 float yaw = Aimbot::AngleDiff(view + k * 45.f, 0.f);
-                if (FreeDist(r.local, eye, yaw, 400.f) >= 399.f && FreeDist(r.local, low, yaw, 400.f) >= 399.f) {
+                if (clear(yaw)) {
                     st->start = o; st->yaw = yaw;
                     r.Out("start (%.0f %.0f %.0f), walking along yaw %.0f, weapon def %d", o.x, o.y, o.z, yaw, r.ctx ? r.ctx->weaponDef : -1);
                     return Next;
                 }
             }
+            if (!st->movedMs) {
+                // nothing open where the last test left us (bhop's end: every hull path blocked):
+                // the rage spot (de_nuke; open along its yaw), once
+                st->movedMs = GetTickCount64();
+                r.Out("no direction with 400 units clear at (%.0f %.0f %.0f): trying the rage spot", o.x, o.y, o.z);
+                r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", kNukeSpot.x, kNukeSpot.y, kNukeSpot.z, kNukeSpot.yaw);
+                return Wait;
+            }
             return r.Failf("no direction with 400 units clear here: stand somewhere open");
-        }, 1000 });
+        }, 2000 });
         // 1 place: back to the start, facing the walk direction, standing still
         r.steps.push_back({ "place", [st](Run& r) -> Res {
             if (r.First()) {
@@ -1488,6 +1508,7 @@ namespace Tests {
         int coverTried = 0, coverCands = 0; bool coverOk = false; float coverS = 0.f, coverF = 0.f;
         // target cases: the bot on the line (lowest enemy slot, step "place") and the side bot
         int sideSlot = 0; Vector3 sidePos{}; ULONGLONG sideAdd = 0, sidePlace = 0, sideStill = 0;
+        bool freshTried = false;            // this case already sent the bot to a new life (bot_kill)
     };
 
     inline const char* kSetBoxNames(int mask) { return mask == 1 ? "head" : mask == 0x1C ? "chest+stomach+pelvis" : "?"; }
@@ -1567,6 +1588,25 @@ namespace Tests {
                 // drop >= kHeadDrop (5), which needs the setup's x0.05. The cleanup puts 1 back.
                 r.Cmd(c.kind == KHitbox ? "mp_damage_scale_ct_head 0.05; mp_damage_scale_t_head 0.05"
                                         : "mp_damage_scale_ct_head 0.02; mp_damage_scale_t_head 0.02");
+                // Health only comes back with a new life, and it runs out over the cases (box_head:
+                // 8 head hits x ~7 = 56; measured a kill mid-case, the bot respawned out of sight:
+                // target on 25-38 of 192 ticks, 5-7 presses of 8). A bot under kFreshHp goes into the
+                // case with a new life: bot_kill, then the "place" step again (it waits for the
+                // respawn). Not for the target cases: the health mode follows tgt_fov's damage.
+                constexpr int kFreshHp = 60;
+                uintptr_t bp = 0;
+                int hp = (c.kind != KTarget && EnemySlot(r.local, bp)) ? Read<int32_t>(bp + EO::m_iHealth) : 100;
+                if (hp < kFreshHp && !ss->freshTried) {
+                    ss->freshTried = true;
+                    for (size_t k = 0; k < r.steps.size(); ++k) {
+                        if (strcmp(r.steps[k].name, "place") != 0) continue;
+                        r.Out("%s: the bot has %d health (< %d): a new life first (bot_kill, placed again)", c.rc.name, hp, kFreshHp);
+                        r.Cmd("bot_kill");
+                        r.Goto(k);
+                        return Wait;
+                    }
+                }
+                ss->freshTried = false;
             }
             uintptr_t pawn = 0;
             int lineSlot = EnemySlot(r.local, pawn);

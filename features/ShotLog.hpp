@@ -33,7 +33,9 @@
 //             tick before T. That is right as long as the server's answer comes back
 //             faster than the weapon fires again (offline: 1-3 ticks against 6+ between
 //             AK shots); the observed delay is printed (latency) so a wrong pairing shows.
-//             Fallback when the counter is unavailable: a health drop of the shot's target.
+//             Fallback when the counter is unavailable or stuck at its 255 cap (the server
+//             counts no further; a long test session gets there): a health drop of the
+//             shot's target.
 //   - damage / headshot: the target's m_iHealth drop seen on the same tick. With the test
 //             damage scales (tests/Scenarios.hpp: head x0.05, body x0.02) a head hit takes
 //             >= kHeadDrop health and a body hit at most ~3, for every gun tested. A hit that
@@ -217,6 +219,8 @@ namespace ShotLog {
     inline int       g_lastTick = -1;
     inline LONG      g_lastSeq  = 0;
     inline int       g_lastHits = -1;
+    inline bool      g_hitsSatLogged = false;
+    constexpr int    kHitsMax = 255;    // m_totalHitsOnServer stops here (a byte on the server)
     inline int       g_lastNextAttack = 0;
     inline uintptr_t g_lastWeapon = 0;
     inline int       g_hp[65] = {};
@@ -435,11 +439,20 @@ namespace ShotLog {
         }
 
         // hits from the server counter
+        // The server stops counting at kHitsMax (measured: stuck at 255 after ~255 hits in one
+        // session, while the bot still lost health): from there on every hit looked like a
+        // miss (truth.txt: "teleport" 4-6/30, "seed_ak" / "seedhc_ssg" 0 hits, whatever ran
+        // before them). A saturated counter is treated as unavailable: health drops decide.
         int hits = HitCounter(local);
-        int k = (g_lastHits >= 0 && hits > g_lastHits) ? hits - g_lastHits : 0;
+        bool saturated = hits >= kHitsMax;
+        if (saturated && !g_hitsSatLogged) {
+            g_hitsSatLogged = true;
+            Log::Warn("[shotlog] the server hit counter is at %d and counts no more: hits from health drops from now on", hits);
+        }
+        int k = (!saturated && g_lastHits >= 0 && hits > g_lastHits) ? hits - g_lastHits : 0;
         if (hits >= 0) g_lastHits = hits;
         int src = 0;
-        if (hits < 0) {
+        if (hits < 0 || saturated) {
             // fallback: a drop on the target of a pending shot
             for (int i = g_count - 1; i >= 0 && !k; --i) {
                 const Shot& s = g_shots[i];
