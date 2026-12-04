@@ -47,7 +47,7 @@ The first WARN line tells you which layer broke; layers are checked in dependenc
 | Skeleton ESP | Medium-high | Bone array (`modelState + 0x80`, 32-byte entries) matches the game's own bone lookup; indices read from all 78 agent skeletons. `CHEST` was wrong (weapon pivot) and is fixed. The self-test checks the pose in game |
 | Glow | Medium-low | Field offsets are from the schema, but CS2 may reset the glow every frame, and `m_iGlowType = 3` is from memory. The self-test now measures whether our values survive a frame |
 | Aimbot | Confirmed | Runs per tick in CreateMove and edits the usercmd (R1); normal and silent mode tested in game |
-| Ragebot | Untested | Written 2026-12-04 (`features/Ragebot.hpp`); see ROADMAP Phase 3, Ragebot |
+| Ragebot | Confirmed | `features/Ragebot.hpp`: hitscan, hit chance, recoil compensation and auto-stop measured in game by `tests/` (`rage`, `rage_move`, `rage_moving`, `stop_phys`); see ROADMAP Phase 3, Ragebot |
 | Runtime offset scan (`offsets/Runtime.hpp`) | High | Every signature was run by the real C++ resolver against the on-disk client.dll (build 2000951): all six resolve to the dumper values, each signature matches once |
 | Schema walker | Medium-high | Vtable indices (13, 2) read from schemasystem.dll's disassembly; class/field layout checked on client.dll's schema data. Never run against the live schema system. Fails closed to the built-in offsets |
 | Local pawn via controller handle | High | Same path as the game's own GetLocalPawn (client+0x96AC20) |

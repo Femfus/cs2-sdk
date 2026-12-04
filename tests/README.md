@@ -95,6 +95,9 @@ what is going on, in the menu's look (theme colours, Inter, gradient title):
   aim does not move the view) shows for 0.4 s.
 - **F8** hides / shows it (for the rest of the session); `overlay=0` in the request hides it
   for one run: `python tests/run.py rage overlay=0`.
+- Every run ends with `[test] overlay: N panel frames at x,y wxh` and checks it: shown, the
+  panel was drawn in > 0 frames (and >= 25 per second of the run) inside the screen;
+  hidden (`overlay=0` or F8), in 0 frames.
 
 `tests/Overlay.hpp` builds a fixed-size snapshot on the game thread once per tick (from
 `Tests::OnCreateMove` and `Tests::Finish`) and copies it under a short SRW lock; Present

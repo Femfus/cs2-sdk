@@ -36,7 +36,7 @@ The phases are:
 | Bones + hitboxes | `features/Skeleton.hpp` | Names, parents and hitbox capsules read from the model (R2) |
 | Glow | `features/Glow.hpp` | Working (written from the render thread, see R4) |
 | Legit aimbot + FOV circle | `features/Aimbot.hpp`, `features/Visuals.hpp` | Per tick in CreateMove, normal or silent (R1) |
-| Ragebot core | `features/Ragebot.hpp` | Hitscan + multipoint, autofire, auto-scope, hit chance, recoil compensation. Measured in game by `tests/` |
+| Ragebot core | `features/Ragebot.hpp` | Hitscan + multipoint, autofire, auto-scope, hit chance, recoil compensation, auto-stop. Measured in game by `tests/` |
 | Aim punch (recoil) | `features/AimPunch.hpp` | The game's own GetAimPunch, found by signature and checked against the schema at load |
 | Console commands | `engine/Console.hpp` | `ExecuteClientCmd` through the engine interface, checked at load |
 | Shot log (hit / miss + reason) | `features/ShotLog.hpp` | Server hit counter per shot; used by the tests |
@@ -422,8 +422,16 @@ before planning those. Signatures named below all still match the current build.
       changes nothing for them; their misses are scoped inaccuracy at 1,500 units.
       Ragebot cost during the runs: 1-5 us average, max 14-197 us per tick.
   - **Still to test in game:** release on semi-autos, partly covered players, FOV 180
-    behind you, menu open, anti-aim / bhop together, moving targets, multipoint.
-- [ ] Autowall / penetration (`HANDLEBULLETPENETRATION_PATTERN`) and minimum damage, with an override key [R2, R6]
+    behind you, menu open, bhop together, multipoint. (Moving targets and anti-aim
+    together: `rage_moving`, `rage_move`.)
+  - **Open (2026-12-04):**
+    - The shot log calls nearly every miss against a moving bot `lagcomp/moved` (a miss
+      resolves 16 ticks after the press, by then a walking bot has always moved), so it
+      can't tell lag compensation from spread there. Being fixed (`features/ShotLog.hpp`).
+    - The ragebot can press with the speed it judged slightly over the accuracy line (the
+      first Deagle press of a `rage_move` run: 82.8 u/s against 78.2). Being fixed.
+    - The `rage` deagle800 floor (20 %) is flaky.
+- [ ] Autowall / penetration (`HANDLEBULLETPENETRATION_PATTERN`) and minimum damage, with an override key [R2, R6]. Not started.
 - [~] **Hit chance** (spread simulation from the weapon's inaccuracy). Written 2026-12-04, not tested in game.
   - **Design:** before autofire presses attack, simulate 128 bullets around the aim angle
     and count the ones that pass through one of the target's hitbox capsules (exact
@@ -456,8 +464,23 @@ before planning those. Signatures named below all still match the current build.
   - **Unverified:** the getters' values while moving / crouched, the revolver and Negev
     special cases (which item each check is for was inferred from CS:GO's source). Not
     modelled: shotgun pellet patterns, walls between the eye and the other capsules.
-  - Needs auto-stop to be useful while moving: moving inaccuracy keeps the chance low.
-- [ ] Auto-stop (quick stop / full stop), auto-scope, auto-revolver-style cocking where it applies [R3]
+  - While moving, the moving inaccuracy keeps the chance low: auto-stop (below) handles it.
+- [x] **Auto-stop (2026-12-04).** Menu: "Auto-stop" combo in the Ragebot group (config
+  `rage_autostop`: Off / Quick / Full, default Quick).
+  - Only when the hit chance holds the shot because of movement (it would pass at the
+    standing inaccuracy); on the ground only, a jump on the same command wins (bhop).
+    Quick counter-strafes to just under 0.34 x the weapon's max speed (where the moving
+    inaccuracy starts), Full to ~0. The keys are forced as `when = 0` subtick steps
+    (`UserCmd::Cmd::SetMoveKeys`); the player's WASD comes back on the next tick.
+  - Max speed: `CCSWeaponBaseVData::m_flMaxSpeed` and the weapon's GetMaxSpeed virtual,
+    checked at load and on the first weapon. If either can't be verified, auto-stop is
+    off with one log line (fails closed). The `ragebot` debug line shows `stop=` (idle /
+    counter / hold), `speed=`, `thr=`.
+  - **Measured** (`stop_phys`, `rage_move`): the AK is under the line in 5 ticks
+    (friction alone: 13). With auto-stop off the ragebot never pressed while strafing;
+    hits on the AK at 800 units Quick 10/10, Full 8-10/10, Deagle 4-5/8, Quick with anti-aim
+    6-8/8.
+- [ ] Auto-revolver-style cocking where it applies (auto-scope is in the core) [R3]
 - [ ] Body-aim conditions (lethal, in air, after N misses) and safe point [R2]
 - [ ] Knifebot and zeusbot (range check, best stab) [R1]
 - [ ] Auto peek (quick-peek assist: peek, shoot, return to start) [R3, movement path]
@@ -934,10 +957,16 @@ build (ejecting the old one), runs the scenario through
   Jitter 180 / Spin 45: walk distance within 15 units of anti-aim off, direction within
   10 deg, sent yaw differs from the view, camera stays on the real angles. Same numbers
   before and after O3 (AK: 115.4 units x3, Spin 106.1).
+- [x] `stop_phys` (~5 s): auto-stop physics without a bot, speed per tick for off / Quick
+  / Full. `rage_move` (~45 s): shooting while strafing (off / Quick / Full, Deagle, Quick
+  with anti-aim). `rage_moving` (~12 s): a walking bot, AK 50-75 %, Deagle 40-60 %.
+- [x] Overlay: a panel top-right and markers in the world while a test runs; F8 hides it,
+  `overlay=0` for one run. Every run logs `[test] overlay: N panel frames at x,y wxh` and
+  checks the panel was drawn (or not, when hidden).
 - [ ] Game events (`player_hurt`, `bullet_impact`): exact damage, hitgroup and impact
   points, to tell spread from unknown misses for sure.
-- [ ] Scenarios for moving targets (lag compensation), anti-aim targets (resolver), the
-  legit aimbot, bhop with strafing (speed kept at mid-tick landings).
+- [ ] Scenarios for anti-aim targets (resolver), the legit aimbot (none yet), bhop with
+  strafing (speed kept at mid-tick landings).
 - `host_timescale 2` was tried and broke the hit rate (client and server disagree); the
   tests run at 1.
 
