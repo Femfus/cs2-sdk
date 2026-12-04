@@ -23,7 +23,8 @@ namespace Tests { namespace Script {
 
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
-        VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint, VCount
+        VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint,
+        VWallSpot, VAim, VSetFrom, VMark, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -34,7 +35,7 @@ namespace Tests { namespace Script {
         { "set",          "set <cfg field> <value>" },
         { "bots",         "bots <n 1..10>" },
         { "botmove",      "botmove on|off" },
-        { "place",        "place bot <dist> [side]" },
+        { "place",        "place bot <dist>|wall [side]" },
         { "weapon",       "weapon <name> (ak47, deagle, awp, ssg08, ...)" },
         { "hold",         "hold <keys> <seconds>" },
         { "move",         "move <keys>|off [seconds]" },
@@ -51,6 +52,10 @@ namespace Tests { namespace Script {
         { "expect",       "expect <metric> <op> <value>" },
         { "expect_binom", "expect_binom hits <p> [alpha]" },
         { "print",        "print <text>" },
+        { "wallspot",     "wallspot thin|thick [min enter] [max enter] [start yaw]" },
+        { "aim",          "aim bot head|chest | sky | down | wall" },
+        { "set_from",     "set_from <cfg field> <metric> [offset]" },
+        { "mark",         "mark (the case's per-tick samples start again: ticks, speed, air, duck, bot, visuals)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -86,6 +91,7 @@ namespace Tests { namespace Script {
         { "ump45", 24 }, { "xm1014", 25 }, { "bizon", 26 }, { "mag7", 27 }, { "negev", 28 }, { "sawedoff", 29 }, { "tec9", 30 },
         { "hkp2000", 32 }, { "mp7", 33 }, { "mp9", 34 }, { "nova", 35 }, { "p250", 36 }, { "scar20", 38 }, { "sg556", 39 },
         { "ssg08", 40 }, { "m4a1_silencer", 60 }, { "usp_silencer", 61 }, { "cz75a", 63 }, { "revolver", 64 },
+        { "knife", 42 },   // any knife we carry (42 / 59 / skins), selected only
     };
     inline const Gun* FindGun(std::string n) {
         if (n.compare(0, 7, "weapon_") == 0) n = n.substr(7);
@@ -100,6 +106,22 @@ namespace Tests { namespace Script {
         "air_presses", "speed_at_press_max", "speed_at_press_avg", "shot_speed_max", "ticks_to_press_median",
         "ticks_to_press_max", "target_ticks", "rage_ticks", "ticks", "speed", "grounded", "bot_dist", "nofire_rate",
         "view_pitch", "view_yaw", "console_ok", "trace_ok", "aimpunch_ok", "hitcounter",
+        // movement conditions (sampled once per tick over the case)
+        "air_ticks", "duck_ticks", "walking_ticks", "takeoffs", "landings", "alive_ticks", "speed_max", "speed_avg",
+        "speed_ratio_max", "bot_duck_ticks", "bot_air_ticks", "bot_speed_max", "bot_dmg", "bot_deaths", "bot_hp",
+        "bot_armor", "bot_visible", "air_frac", "duck_frac", "walking_frac", "bot_duck_frac", "bot_air_frac",
+        // ragebot counters (since the case started) and per-press details
+        "slow_speed_max", "slow_speed_ticks", "walk_held_after", "tick_held", "air_held", "fallbacks", "air_stop_ticks", "slow_ticks", "model_err_max", "model_err_avg",
+        "model_err_n", "takeoff_presses", "landing_presses", "window_presses", "airnext_presses", "air_nowindow", "pspeed_max", "pspeed_ratio_max", "pspeed_err_max",
+        "fallback_presses", "wall_presses", "open_presses", "air_shots", "air_hits", "wall_shots", "wall_hits", "wall_misses",
+        "pred_dmg_min", "pred_dmg_max", "aw_err_max", "aw_err_avg", "aw_err_n", "aw_err_le1", "aw_signed_avg",
+        // autowall right now, at the first enemy bot (Autowall::Damage / OpenDamage)
+        "aw_ok", "aw_head", "aw_chest", "aw_open_head", "aw_open_chest", "aw_walls_head", "aw_walls_chest",
+        "aw_hg_head", "aw_hg_chest", "aw_us", "aw_ratio_head", "aw_ratio_chest", "aw_fuzz",
+        // visuals
+        "hitfx_spawned", "hitfx_extra", "pen_vs_aw_chest", "hitfx_merged", "hitfx_dmg", "hitfx_multi", "hitfx_dmg_diff", "pen_state", "pen_dmg",
+        "pen_walls", "pen_runs", "pen_hidden_ticks", "pen_red_ticks", "pen_yellow_ticks", "pen_green_ticks",
+        "tp_zoom", "tp_zoom_min", "tp_zoom_max", "tp_leaving", "tp_leaving_ticks",
     };
     inline bool KnownMetric(const std::string& m) { for (auto* k : kMetrics) if (m == k) return true; return false; }
     inline bool KnownOp(const std::string& o) { return o == "<" || o == "<=" || o == ">" || o == ">=" || o == "==" || o == "!="; }
@@ -259,6 +281,7 @@ namespace Tests { namespace Script {
                 case VBots:    return n == 1 && Int(a[1], iv, 1, 10) ? true : usage();
                 case VBotMove: case VCrouch: case VWalk: case VBhop: return n == 1 && onoff(1) ? true : usage();
                 case VPlace: {
+                    if (n >= 2 && n <= 3 && a[1] == "bot" && a[2] == "wall") return n == 2 || Num(a[3], d) ? true : usage();
                     if (n < 2 || n > 3 || a[1] != "bot" || !Num(a[2], d) || d < 0.f || d > 4000.f) return usage();
                     double side = 0.0;
                     if (n == 3 && !Num(a[3], side)) return usage();
@@ -318,6 +341,21 @@ namespace Tests { namespace Script {
                 case VExpectBinom:
                     if (n < 2 || n > 3 || a[1] != "hits" || !Num(a[2], d) || d <= 0.0 || d > 100.0) return usage();
                     return n == 2 || (Num(a[3], d) && d > 0.0 && d < 1.0) ? true : usage();
+                case VWallSpot:
+                    if (n < 1 || n > 4 || (a[1] != "thin" && a[1] != "thick")) return usage();
+                    for (size_t k = 2; k <= n && k <= 3; ++k) if (!Num(a[k], d) || d < 16.0 || d > 3000.0) return usage();
+                    if (n == 4 && (!Num(a[4], d) || d < -360.0 || d > 360.0)) return usage();
+                    return true;
+                case VAim:
+                    if (n == 2 && a[1] == "bot" && (a[2] == "head" || a[2] == "chest")) return true;
+                    return n == 1 && (a[1] == "sky" || a[1] == "down" || a[1] == "wall") ? true : usage();
+                case VMark: return n == 0 ? true : usage();
+                case VSetFrom: {
+                    if (n < 2 || n > 3 || !KnownMetric(a[2]) || (n == 3 && !Num(a[3], d))) return usage();
+                    std::string e;
+                    if (check && !check(a[1], "1", e)) return Fail(in.line, e);
+                    return true;
+                }
                 default: return usage();
                 }
             }

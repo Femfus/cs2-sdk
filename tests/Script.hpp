@@ -17,6 +17,10 @@
 #include <deque>
 #include <algorithm>
 #include "ScriptParse.hpp"
+#include "../engine/Autowall.hpp"
+#include "../features/HitFx.hpp"
+#include "../features/PenCrosshair.hpp"
+#include "../features/ThirdPerson.hpp"
 
 namespace Tests { namespace Script {
 
@@ -25,12 +29,44 @@ namespace Tests { namespace Script {
                   kKeys[11].bit == kInSpeed && kKeys[13].bit == UserCmd::IN_ATTACK && kKeys[14].bit == UserCmd::IN_ATTACK2 &&
                   kKeys[15].bit == UserCmd::IN_USE, "tests/ScriptParse.hpp kKeys out of sync with UserCmd");
 
-    struct Press { float speed, after; bool air; int toPress; };
+    // A press counts as in the apex window when its predicted air term is at most this (rad):
+    // the tick before the window has ~0.0005 (vz 19.1 vs the window's 18.87).
+    constexpr float kWindowAir = 0.001f;
+    struct Press {
+        float speed, after; bool air; int toPress;
+        bool groundNow; int groundAfter;          // on the ground before the press command / after it (-1 unknown)
+        float pspeed, vmax; bool window, fallback, wall; float dmg; bool airNext; float pair, pvz; int hc;   // Ragebot::g_shot / g_acc at the press
+    };
     struct CaseRun {
         std::string name = "-", desc;
         int idx = -1, logStart = 0, ticks = 0, rageTicks = 0, targetTicks = 0;
         std::vector<Press> presses;
+        // the player, sampled once per tick
+        int aliveTicks = 0, airTicks = 0, duckTicks = 0, walkingTicks = 0, takeoffs = 0, landings = 0, prevGround = -1;
+        float spSum = 0.f, spMax = 0.f, spRatioMax = 0.f, vmax = 0.f;
+        // the first enemy bot
+        int botSamples = 0, botDuckTicks = 0, botAirTicks = 0, botDmg = 0, botDeaths = 0, botHp = -1;
+        float botSpMax = 0.f;
+        uintptr_t botPawn = 0;
+        Vector3 botPrev{};
+        bool botHave = false;
+        // ragebot counters at the case start, model error
+        long held0 = 0, airHeld0 = 0, fb0 = 0, airStop0 = 0, slow0 = 0;
+        float errMax = 0.f; double errSum = 0.0; int errN = 0;
+        // visuals
+        long hfx0 = 0, hfxMerged0 = 0, hfxLast = -1, penRuns0 = 0;
+        int hfxDmg = 0, hfxMulti = 0;
+        int penTicks[4] = {};
+        float tpMin = 1e9f, tpMax = -1.f; int tpLeaving = 0;
+        // slow walk: speed on ticks with the plan on for 10+ ticks in a row
+        int slowStreak = 0, slowSpTicks = 0; float slowSpMax = 0.f;
     };
+    inline void Baseline(CaseRun& c) {
+        c.held0 = Ragebot::g_tickHeld; c.airHeld0 = Ragebot::g_airHeld; c.fb0 = Ragebot::g_fallbacks;
+        c.airStop0 = Ragebot::g_airStopTicks; c.slow0 = Ragebot::g_slowTicks;
+        c.hfx0 = HitFx::g_spawned.load(); c.hfxMerged0 = HitFx::g_merged.load(); c.hfxLast = c.hfx0;
+        c.penRuns0 = PenCrosshair::g_runs.load();
+    }
 
     struct State {
         Program prog;
@@ -47,12 +83,17 @@ namespace Tests { namespace Script {
         std::vector<std::string> table;     // one line per finished case
         int lastTick = -1, foundTick = -1;
         bool needAfter = false;
+        LONG lastSeq = 0;                   // Ragebot::g_shotSeq seen (presses)
+        float prevSp = 0.f; bool prevGr = true;   // the last tick's sample
         // the running step's scratch
         int gave = 0, counter = 0, fireStart = 0, lostTicks = 0, standTicks = 0;
         ULONGLONG stillSince = 0;
         Vector3 botPrev{};
         bool haveBot = false;
         float botSpeed = 0.f;
+        // wallspot: the wall found (place bot wall puts the bot behind it)
+        bool haveWall = false;
+        float wallEnter = 0.f, wallExit = 0.f, wallBot = 0.f;
     };
 
     // ---- case statistics ----
@@ -61,6 +102,12 @@ namespace Tests { namespace Script {
         int reasons[ShotLog::RCount] = {};
         int air = 0, spN = 0, ttpMed = -1, ttpMax = -1;
         float spMax = 0.f, spSum = 0.f, afterMax = 0.f;
+        // presses: takeoff / landing ticks, apex window, predicted speed, fallbacks, wall points
+        int takeoffP = 0, landingP = 0, windowP = 0, fallbackP = 0, wallP = 0, airNextP = 0, airNoWin = 0;
+        float pspeedMax = 0.f, pspeedRatioMax = 0.f, pspeedErrMax = 0.f, predMin = -1.f, predMax = -1.f;
+        // shots (ShotLog)
+        int airShots = 0, airHits = 0, wallShots = 0, wallHits = 0, wallMisses = 0;
+        int awN = 0, awLe1 = 0; float awErrMax = 0.f; double awErrSum = 0.0, awSigned = 0.0;
     };
     inline Stats Compute(const State& S) {
         Stats x;
@@ -76,11 +123,38 @@ namespace Tests { namespace Script {
                     if (s.killed) ++x.killed; else if (s.head) ++x.head;
                     if (s.latency > x.latMax) x.latMax = s.latency;
                     break;
-                default: ++x.shots; ++x.misses; if (s.reason >= 0 && s.reason < ShotLog::RCount) ++x.reasons[s.reason]; break;
+                default:
+                    ++x.shots; ++x.misses;
+                    if (s.wallMiss) ++x.wallMisses;
+                    else if (s.reason >= 0 && s.reason < ShotLog::RCount) ++x.reasons[s.reason];
+                    break;
+            }
+            bool shot = s.state != ShotLog::Pending && s.state != ShotLog::NoFire;
+            if (shot && s.in.air)  { ++x.airShots;  if (s.state == ShotLog::Hit) ++x.airHits; }
+            if (shot && s.in.wall) { ++x.wallShots; if (s.state == ShotLog::Hit) ++x.wallHits; }
+            // autowall prediction vs the health the bot lost (hits that did not kill)
+            if (s.state == ShotLog::Hit && !s.killed && s.dmg > 0 && s.in.dmg >= 0.f) {
+                float e = s.in.dmg - (float)s.dmg;
+                ++x.awN; x.awSigned += e; x.awErrSum += fabsf(e);
+                x.awErrMax = fmaxf(x.awErrMax, fabsf(e));
+                if (fabsf(e) <= 1.f) ++x.awLe1;
             }
         }
         std::vector<int> ttp;
         for (const Press& p : S.cur.presses) {
+            if (p.groundNow && p.groundAfter == 0) ++x.takeoffP;
+            if (!p.groundNow && p.groundAfter == 1) ++x.landingP;
+            if (p.window) ++x.windowP;
+            if (p.airNext) { ++x.airNextP; if (!p.window) ++x.airNoWin; }
+            if (p.fallback) ++x.fallbackP;
+            if (p.wall) ++x.wallP;
+            x.pspeedMax = fmaxf(x.pspeedMax, p.pspeed);
+            if (p.after >= 0.f && p.pspeed >= 0.f) x.pspeedErrMax = fmaxf(x.pspeedErrMax, fabsf(p.pspeed - p.after));
+            if (p.vmax > 1.f) x.pspeedRatioMax = fmaxf(x.pspeedRatioMax, p.pspeed / p.vmax);
+            if (p.dmg >= 0.f) {
+                x.predMin = x.predMin < 0.f ? p.dmg : fminf(x.predMin, p.dmg);
+                x.predMax = fmaxf(x.predMax, p.dmg);
+            }
             if (p.air) ++x.air;
             x.spMax = fmaxf(x.spMax, p.speed); x.spSum += p.speed; ++x.spN;
             x.afterMax = fmaxf(x.afterMax, p.after);
@@ -92,9 +166,150 @@ namespace Tests { namespace Script {
     }
     inline float HitRate(const Stats& x) { return x.shots ? 100.f * x.hits / x.shots : 0.f; }
 
+    // A capsule centre of the bot's head (HbHead) or chest (HbChest): the ragebot's own points.
+    inline bool BotPoint(uintptr_t pawn, const Vector3& eye, int hb, Vector3& p, int& group) {
+        int save = g_cfg.rage_hitboxes;
+        g_cfg.rage_hitboxes = 1 << hb;
+        Ragebot::Point pts[Ragebot::kMaxPoints];
+        int n = Ragebot::BuildPoints(pawn, eye, false, pts, Ragebot::kMaxPoints);
+        g_cfg.rage_hitboxes = save;
+        if (n <= 0) return false;
+        p = pts[0].pos; group = pts[0].group;
+        return true;
+    }
+    // Autowall right now from our eye to the bot's head / chest centre.
+    struct AwNow { bool ok; float dmg, open, us; int walls, hg; };
+    inline AwNow AwAt(const Run& r, int hb) {
+        AwNow o{};
+        uintptr_t pawn = 0;
+        if (!r.local || !r.ctx || !EnemySlot(r.local, pawn)) return o;
+        if (!Autowall::Begin(r.local, r.ctx->weapon)) return o;
+        Vector3 eye = EyePos(r.local), p; int group = 0;
+        if (!BotPoint(pawn, eye, hb, p, group)) return o;
+        LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+        o.dmg = Autowall::Damage(eye, p, pawn, o.hg, o.walls);
+        QueryPerformanceCounter(&t1);
+        o.us = (float)((double)(t1.QuadPart - t0.QuadPart) * 1e6 / (double)f.QuadPart);
+        o.open = Autowall::OpenDamage(eye, p, pawn, group);
+        o.ok = true;
+        return o;
+    }
+
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
         Stats x = Compute(S);
+        const CaseRun& c = S.cur;
+        // autowall now
+        if (m.compare(0, 3, "aw_") == 0 && m.compare(0, 7, "aw_err_") != 0 && m != "aw_signed_avg") {
+            if (m == "aw_ok") { v = Autowall::Ok() ? 1.0 : 0.0; return true; }
+            if (m == "aw_fuzz") {
+                // 500 random rays from the eye at the bot (any direction): no exception, still on
+                uintptr_t pawn = 0;
+                v = 0.0;
+                if (!r.local || !r.ctx || !EnemySlot(r.local, pawn) || !Autowall::Begin(r.local, r.ctx->weapon)) return true;
+                Vector3 eye = EyePos(r.local);
+                uint32_t seed = 12345u;
+                auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.f; };
+                int hg = 0, walls = 0;
+                for (int i = 0; i < 500 && Autowall::Ok(); ++i) {
+                    float yaw = rnd() * 6.2831853f, pitch = (rnd() - 0.5f) * 3.1f;
+                    Vector3 d(cosf(pitch) * cosf(yaw), cosf(pitch) * sinf(yaw), sinf(pitch));
+                    Autowall::Damage(eye, eye + d * 512.f, pawn, hg, walls);
+                }
+                v = Autowall::Ok() ? 1.0 : 0.0;
+                return true;
+            }
+            bool head = m.find("head") != std::string::npos;
+            if (m == "aw_us") {
+                AwNow a = AwAt(r, Ragebot::HbHead), b = AwAt(r, Ragebot::HbChest);
+                v = (a.ok && b.ok) ? (a.us + b.us) / 2.0 : -1.0;
+                return true;
+            }
+            AwNow a = AwAt(r, head ? Ragebot::HbHead : Ragebot::HbChest);
+            if (!a.ok) { v = -1.0; return true; }
+            if (m.compare(0, 8, "aw_open_") == 0) v = a.open;
+            else if (m.compare(0, 9, "aw_ratio_") == 0) v = a.open > 0.f ? a.dmg / a.open : -1.0;
+            else if (m.compare(0, 9, "aw_walls_") == 0) v = a.walls;
+            else if (m.compare(0, 6, "aw_hg_") == 0) v = a.hg;
+            else v = a.dmg;
+            return true;
+        }
+        auto botNow = [&](uintptr_t& pawn) { return r.local && EnemySlot(r.local, pawn); };
+        uintptr_t bp = 0;
+        if (m == "air_ticks") v = c.airTicks;               else if (m == "duck_ticks") v = c.duckTicks;
+        else if (m == "walking_ticks") v = c.walkingTicks;  else if (m == "takeoffs") v = c.takeoffs;
+        else if (m == "landings") v = c.landings;           else if (m == "alive_ticks") v = c.aliveTicks;
+        else if (m == "speed_max") v = c.spMax;             else if (m == "speed_avg") v = c.aliveTicks ? c.spSum / c.aliveTicks : 0.0;
+        else if (m == "speed_ratio_max") v = c.spRatioMax;
+        else if (m == "air_frac") v = c.aliveTicks ? (double)c.airTicks / c.aliveTicks : 0.0;
+        else if (m == "duck_frac") v = c.aliveTicks ? (double)c.duckTicks / c.aliveTicks : 0.0;
+        else if (m == "walking_frac") v = c.aliveTicks ? (double)c.walkingTicks / c.aliveTicks : 0.0;
+        else if (m == "bot_duck_frac") v = c.botSamples ? (double)c.botDuckTicks / c.botSamples : 0.0;
+        else if (m == "bot_air_frac") v = c.botSamples ? (double)c.botAirTicks / c.botSamples : 0.0;
+        else if (m == "bot_duck_ticks") v = c.botDuckTicks; else if (m == "bot_air_ticks") v = c.botAirTicks;
+        else if (m == "bot_speed_max") v = c.botSpMax;      else if (m == "bot_dmg") v = c.botDmg;
+        else if (m == "bot_deaths") v = c.botDeaths;
+        else if (m == "bot_hp") v = botNow(bp) ? Read<int32_t>(bp + EO::m_iHealth) : -1.0;
+        else if (m == "bot_armor") v = botNow(bp) ? Read<int32_t>(bp + EO::m_ArmorValue) : -1.0;
+        else if (m == "bot_visible") {
+            v = -1.0;
+            if (botNow(bp)) {
+                Vector3 eye = EyePos(r.local);
+                int save = g_cfg.rage_hitboxes;
+                g_cfg.rage_hitboxes = Ragebot::kAllHitboxes;
+                Ragebot::Point pts[Ragebot::kMaxPoints];
+                int n = Ragebot::BuildPoints(bp, eye, false, pts, Ragebot::kMaxPoints);
+                g_cfg.rage_hitboxes = save;
+                v = 0.0;
+                for (int i = 0; i < n; ++i) if (Visibility::PointVisible(r.local, eye, pts[i].pos, bp)) v += 1.0;
+            }
+        }
+        else if (m == "slow_speed_max") v = c.slowSpMax;
+        else if (m == "slow_speed_ticks") v = c.slowSpTicks;
+        else if (m == "walk_held_after") v = (r.ctx && (r.ctx->cmd.Buttons() & kInSpeed)) ? 1.0 : 0.0;
+        else if (m == "tick_held") v = Ragebot::g_tickHeld - c.held0;
+        else if (m == "air_held") v = Ragebot::g_airHeld - c.airHeld0;
+        else if (m == "fallbacks") v = Ragebot::g_fallbacks - c.fb0;
+        else if (m == "air_stop_ticks") v = Ragebot::g_airStopTicks - c.airStop0;
+        else if (m == "slow_ticks") v = Ragebot::g_slowTicks - c.slow0;
+        else if (m == "model_err_max") v = c.errMax;
+        else if (m == "model_err_avg") v = c.errN ? c.errSum / c.errN : 0.0;
+        else if (m == "model_err_n") v = c.errN;
+        else if (m == "takeoff_presses") v = x.takeoffP;   else if (m == "landing_presses") v = x.landingP;
+        else if (m == "window_presses") v = x.windowP;
+        else if (m == "airnext_presses") v = x.airNextP;  else if (m == "air_nowindow") v = x.airNoWin;     else if (m == "pspeed_max") v = x.pspeedMax;
+        else if (m == "pspeed_ratio_max") v = x.pspeedRatioMax;
+        else if (m == "pspeed_err_max") v = x.pspeedErrMax;
+        else if (m == "fallback_presses") v = x.fallbackP; else if (m == "wall_presses") v = x.wallP;
+        else if (m == "open_presses") v = x.presses - x.wallP;
+        else if (m == "air_shots") v = x.airShots;         else if (m == "air_hits") v = x.airHits;
+        else if (m == "wall_shots") v = x.wallShots;       else if (m == "wall_hits") v = x.wallHits;
+        else if (m == "wall_misses") v = x.wallMisses;
+        else if (m == "pred_dmg_min") v = x.predMin;       else if (m == "pred_dmg_max") v = x.predMax;
+        else if (m == "aw_err_max") v = x.awErrMax;        else if (m == "aw_err_avg") v = x.awN ? x.awErrSum / x.awN : 0.0;
+        else if (m == "aw_err_n") v = x.awN;               else if (m == "aw_err_le1") v = x.awLe1;
+        else if (m == "aw_signed_avg") v = x.awN ? x.awSigned / x.awN : 0.0;
+        else if (m == "hitfx_spawned") v = HitFx::g_spawned.load() - c.hfx0;
+        else if (m == "hitfx_extra") v = (double)(HitFx::g_spawned.load() - c.hfx0) - x.hits;   // events - hits (0)
+        else if (m == "pen_vs_aw_chest") { AwNow a = AwAt(r, Ragebot::HbChest); v = (a.ok && a.dmg > 0.f) ? PenCrosshair::g_dmg.load() / a.dmg : -1.0; }
+        else if (m == "hitfx_merged") v = HitFx::g_merged.load() - c.hfxMerged0;
+        else if (m == "hitfx_dmg") v = c.hfxDmg;           else if (m == "hitfx_multi") v = c.hfxMulti;
+        else if (m == "hitfx_dmg_diff") v = abs(c.hfxDmg - c.botDmg);
+        else if (m == "pen_state") v = PenCrosshair::g_state.load();
+        else if (m == "pen_dmg") v = PenCrosshair::g_dmg.load();
+        else if (m == "pen_walls") v = PenCrosshair::g_walls.load();
+        else if (m == "pen_runs") v = PenCrosshair::g_runs.load() - c.penRuns0;
+        else if (m == "pen_hidden_ticks") v = c.penTicks[0];  else if (m == "pen_red_ticks") v = c.penTicks[1];
+        else if (m == "pen_yellow_ticks") v = c.penTicks[2];  else if (m == "pen_green_ticks") v = c.penTicks[3];
+        else if (m == "tp_zoom") v = ThirdPerson::detail::g_zoom;
+        else if (m == "tp_zoom_min") v = c.tpMax < 0.f ? -1.0 : c.tpMin;
+        else if (m == "tp_zoom_max") v = c.tpMax;
+        else if (m == "tp_leaving") v = ThirdPerson::detail::g_leaving.load() ? 1.0 : 0.0;
+        else if (m == "tp_leaving_ticks") v = c.tpLeaving;
+        else goto base;
+        return true;
+    base:
         static const char* kReason[ShotLog::RCount] = { "-", "occlusion", "moved", "recoil", "spread", "resolver", "unknown" };
+        if (m == "misses.wall") { v = x.wallMisses; return true; }
         if (m.compare(0, 7, "misses.") == 0) {
             for (int k = 1; k < ShotLog::RCount; ++k) if (m.compare(7, std::string::npos, kReason[k]) == 0) { v = x.reasons[k]; return true; }
             return false;
@@ -166,6 +381,25 @@ namespace Tests { namespace Script {
 
     inline void CloseCase(Run& r, State& S) {
         if (S.cur.idx < 0 && S.cur.presses.empty() && S.cur.logStart >= ShotLog::g_count) return;   // nothing in the implicit case
+        // autowall shots: predicted damage vs the health the bot lost, one line per 8 shots
+        std::string aw;
+        int k = 0;
+        for (int i = S.cur.logStart; i < ShotLog::g_count; ++i) {
+            const ShotLog::Shot& s = ShotLog::g_shots[i];
+            if (s.in.dmg < 0.f || s.state == ShotLog::Pending || s.state == ShotLog::NoFire) continue;
+            char b[64];
+            if (s.state == ShotLog::Hit) snprintf(b, sizeof(b), " %s%.2f/%d%s%s", s.in.wall ? "W" : "", s.in.dmg, s.dmg, s.killed ? "k" : "",
+                                                  s.in.hitbox == Ragebot::HbHead ? "h" : "");
+            else snprintf(b, sizeof(b), " %s%.2f/miss:%s", s.in.wall ? "W" : "", s.in.dmg, ShotLog::ReasonName(s));
+            aw += b;
+            if (++k % 8 == 0) { r.Out("  %s pred/got:%s", S.cur.name.c_str(), aw.c_str()); aw.clear(); }
+        }
+        if (!aw.empty()) r.Out("  %s pred/got:%s", S.cur.name.c_str(), aw.c_str());
+        if (r.ParamI("verbose", 0))
+            for (const Press& p : S.cur.presses)
+                r.Out("  press: speed %.1f predicted %.1f after %.1f (vmax %.0f) ground %d->%d airNext %d window %d (air term %.4f, vz after %.1f) hc %d fallback %d wall %d dmg %.1f found->press %d",
+                      p.speed, p.pspeed, p.after, p.vmax, p.groundNow ? 1 : 0, p.groundAfter, p.airNext ? 1 : 0, p.window ? 1 : 0, p.pair, p.pvz, p.hc,
+                      p.fallback ? 1 : 0, p.wall ? 1 : 0, p.dmg, p.toPress);
         std::string line = Summary(S);
         S.table.push_back(line);
         r.Out("%s", line.c_str());
@@ -173,6 +407,7 @@ namespace Tests { namespace Script {
     inline void StartCase(Run& r, State& S, const std::string& name, const std::string& desc) {
         CloseCase(r, S);
         S.cur = CaseRun{};
+        Baseline(S.cur);
         S.cur.name = name; S.cur.desc = desc;
         S.cur.idx = S.nextCase++;
         S.cur.logStart = ShotLog::g_count;
@@ -188,6 +423,56 @@ namespace Tests { namespace Script {
         TestOverlay::SetCase(S.cur.idx, S.prog.cases, S.cur.name.c_str(), S.cur.desc.c_str(), CondText(S).c_str(), want, S.cur.logStart);
     }
 
+    // The case's per-tick samples of the player, the bot, the ragebot's model and the visuals.
+    inline void SampleConditions(Run& r, State& S, float sp, bool gr) {
+        CaseRun& c = S.cur;
+        ++c.aliveTicks;
+        if (c.prevGround == 1 && !gr) ++c.takeoffs;
+        if (c.prevGround == 0 && gr) ++c.landings;
+        c.prevGround = gr ? 1 : 0;
+        if (!gr) ++c.airTicks;
+        float vo = Read<Vector3>(r.local + EO::m_vecViewOffset).z;
+        if (vo > 1.f && vo < 56.f) ++c.duckTicks;               // eye 64 standing, 46 crouched
+        if (Ragebot::m_bIsWalking && Read<bool>(r.local + Ragebot::m_bIsWalking)) ++c.walkingTicks;
+        c.spSum += sp; c.spMax = fmaxf(c.spMax, sp);
+        const Ragebot::Acc& acc = Ragebot::g_acc;
+        if (acc.ok && acc.vmax > 1.f) c.vmax = acc.vmax;
+        if (c.vmax > 1.f) c.spRatioMax = fmaxf(c.spRatioMax, sp / c.vmax);
+        if (g_cfg.rage_enabled && Ragebot::g_plan == Ragebot::PlanSlow) ++c.slowStreak; else c.slowStreak = 0;
+        if (c.slowStreak >= 10) { c.slowSpMax = fmaxf(c.slowSpMax, sp); ++c.slowSpTicks; }
+        if (acc.ok && std::isfinite(acc.modelErr)) { c.errMax = fmaxf(c.errMax, acc.modelErr); c.errSum += acc.modelErr; ++c.errN; }
+        // the bot: crouched, in the air, speed, health lost (deaths: the health it had left)
+        uintptr_t pawn = 0;
+        EnemySlot(r.local, pawn);
+        if (c.botPawn) {
+            int hp = Read<int32_t>(c.botPawn + EO::m_iHealth);
+            bool dead = !IsAlive(c.botPawn) || hp <= 0;
+            if (c.botHp > 0) {
+                int now = dead ? 0 : hp;
+                if (now < c.botHp) { c.botDmg += c.botHp - now; if (now == 0) ++c.botDeaths; }
+            }
+            c.botHp = dead ? 0 : hp;
+        }
+        if (pawn && pawn != c.botPawn) { c.botPawn = pawn; c.botHp = Read<int32_t>(pawn + EO::m_iHealth); c.botHave = false; }
+        if (pawn) {
+            Vector3 o = GetAbsOrigin(pawn);
+            if (c.botHave) { float bs = Dist2D(o, c.botPrev) * 64.f; if (bs < 400.f) c.botSpMax = fmaxf(c.botSpMax, bs); }
+            c.botPrev = o; c.botHave = true;
+            ++c.botSamples;
+            float bvo = Read<Vector3>(pawn + EO::m_vecViewOffset).z;
+            if (bvo > 1.f && bvo < 56.f) ++c.botDuckTicks;
+            if (!Grounded(pawn)) ++c.botAirTicks;
+        } else c.botHave = false;
+        // hit feedback: the damage of each new event (a tick with 2+ events: counted apart)
+        long hs = HitFx::g_spawned.load();
+        if (c.hfxLast >= 0 && hs > c.hfxLast) { if (hs - c.hfxLast == 1) c.hfxDmg += HitFx::g_lastDmg.load(); else ++c.hfxMulti; }
+        c.hfxLast = hs;
+        ++c.penTicks[PenCrosshair::g_state.load() & 3];
+        float z = ThirdPerson::detail::g_zoom;
+        if (g_cfg.thirdperson_enabled || z > 0.f) { c.tpMin = fminf(c.tpMin, z); c.tpMax = fmaxf(c.tpMax, z); }
+        if (ThirdPerson::detail::g_leaving.load()) ++c.tpLeaving;
+    }
+
     // Once per tick, before the step: the case's samples, circle facing, leash.
     inline void Sample(Run& r, State& S) {
         if (r.tick == S.lastTick) return;
@@ -195,16 +480,33 @@ namespace Tests { namespace Script {
         ++S.cur.ticks;
         if (!r.local || !IsAlive(r.local)) return;
         float sp = Speed2D(Velocity(r.local));
-        if (S.needAfter) { if (!S.cur.presses.empty()) S.cur.presses.back().after = sp; S.needAfter = false; }
+        bool gr = Grounded(r.local);
+        if (S.needAfter) {
+            if (!S.cur.presses.empty()) { S.cur.presses.back().after = sp; S.cur.presses.back().groundAfter = gr ? 1 : 0; }
+            S.needAfter = false;
+        }
+        SampleConditions(r, S, sp, gr);
         if (g_cfg.rage_enabled) {
             ++S.cur.rageTicks;
             if (Ragebot::g_target) { ++S.cur.targetTicks; if (S.foundTick < 0) S.foundTick = r.tick; }
         } else S.foundTick = -1;
-        if (Ragebot::g_pressNow) {
-            S.cur.presses.push_back({ sp, -1.f, !Grounded(r.local), S.foundTick >= 0 ? r.tick - S.foundTick : -1 });
-            S.needAfter = true;
+        // a press: on this tick (before this step) or after the last tick's step (a later
+        // CreateMove call of that tick: judged on that tick's state, this tick's is the shot's)
+        LONG seq = Ragebot::g_shotSeq;
+        if (seq != S.lastSeq) {
+            S.lastSeq = seq;
+            bool now = Ragebot::g_pressNow;
+            const Ragebot::ShotInfo& si = Ragebot::g_shot;
+            const Ragebot::Acc& acc = Ragebot::g_acc;
+            float psp = now ? sp : S.prevSp;
+            bool pgr = now ? gr : S.prevGr;
+            S.cur.presses.push_back({ psp, now ? -1.f : sp, !pgr, S.foundTick >= 0 ? r.tick - S.foundTick : -1,
+                                      pgr, now ? -1 : (gr ? 1 : 0), si.pspeed, acc.vmax > 1.f ? acc.vmax : S.cur.vmax,
+                                      si.air && si.pred && si.pair <= kWindowAir, si.fallback, si.wall, si.dmg, si.air, si.pair, si.pvz, si.hc });
+            S.needAfter = now;
             S.foundTick = -1;                     // the next press counts from the target found again
         }
+        S.prevSp = sp; S.prevGr = gr;
         Vector3 o = GetAbsOrigin(r.local);
         if (g_condCircle && (r.tick % 4) == 0) {  // strafing left around the bot, facing it
             uintptr_t pawn = 0;
@@ -224,15 +526,105 @@ namespace Tests { namespace Script {
 
     inline void ResetForRestart(State& S) {
         S.cur = CaseRun{};
+        Baseline(S.cur);
         S.cur.logStart = ShotLog::g_count;
         S.nextCase = 0; S.table.clear();
         S.placed = S.botMoves = false;
         S.lastTick = S.foundTick = -1; S.needAfter = false;
+        S.lastSeq = Ragebot::g_shotSeq;
         CondReset();
         Hold(0);
     }
 
     inline bool OnOff(const std::string& s) { return s == "on"; }
+
+    // wallspot thin|thick [min] [max]: from where the player stands (on the spot), the first
+    // direction (from the spot's yaw outwards, 2 deg steps) with a flat wall `min`..`max` units
+    // away at eye, head-top, chest and pelvis height, of the wanted thickness (thin: 1-14 units,
+    // thick: 32-160), open behind it for 96 units, the floor behind at the spot's height, and
+    // blocking the bot's width (rays 18 units to each side of the bot's place hit the wall).
+    // The spot's yaw is turned to it; "place bot wall" puts the bot 40 units behind its back face.
+    // The sweep starts at `start yaw` (default: the spot's), k-th try at start +-2k deg.
+    inline Res WallSpot(Run& r, State& S, const Instr& in) {
+        const auto& a = in.a;
+        size_t n = a.size() - 1;
+        if (!r.local || !IsAlive(r.local)) return r.Failf("wallspot: no live local player");
+        if (!Trace::Ok()) return r.Failf("wallspot: engine trace unavailable");
+        bool thin = a[1] == "thin";
+        double lo = 150.0, hi = 900.0;
+        if (n >= 2) Num(a[2], lo);
+        if (n >= 3) Num(a[3], hi);
+        Spot& sp = S.rs.spot;
+        Vector3 o = GetAbsOrigin(r.local);
+        if (!S.haveSpot) { sp = { o.x, o.y, o.z, ViewAngles(r.client).y }; S.haveSpot = true; }
+        // stand on the spot first (a respawn may have moved us)
+        if (r.First()) { r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw); return Wait; }
+        if (r.StepMs() < 300) return Wait;
+        if (Dist2D(o, Vector3(sp.x, sp.y, 0.f)) > 24.f || !Grounded(r.local)) {
+            if ((r.tick % 32) == 0) r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw);
+            return r.StepMs() > 3000 ? r.Failf("wallspot: not on the spot after 3 s") : Wait;
+        }
+        Vector3 eye = EyePos(r.local);
+        double startYaw = sp.yaw;
+        if (n >= 4) Num(a[4], startYaw);
+        const float kDeg = 0.017453292f;
+        const float hs[5] = { 0.f, 8.f, -26.f, -46.f, -56.f };   // eye, head top, chest, pelvis, knees
+        uintptr_t hit = 0;
+        auto ray = [&](const Vector3& from, const Vector3& to) { return Trace::Ray(r.local, from, to, Trace::kMaskShot, 3, 0.f, hit); };
+        int tried = 0;
+        for (int k = 0; k < 180; ++k) {
+            float yaw = (float)startYaw + (float)((k + 1) / 2 * 2) * ((k & 1) ? 1.f : -1.f);
+            Vector3 dir(cosf(yaw * kDeg), sinf(yaw * kDeg), 0.f), right(sinf(yaw * kDeg), -cosf(yaw * kDeg), 0.f);
+            float enter[5] = {}, exitd[5] = {};
+            bool ok = true;
+            if (r.ParamI("verbose", 0)) {
+                Vector3 e = eye;
+                float en = ray(e, e + dir * (float)hi) * (float)hi;
+                float f = ray(e + dir * (en + 200.f), e + dir * (en - 1.f));
+                float te = en + 200.f - f * 201.f;
+                r.Out("  wallspot yaw %.0f: enter %.0f back face %.0f (thickness %.1f)", yaw, en, f >= 0.999f ? -1.f : te, f >= 0.999f ? -1.f : te - en);
+            }
+            for (int h = 0; h < 5 && ok; ++h) {
+                Vector3 e = eye + Vector3(0.f, 0.f, hs[h]);
+                enter[h] = ray(e, e + dir * (float)hi) * (float)hi;
+                if (enter[h] < lo || enter[h] >= hi - 1.f || fabsf(enter[h] - enter[0]) > 6.f) { ok = false; break; }
+                Vector3 back = e + dir * (enter[h] + 200.f), front = e + dir * (enter[h] - 1.f);
+                float f = ray(back, front);
+                if (f >= 0.999f) { ok = false; break; }            // no back face within 200 units
+                exitd[h] = enter[h] + 200.f - f * 201.f;
+                float th = exitd[h] - enter[h];
+                if (thin ? (th < 0.5f || th > 14.f) : (th < 32.f || th > 160.f)) { ok = false; break; }
+                Vector3 behind = e + dir * (exitd[h] + 2.f);
+                if (ray(behind, behind + dir * 96.f) < 0.99f) ok = false;   // open behind
+            }
+            if (!ok) continue;
+            ++tried;
+            float ex = 0.f; for (float x : exitd) ex = fmaxf(ex, x);
+            float botDist = ex + 40.f;
+            // the floor behind: ~64 under the eye
+            Vector3 b = eye + dir * botDist, down = b - Vector3(0.f, 0.f, 100.f);
+            float fl = ray(b, down) * 100.f;
+            if (fl < 56.f || fl > 72.f) continue;
+            // the wall covers the bot's width: rays to its sides stop before the wall's back face
+            for (float side : { -18.f, 18.f }) for (int h = 0; h < 5 && ok; ++h) {
+                Vector3 e = eye + Vector3(0.f, 0.f, hs[h]);
+                Vector3 t = e + dir * botDist + right * side;
+                float len = (t - e).Length();
+                if (ray(e, t) * len > ex + 1.f) ok = false;
+            }
+            if (!ok) continue;
+            sp.yaw = yaw;
+            S.haveWall = true; S.wallEnter = enter[0]; S.wallExit = ex; S.wallBot = botDist;
+            r.Cmd("setang 0 %.1f 0", yaw);
+            r.Out("wallspot %s: yaw %.1f, wall %.1f..%.1f units (thickness %.1f / %.1f / %.1f / %.1f), bot at %.0f; "
+                  "fixed: spot %.1f %.1f %.1f %.1f + place bot %.0f",
+                  a[1].c_str(), yaw, enter[0], ex, exitd[0] - enter[0], exitd[1] - enter[1], exitd[2] - enter[2], exitd[3] - enter[3],
+                  botDist, sp.x, sp.y, sp.z, yaw, botDist);
+            return Next;
+        }
+        return r.Failf("wallspot %s: no wall %.0f-%.0f units away found from (%.0f %.0f %.0f) (%d candidates failed the floor / width checks)",
+                       a[1].c_str(), lo, hi, o.x, o.y, o.z, tried);
+    }
 
     // ---- the verbs ----
     inline Res Exec(Run& r, State& S, const Instr& in) {
@@ -376,7 +768,10 @@ namespace Tests { namespace Script {
                     S.haveSpot = true;
                 }
                 double dist = 0.0, side = 0.0;
-                Num(a[2], dist);
+                if (a[2] == "wall") {
+                    if (!S.haveWall) return r.Failf("place bot wall: no wall found (\"wallspot thin|thick\" first)");
+                    dist = S.wallBot;
+                } else Num(a[2], dist);
                 if (n == 3) Num(a[3], side);
                 const float kDeg = 0.017453292f;
                 float c = cosf(st.spot.yaw * kDeg), s = sinf(st.spot.yaw * kDeg);
@@ -413,6 +808,14 @@ namespace Tests { namespace Script {
         case VWeapon: {
             const Gun* g = FindGun(a[1]);
             if (!r.local) return r.Failf("no local player");
+            if (a[1] == "knife") {
+                auto knife = [](int d) { return d == 42 || d == 59 || d >= 500; };
+                if (knife(GetWeaponDefIndex(GetActiveWeapon(r.client, r.local)))) { g_weaponSelect = 0; return Next; }
+                int sel = ForOwnedWeapons(r.client, r.local, [&](uintptr_t, int d) { return knife(d); });
+                if (!sel) { if (r.First()) r.Cmd("give weapon_knife"); return Wait; }
+                g_weaponSelect = sel;
+                return Wait;
+            }
             std::string item = std::string("weapon_") + g->name;
             return SelectWeapon(r, item.c_str(), g->def, S.gave);
         }
@@ -598,6 +1001,50 @@ namespace Tests { namespace Script {
             r.Out("%s", in.tail1.c_str());
             return Next;
 
+        case VWallSpot: return WallSpot(r, S, in);
+
+        case VMark: {
+            // the per-tick samples start again (presses and shots stay the case's)
+            CaseRun& c = S.cur;
+            c.aliveTicks = c.airTicks = c.duckTicks = c.walkingTicks = c.takeoffs = c.landings = 0;
+            c.spSum = c.spMax = c.spRatioMax = 0.f;
+            c.botSamples = c.botDuckTicks = c.botAirTicks = c.botDmg = c.botDeaths = 0; c.botSpMax = 0.f;
+            c.errMax = 0.f; c.errSum = 0.0; c.errN = 0;
+            for (int& t : c.penTicks) t = 0;
+            c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0;
+            c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
+            return Next;
+        }
+
+        case VAim: {
+            if (!r.local) return r.Failf("no local player");
+            if (a[1] == "sky")  { r.Cmd("setang -89 %.1f 0", ViewAngles(r.client).y); return Next; }
+            if (a[1] == "down") { r.Cmd("setang 89 %.1f 0", ViewAngles(r.client).y); return Next; }
+            if (a[1] == "wall") { r.Cmd("setang 0 %.1f 0", S.rs.spot.yaw); return Next; }
+            uintptr_t pawn = 0;
+            if (!EnemySlot(r.local, pawn)) return r.Failf("aim bot: no enemy bot");
+            Vector3 eye = EyePos(r.local), p; int g = 0;
+            if (!BotPoint(pawn, eye, a[2] == "head" ? Ragebot::HbHead : Ragebot::HbChest, p, g)) return r.Failf("aim bot: no hitboxes");
+            Vector3 d = p - eye;
+            float len = d.Length();
+            if (!(len > 1.f)) return r.Failf("aim bot: too close");
+            r.Cmd("setang %.3f %.3f 0", -asinf(d.z / len) * 57.29578f, atan2f(d.y, d.x) * 57.29578f);
+            return Next;
+        }
+
+        case VSetFrom: {
+            double v = 0.0, off = 0.0;
+            if (!Metric(S, r, a[2], v)) return r.Failf("metric %s unavailable", a[2].c_str());
+            if (n == 3) Num(a[3], off);
+            char val[32];
+            snprintf(val, sizeof(val), "%ld", lround(v + off));
+            std::string err, got;
+            if (!CfgSet(g_cfg, a[1].c_str(), val, err)) return r.Failf("set_from: %s", err.c_str());
+            CfgGet(g_cfg, a[1].c_str(), got);
+            r.Out("set %s = %s (%s %.2f %+g)", a[1].c_str(), got.c_str(), a[2].c_str(), v, off);
+            return Next;
+        }
+
         default:
             return r.Failf("verb %d not implemented", (int)in.v);
         }
@@ -613,6 +1060,7 @@ namespace Tests { namespace Script {
         case VSetup:  return 3000;
         case VBots:   Int(in.a[1], iv, 1, 10); return 10000 + 3000 * iv;
         case VPlace:  return 8000;
+        case VWallSpot: return 5000;
         case VWeapon: return 5000;
         case VHold:   Num(in.a[2], d); return (DWORD)(d * 1000.0) + 5000;
         case VMove:   if (n == 2) { Num(in.a[2], d); return (DWORD)(d * 1000.0) + 5000; } return 1000;
@@ -663,6 +1111,8 @@ namespace Tests { namespace Script {
         r.steps.push_back({ "start", [S](Run& r) -> Res {
             TestConfig(r);                     // the scenarios' starting config, then cfg.<field>= from the request
             S->cur.logStart = ShotLog::g_count;
+            S->lastSeq = Ragebot::g_shotSeq;
+            Baseline(S->cur);
             S->lastTick = r.tick;
             r.Out("script %s: %zu instructions, %d case(s)", S->file.c_str(), S->prog.code.size(), S->prog.cases);
             return Next;

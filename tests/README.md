@@ -287,7 +287,8 @@ with auto-stop >= 75 % of engagements press, every shot under 0.34 x max speed, 
 hit rate >= the standing floor (ak800 35 %, deagle800 20 %), no press in the air, <= 25 % presses that did not fire.
 Hit chance 0: `hc0_off` >= 75 % of engagements press, every press judged at or over the line, no stop tick (nothing
 holds the shot); `hc0_quick` / `hc0_full` as Quick / Full, plus every press *judged* under the line too (only auto-stop
-holds an hc 0 shot), found -> press <= 8 ticks for every press, hits >= 60 % of fired (measured 134/140 = 96 %, 95 % lower
+holds an hc 0 shot; judged = the speed after the press tick the ragebot predicts, `ShotInfo::pspeed`, so a press may
+come while the speed read at CreateMove is still over the line; the prediction within 6 u/s of the real speed: measured 0.1), found -> press <= 8 ticks for every press, hits >= 60 % of fired (measured 134/140 = 96 %, 95 % lower
 bound 91 %: P(a false fail) 0.003 % per case at 96 %, 0.11 % at 91 %; running fire `hc0_off` hits 0-17 %).
 `ssg_hc0` (the bolt early stop): every engagement starts on the spot with the weapon ready and strafes left; after the
 first press the keys are let go and the ragebot stays on through the cooldown; 30 ticks before the weapon is ready the
@@ -363,7 +364,8 @@ Scenarios written as text, read when the run starts: editing one needs no rebuil
 reinject. `tests/scripts/<name>.txt` (copied by run.py to `%APPDATA%\MollySDK\tests\scripts`,
 where the DLL reads it): `python tests/run.py scripts/<name>.txt [key=value ...]`. Examples:
 `smoke.txt` and `rage_quick.txt` (ports of the C++ ones), `hc_sweep.txt` (a `for` loop),
-`cond.txt` (the ragebot under player / bot movement conditions).
+`cond.txt` (the ragebot under player / bot movement conditions), and the feature tests below
+(`aw_static`, `aw_fire`, `rage_jump`, `rage_runshoot`, `rage_targets`, `vis`).
 
 ```
 # hit chance sweep at a standing bot          # '#' at the start or after a space: comment
@@ -400,8 +402,8 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `set <field> <value>` | any setting (as `cfg.`), e.g. `set rage_enabled 1` |
 | `bots <n>` | kicks the bots, adds n enemy bots |
 | `botmove on\|off` | the bots walk their routes (`bot_ignore_players 1; bot_stop 0`) / stand |
-| `place bot <dist> [side]` | the player on the spot, the first enemy bot `dist` units in front (`side` to the right), still |
-| `weapon <name>` | `ak47`, `deagle`, `awp`, `ssg08`, `m4a1`, `usp_silencer`, ... (out through the command) |
+| `place bot <dist>\|wall [side]` | the player on the spot, the first enemy bot `dist` units in front (`side` to the right), still; `wall`: 40 units behind the wall `wallspot` found |
+| `weapon <name>` | `ak47`, `deagle`, `awp`, `ssg08`, `m4a1`, `usp_silencer`, ..., `knife` (any knife carried) (out through the command) |
 | `hold <keys> <seconds>` | keys held (`w+a+jump`; `w a s d jump duck walk attack attack2 use`), then let go |
 | `move <keys>\|off [seconds]` | keys held until `move off` (or for `seconds`) |
 | `crouch on\|off`, `walk on\|off`, `bhop on\|off` | crouched / shift-walk / jump held with bhop on, until off |
@@ -415,6 +417,10 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `expect <metric> <op> <value>` | a check on the current case (`< <= > >= == !=`) |
 | `expect_binom hits <p> [alpha]` | hits >= the binomial floor for the case's shots at rate p (0..1 or %), false-fail chance alpha (default 0.001) |
 | `print <text>` | a line in the output |
+| `mark` | the case's per-tick samples (ticks, speed, air / duck / walking, takeoffs, the bot's, model error, visuals) start again; presses and shots stay the case's |
+| `wallspot thin\|thick [min] [max] [yaw]` | from the spot, the first direction (from `yaw`, 2 deg steps either way) with a flat wall `min`..`max` units away (default 150-900) at eye, head-top, chest, pelvis and knee height: thin 0.5-14 units, thick 32-160 (traced front and back faces), open and floored behind, the bot's width covered. The spot turns to it and prints the values to pin it |
+| `aim bot head\|chest`, `aim sky\|down\|wall` | `setang` at the bot's head / chest centre, straight up / down, the spot's yaw |
+| `set_from <field> <metric> [offset]` | a setting from a metric now: `set_from rage_mindmg aw_chest 5` |
 
 Movement conditions (`move`, `crouch`, `walk`, `bhop`, `jump on`, `strafe`, `circle`) are
 written into every command by `Tests::ApplyMove`, before Movement and the ragebot (which see
@@ -428,6 +434,50 @@ Metrics (per case): `presses` (ragebot presses), `shots` (fired and resolved), `
 `shot_speed_max` (the tick after), `ticks_to_press_median` / `_max` (target found -> press),
 `target_ticks`, `rage_ticks`, `ticks`; right now: `speed`, `grounded`, `bot_dist`,
 `view_pitch`, `view_yaw`, `console_ok`, `trace_ok`, `aimpunch_ok`, `hitcounter`.
+
+More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
+
+- player, once per tick (`mark` restarts them): `air_ticks` / `air_frac`, `duck_ticks` / `duck_frac` (eye
+  height < 56), `walking_ticks` / `walking_frac` (`m_bIsWalking`), `takeoffs`, `landings`, `alive_ticks`,
+  `speed_max`, `speed_avg`, `speed_ratio_max` (x max speed); the bot: `bot_duck_frac`, `bot_air_frac`,
+  `bot_speed_max`, `bot_dmg` (health lost, a death = what it had left), `bot_deaths`; now: `bot_hp`,
+  `bot_armor`, `bot_visible` (hitbox centres visible from the eye);
+- ragebot counters since the case started: `tick_held` (takeoff / landing ticks held), `air_held`,
+  `fallbacks`, `air_stop_ticks`, `slow_ticks`; `model_err_max` / `_avg` / `_n` (`Ragebot::g_acc.modelErr`);
+  slow walk `slow_speed_max` / `slow_speed_ticks` (speed after 10+ ticks of the slow plan in a row),
+  `walk_held_after` (IN_SPEED in the command now);
+- per press (presses are seen through `Ragebot::g_shotSeq`, also when made in a later CreateMove call of
+  the tick): `takeoff_presses` / `landing_presses` (ground -> air / air -> ground over the press tick),
+  `airnext_presses`, `window_presses` / `air_nowindow` (airborne after the tick with the predicted air
+  term <= 0.001 / above), `pspeed_max`, `pspeed_ratio_max` (the speed after the tick the ragebot
+  predicted, x max), `pspeed_err_max` (|predicted - real| speed after the press tick), `fallback_presses`,
+  `wall_presses`, `open_presses`, `pred_dmg_min` / `_max`; `verbose=1` prints every press at the case end;
+- per shot (ShotLog): `air_shots`, `air_hits`, `wall_shots`, `wall_hits`, `wall_misses` (= `misses.wall`,
+  not in `misses.occlusion`), autowall prediction vs the health lost on hits that did not kill:
+  `aw_err_max`, `aw_err_avg`, `aw_err_n`, `aw_err_le1`, `aw_signed_avg` (the case end prints `pred/got`
+  per shot);
+- autowall now, eye -> the bot's head / chest capsule centre: `aw_ok`, `aw_head`, `aw_chest`
+  (`Autowall::Damage`), `aw_open_*` (`OpenDamage`, the formula), `aw_ratio_*` (chain / formula),
+  `aw_walls_*`, `aw_hg_*` (hitgroup hit), `aw_us` (us per call), `aw_fuzz` (500 random rays, still on);
+- visuals: `hitfx_spawned`, `hitfx_extra` (events - hits), `hitfx_merged`, `hitfx_dmg` (sum of the events'
+  damage), `hitfx_dmg_diff` (vs `bot_dmg`), `hitfx_multi`; `pen_state` (0 hidden, 1 red, 2 yellow,
+  3 green), `pen_dmg`, `pen_walls`, `pen_runs`, `pen_<state>_ticks`, `pen_vs_aw_chest`; `tp_zoom`,
+  `tp_zoom_min` / `_max`, `tp_leaving`, `tp_leaving_ticks`.
+
+### Feature scripts
+
+Measured 2026-12-04 (de_nuke spot, AK unless said; walls found with `wallspot` and pinned:
+thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
+
+| Script | What it checks | Measured |
+|---|---|---|
+| `aw_static.txt` | open air 300 / 800 / 1500: chain == formula within 0.5 %, hitgroup 1 / 2, no walls; the client reads the replicated `mp_damage_scale_*`; thin wall 0 < pred < open; thick wall 0; 500 random rays | ratio 1.0002-1.0023; scales x0.05 -> 6.78 = 135.6 x 0.05; thin: 23 % of open (head 32.4, chest 8.1); 22-39 us per call |
+| `aw_fire.txt` | through the thin wall, nospread, one hitbox: every hit's prediction vs the health lost (scales head x0.1 / body x0.25); wallbang AK / AWP (spread on, min damage 10): presses, hits, misses `wall` not `occlusion`; thick wall: 0 presses and AK fire held on the bot does no damage; thin: held fire does; min damage = pred + 5: 0 presses, pred - 5: presses | chest pred 2.06 -> 2/3, head 3.29 -> 3/4 (max error 0.94, mean 0.40-0.43); wallbang AK 9/15, AWP 4/5 |
+| `rage_jump.txt` | shot-tick model error standing / running / jumping; AK / Deagle / AWP jumping: no air shot, no press on takeoff / landing (held: `tick_held`); scoped SSG jumping / bhop / hc 0: air shots in the apex window, predicted and real speed under 0.34 x max; slow walk; BetterPoint fallback at 1500 | model error 0 (8e-8 jumping); AK / Deagle / AWP 0 presses in 20 s, ~50 takeoff / landing holds |
+| `rage_runshoot.txt` | running / strafing / walking AK (Quick, Full) and Deagle: every press judged and every shot under 0.34 x max, binomial floors | |
+| `rage_targets.txt` | standing / crouching / walking bot (bots can't jump from the console) | |
+| `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
+
 
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument

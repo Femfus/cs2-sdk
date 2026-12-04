@@ -997,7 +997,8 @@ namespace Tests {
 
     inline const MoveCase& CaseOf(const RageState& st) { return *reinterpret_cast<const MoveCase*>(st.cases[st.ci]); }
 
-    struct MovePress { int ci, tick, found; float speed, after, thr; bool air, stopping, pressed; };
+    struct MovePress { int ci, tick, found; float speed, after, thr; bool air, stopping, pressed;
+                       float pspeed; };   // pspeed: the speed after the tick the ragebot predicted (Ragebot::g_shot), -1 none
     struct MoveState {
         int eng = 0, phase = 0, key = 0;
         ULONGLONG phaseMs = 0;
@@ -1017,7 +1018,7 @@ namespace Tests {
         Bolt bolt{};
         std::vector<Bolt> bolts;
         struct CaseRes { int engagements, presses, held, fired, hits, nofire, misses, reasons[ShotLog::RCount], air, overThr, overThrPre,
-                         medFound, maxFound; float maxSpeedRatio, botSpeedAvg, distAvg; int botMovingShots; LONG stopTicks; float hc; };
+                         overThrPred, medFound, maxFound; float predErrMax, maxSpeedRatio, botSpeedAvg, distAvg; int botMovingShots; LONG stopTicks; float hc; };
         std::vector<CaseRes> res;
     };
 
@@ -1176,7 +1177,8 @@ namespace Tests {
                 bool late = !press && Ragebot::g_shotSeq != ms->seq0 && ShotLog::g_count > st->logStart;
                 if (late) {
                     MovePress p{ (int)st->ci, ShotLog::g_shots[ShotLog::g_count - 1].in.tick, 0, ms->spEnable, sp,
-                                 Ragebot::kAccurate * ms->vmax, ms->airEnable, false, true };
+                                 Ragebot::kAccurate * ms->vmax, ms->airEnable, false, true,
+                                 ShotLog::g_shots[ShotLog::g_count - 1].in.pspeed };
                     ms->presses.push_back(p);
                     ms->needAfter = false;
                     ms->phase = 2; ms->phaseMs = now;
@@ -1185,7 +1187,8 @@ namespace Tests {
                 }
                 if (press || r.tick - ms->engTick > (mc.stop ? 64 : 40)) {   // off: shorter (less running into walls)
                     MovePress p{ (int)st->ci, r.tick, press && ms->foundTick >= 0 ? r.tick - ms->foundTick : -1, sp, -1.f,
-                                 Ragebot::kAccurate * ms->vmax, !Grounded(r.local), Ragebot::g_stopNow, press };
+                                 Ragebot::kAccurate * ms->vmax, !Grounded(r.local), Ragebot::g_stopNow, press,
+                                 press ? Ragebot::g_shot.pspeed : -1.f };
                     ms->presses.push_back(p);
                     ms->needAfter = press;
                     // a press stays on: the game's later CreateMove calls of this tick rebuild the
@@ -1222,7 +1225,8 @@ namespace Tests {
                 if (b.ready < 0 && rem <= 0 && r.tick - b.first > 2) b.ready = r.tick;
                 bool press = Ragebot::g_pressNow;
                 if (press || r.tick - b.first > 200) {
-                    MovePress p{ (int)st->ci, r.tick, -1, sp, -1.f, Ragebot::kAccurate * ms->vmax, !Grounded(r.local), Ragebot::g_stopNow, press };
+                    MovePress p{ (int)st->ci, r.tick, -1, sp, -1.f, Ragebot::kAccurate * ms->vmax, !Grounded(r.local), Ragebot::g_stopNow, press,
+                                 press ? Ragebot::g_shot.pspeed : -1.f };
                     ms->presses.push_back(p);
                     ms->needAfter = press;
                     if (press) b.press = r.tick; else g_cfg.rage_enabled = false;
@@ -1262,6 +1266,10 @@ namespace Tests {
                 // (before it) is counted apart.
                 if (p.after >= p.thr) ++x.overThr;
                 if (p.speed >= p.thr) ++x.overThrPre;
+                // the shot-tick prediction (the speed after the press tick, what the ragebot judges
+                // since the jump-shot work): over the line, and how far it was from the real one
+                if (p.pspeed >= p.thr) ++x.overThrPred;
+                if (p.pspeed >= 0.f && p.after >= 0.f) x.predErrMax = fmaxf(x.predErrMax, fabsf(p.pspeed - p.after));
                 if (p.found >= 0) found.push_back(p.found);
                 float ratio = ms->vmax > 0.f ? p.after / ms->vmax : 0.f;
                 if (ratio > x.maxSpeedRatio) x.maxSpeedRatio = ratio;
@@ -1294,8 +1302,8 @@ namespace Tests {
                             if (ShotLog::g_shots[i].state == ShotLog::Miss) why = ShotLog::kReasonNames[ShotLog::g_shots[i].reason];
                         }
                     if (p.pressed)
-                        r.Out("  press tick %d: found->press %d t, speed judged %.1f, shot %.1f, thr %.1f%s%s, %s %s",
-                              p.tick, p.found, p.speed, p.after, p.thr, p.air ? " AIR" : "", p.stopping ? " stopping" : "", res, why);
+                        r.Out("  press tick %d: found->press %d t, speed read %.1f, predicted %.1f, shot %.1f, thr %.1f%s%s, %s %s",
+                              p.tick, p.found, p.speed, p.pspeed, p.after, p.thr, p.air ? " AIR" : "", p.stopping ? " stopping" : "", res, why);
                     else r.Out("  held: no press in time (%d ticks; bolt cases: 200 for the second press), speed %.1f", mc.stop ? 64 : 40, p.speed);
                 }
                 if (r.ParamI("trace", 0))
@@ -1379,8 +1387,13 @@ namespace Tests {
                 r.AddCheck(x.overThr == 0, "%s: every shot under the accuracy line (%d at or over 0.34 x max speed, highest %.2f x max; judged over it: %d)",
                            mc.rc.name, x.overThr, x.maxSpeedRatio, x.overThrPre);
                 if (hc0) {
-                    // nothing but auto-stop holds an hc 0 shot: the speed it judged must be under the line too
-                    r.AddCheck(x.overThrPre == 0, "%s: hc 0: every press judged under the accuracy line (%d at or over 0.34 x max)", mc.rc.name, x.overThrPre);
+                    // nothing but auto-stop holds an hc 0 shot: the speed it judged must be under the line too.
+                    // Since the shot-tick prediction it judges the speed after the press tick's own move
+                    // (Ragebot::ShotInfo::pspeed), so a press may come one tick earlier than the speed read
+                    // at CreateMove (counted apart: "read over").
+                    r.AddCheck(x.overThrPred == 0, "%s: hc 0: every press judged (predicted speed after the tick) under the accuracy line (%d at or over 0.34 x max; read over it at CreateMove: %d)",
+                               mc.rc.name, x.overThrPred, x.overThrPre);
+                    r.AddCheck(x.predErrMax <= 6.f, "%s: hc 0: predicted speed after the press tick within 6 u/s of the real one (worst %.1f)", mc.rc.name, x.predErrMax);
                     r.AddCheck(x.maxFound >= 0 && x.maxFound <= kMoveHc0FoundMax, "%s: hc 0: target found -> press %d ticks at most (<= %d), median %d",
                                mc.rc.name, x.maxFound, kMoveHc0FoundMax, x.medFound);
                 } else

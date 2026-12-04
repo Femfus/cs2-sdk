@@ -1,0 +1,135 @@
+# Visuals: hit feedback (features/HitFx.hpp), the penetration crosshair (features/PenCrosshair.hpp)
+# and the third-person zoom animation (features/ThirdPerson.hpp), checked from their counters.
+#   hitfx: the ragebot's hits on a standing bot (with the rage test scales x0.05 / x0.02 a body hit
+#     can take 0 health: no event, by design): one event per server hit (hitfx_extra = events -
+#     hits = 0), the events' damage = the health the bot lost (kills: what it had left), quick
+#     hits stacked into one number (merged); a kill case with damage scales x1
+#   pen_*: the view on a bot behind the thin wall: green (min damage 1) / yellow (min damage 120),
+#     its damage near Autowall::Damage at the bot's chest; red at the floor; hidden at the sky and
+#     with the knife; pen_thick prints the state at a thick block (no check, see the case)
+#   tp: third person on: the camera distance eases out from ~0 to thirdperson_dist; off: it eases
+#     back in (leaving) to 0
+# Run: python tests/run.py scripts/vis.txt [dist=800 shots=10 min=150 max=1200 thinyaw=-90.7 thickyaw=-94.7]
+param dist 800
+param shots 10
+param min 150
+param max 1200
+param thinyaw -90.7
+param thickyaw -94.7
+spot nuke
+setup
+bots 1
+weapon ak47
+set hitfx_marker 1
+set hitfx_numbers 1
+set hitfx_stack 1
+
+case hitfx AK at $dist, damage scales head x0.1 / body x0.25 (every hit takes health): an event per hit, its damage = health lost
+cmd mp_damage_scale_ct_head 0.1; mp_damage_scale_t_head 0.1; mp_damage_scale_ct_body 0.25; mp_damage_scale_t_body 0.25
+place bot $dist
+mark
+fire $shots
+wait 0.5
+expect hits >= 1
+expect hitfx_extra == 0
+expect hitfx_multi == 0
+expect hitfx_dmg_diff == 0
+expect hitfx_merged >= 1
+
+case hitfx_kill damage scales x1: head hits kill, the event's damage = the health left
+cmd mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1
+place bot $dist
+mark
+fire 3
+wait 0.5
+expect bot_deaths >= 1
+expect hitfx_extra == 0
+expect hitfx_dmg_diff == 0
+cmd mp_damage_scale_ct_head 0.05; mp_damage_scale_t_head 0.05; mp_damage_scale_ct_body 0.02; mp_damage_scale_t_body 0.02
+
+case pen_green thin wall, view on the bot's chest, min damage 1: green
+cmd mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1
+set pen_enabled 1
+set rage_mindmg 1
+wallspot thin $min $max $thinyaw
+place bot wall
+aim bot chest
+wait 0.4
+mark
+wait 0.3
+expect pen_runs >= 3
+expect pen_state == 3
+expect pen_walls >= 1
+expect pen_dmg > 0
+expect pen_vs_aw_chest >= 0.9
+expect pen_vs_aw_chest <= 1.45
+expect pen_green_ticks >= 15
+
+case pen_yellow the same with min damage 120: yellow
+set rage_mindmg 120
+wait 0.3
+mark
+wait 0.3
+expect pen_state == 2
+expect pen_yellow_ticks >= 15
+set rage_mindmg 1
+
+case pen_red the view straight down at the floor (stops the bullet): red
+aim down
+wait 0.4
+mark
+wait 0.3
+expect pen_state == 1
+expect pen_dmg == 0
+expect pen_red_ticks >= 15
+
+case pen_thick a thick block (wallspot thick, the bot 40 u behind it: Autowall::Damage 0); informational
+# measured 2026-12-04: green, dmg 10-18 at the 131-133 u blocks of de_nuke Outside, while the
+# autowall to the bot behind is 0: the crosshair reports the damage after the FIRST solid run,
+# so these blocks are two solids with a gap (or one the traces can't see into); not checked
+wallspot thick $min $max $thickyaw
+place bot wall
+aim bot chest
+wait 0.4
+expect aw_chest == 0
+expect pen_state >= 0
+expect pen_dmg >= 0
+expect pen_walls >= 0
+
+case pen_sky the view at the sky: hidden
+aim sky
+wait 0.4
+mark
+wait 0.3
+expect pen_state == 0
+expect pen_hidden_ticks >= 15
+
+case pen_knife knife out, view at the thin wall: hidden
+wallspot thin $min $max $thinyaw
+aim wall
+weapon knife
+wait 0.4
+mark
+wait 0.3
+expect pen_state == 0
+expect pen_hidden_ticks >= 15
+weapon ak47
+set pen_enabled 0
+
+case tp third person on, then off: the zoom animates both ways
+set thirdperson_anim 1
+set thirdperson_dist 120
+set thirdperson_enabled 0
+wait 1
+set thirdperson_enabled 1
+mark
+wait 0.6
+expect tp_zoom_min <= 40
+expect tp_zoom_max >= 110
+expect tp_zoom >= 110
+set thirdperson_enabled 0
+mark
+wait 0.6
+expect tp_leaving_ticks >= 2
+expect tp_zoom_min <= 10
+expect tp_zoom_max >= 60

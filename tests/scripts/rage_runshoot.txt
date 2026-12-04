@@ -1,0 +1,92 @@
+# Shooting while moving (features/Ragebot.hpp auto-stop + the shot-tick prediction), strict per
+# shot: the ragebot judges the speed after the press tick (predicted, pspeed) and the shot leaves
+# with the speed read the tick after (shot_speed_max); both must be under 0.34 x max speed for
+# every shot; never in the air, never on a takeoff / landing tick; hits >= a binomial floor
+# (alpha 0.002 per case, 5 cases: a false fail < 1 % per run) at rates under the measured ones
+# (2026-12-04, hc 50, this script + cond.txt: run Quick 18/23, Full 9/15, strafe 19/39, walk 27/39,
+# Deagle running 3/15; rage_move: Quick 96 %, Deagle 4-5/8): 0.6 / 0.5 / 0.3 / 0.45 / 0.15.
+# Run: python tests/run.py scripts/rage_runshoot.txt [dist=800 shots=15 hc=50]
+param dist 800
+param shots 15
+param hc 50
+param wait 40
+param akline 73.1
+param dline 78.2
+spot nuke
+setup
+bots 1
+leash 250
+set rage_hitchance $hc
+
+case run_quick AK, D held, Quick stop
+weapon ak47
+set rage_autostop 1
+place bot $dist
+move d
+wait 0.4
+fire $shots $wait
+move off
+expect shots >= $shots
+expect pspeed_ratio_max < 0.34
+expect shot_speed_max < $akline
+expect air_presses == 0
+expect takeoff_presses == 0
+expect landing_presses == 0
+expect nofire_rate <= 25
+expect_binom hits 0.6 0.002
+
+case run_full AK, D held, Full stop
+set rage_autostop 2
+place bot $dist
+move d
+wait 0.4
+fire $shots $wait
+move off
+expect shots >= $shots
+expect pspeed_ratio_max < 0.34
+expect shot_speed_max < $akline
+expect air_presses == 0
+expect nofire_rate <= 25
+expect_binom hits 0.5 0.002
+
+case strafe_quick AK, A/D every 16 ticks, Quick stop
+set rage_autostop 1
+place bot $dist
+strafe on 16
+wait 0.4
+fire $shots $wait
+strafe off
+expect shots >= $shots
+expect pspeed_ratio_max < 0.34
+expect shot_speed_max < $akline
+expect air_presses == 0
+expect nofire_rate <= 25
+expect_binom hits 0.3 0.002
+
+case walk_quick AK, shift-walk + A/D every 48 ticks, Quick stop
+place bot $dist
+walk on
+strafe on 48
+wait 0.4
+fire $shots $wait
+strafe off
+walk off
+expect shots >= $shots
+expect pspeed_ratio_max < 0.34
+expect shot_speed_max < $akline
+expect nofire_rate <= 25
+expect_binom hits 0.45 0.002
+
+case run_deagle Deagle, D held, Quick stop
+weapon deagle
+place bot $dist
+move d
+wait 0.4
+fire $shots $wait
+move off
+expect shots >= $shots
+expect pspeed_ratio_max < 0.34
+expect shot_speed_max < $dline
+expect air_presses == 0
+expect nofire_rate <= 25
+expect_binom hits 0.15 0.002

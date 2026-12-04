@@ -1,14 +1,19 @@
-# The ragebot under player movement conditions: one fire case per condition, the condition
-# kept up while it fires (Tests::ApplyMove writes it into every command, before Movement and
-# the ragebot). Loose checks for now (floors to be set from measurements); the table at the
-# end has hits / shots / presses in the air per case.
-# Run: python tests/run.py scripts/cond.txt [shots=8 hc=50 stop=1 dist=800 weapon=ak47]
+# The ragebot under player / bot movement conditions. Per case: the condition first with the
+# ragebot off, checked to really happen (crouched eye height, walking flag and speed cap, takeoffs,
+# time in the air, speed, the bot crouched / walking), then the ragebot fires with the condition
+# kept up (Tests::ApplyMove writes it into every command, before Movement and the ragebot).
+# The table at the end has hits / shots / presses in the air per case. Measured 2026-12-04 (AK, hc 50,
+# Quick stop): the jump cases press 0 times in 20 s (AK never in the air, landing inaccuracy on
+# the ground in between); strafing 16 t/side reaches ~130 u/s, air strafing without turning ~40.
+# Run: python tests/run.py scripts/cond.txt [shots=8 hc=50 stop=1 dist=800 weapon=ak47 walkmax=120 (0.52 x max speed + 8)]
 param shots 8
 param hc 50
 param stop 1
 param dist 800
 param weapon ak47
 param wait 40
+param jwait 20
+param walkmax 120
 spot nuke
 setup
 bots 1
@@ -19,22 +24,38 @@ leash 250
 
 case stand standing still
 place bot $dist
+mark
+wait 0.5
+expect air_ticks == 0
+expect duck_ticks == 0
+expect speed_max < 5
 fire $shots $wait
 expect shots >= $shots
+expect air_presses == 0
 
-case crouch crouched
+case crouch crouched (IN_DUCK)
 place bot $dist
 crouch on
 wait 0.4
+mark
+wait 1
+expect duck_frac >= 0.95
+expect air_ticks == 0
 fire $shots $wait
 crouch off
 expect shots >= 1
+expect air_presses == 0
 
-case walk shift-walk, A/D every 48 ticks
+case walk shift-walk (IN_SPEED), A/D every 48 ticks
 place bot $dist
 walk on
 strafe on 48
 wait 0.4
+mark
+wait 1.5
+expect walking_frac >= 0.9
+expect speed_max >= 60
+expect speed_max <= $walkmax
 fire $shots $wait
 strafe off
 walk off
@@ -44,6 +65,10 @@ case run running sideways (D held)
 place bot $dist
 move d
 wait 0.4
+mark
+wait 0.5
+expect speed_max >= 180
+expect walking_frac <= 0.1
 fire $shots $wait
 move off
 expect shots >= 1
@@ -52,6 +77,9 @@ case strafe A/D every 16 ticks
 place bot $dist
 strafe on 16
 wait 0.4
+mark
+wait 1
+expect speed_max >= 110
 fire $shots $wait
 strafe off
 expect shots >= 1
@@ -59,34 +87,59 @@ expect shots >= 1
 case jump a fresh jump every 64 ticks
 place bot $dist
 jump on 64
-fire $shots $wait
+mark
+wait 2.1
+expect takeoffs >= 2
+expect air_frac >= 0.4
+fire $shots $jwait
 jump off
-expect shots >= 1
+expect air_shots == 0
+expect takeoff_presses == 0
+expect landing_presses == 0
 
 case bhop jump held, bhop on
 place bot $dist
 bhop on
-fire $shots $wait
+mark
+wait 3
+expect takeoffs >= 3
+expect air_frac >= 0.8
+fire $shots $jwait
 bhop off
-expect shots >= 1
+expect air_shots == 0
+expect takeoff_presses == 0
+expect landing_presses == 0
 
 case strafe_jump bhop + A/D every 24 ticks
 place bot $dist
 bhop on
 strafe on 24
-fire $shots $wait
+mark
+wait 3
+expect takeoffs >= 3
+expect air_frac >= 0.8
+expect speed_max >= 25
+fire $shots $jwait
 strafe off
 bhop off
-expect shots >= 1
+expect air_shots == 0
+expect takeoff_presses == 0
+expect landing_presses == 0
 
 case crouch_jump crouched, a jump every 64 ticks
 place bot $dist
 crouch on
 jump on 64
-fire $shots $wait
+mark
+wait 2.1
+expect takeoffs >= 2
+expect duck_frac >= 0.9
+fire $shots $jwait
 jump off
 crouch off
-expect shots >= 1
+expect air_shots == 0
+expect takeoff_presses == 0
+expect landing_presses == 0
 
 # bot conditions (console)
 case bot_crouch the bot crouches (bot_crouch 1)
@@ -94,6 +147,9 @@ cleanup bot_crouch 0
 place bot $dist
 cmd bot_crouch 1
 wait 0.5
+mark
+wait 0.5
+expect bot_duck_frac >= 0.9
 fire $shots $wait
 cmd bot_crouch 0
 expect shots >= 1
@@ -101,6 +157,9 @@ expect shots >= 1
 case bot_walks the bot walks its route (botmove on)
 place bot $dist
 botmove on
+mark
+wait 1
+expect bot_speed_max >= 80
 fire $shots $wait
 botmove off
 expect shots >= 1

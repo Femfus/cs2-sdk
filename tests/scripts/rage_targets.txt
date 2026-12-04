@@ -1,0 +1,59 @@
+# The ragebot against bots in different states (console: bot_crouch, the bots' own walking),
+# AK at 800, hc 50: per case the state is checked to really happen, then N shots, hits >= a
+# binomial floor (alpha 0.003 per case, 3 cases: a false fail < 1 % per run) at rates under the
+# measured ones (2026-12-04, with cond.txt: standing 62 % (rage_quick), crouching 35/44, walking 31/44):
+# 0.45 / 0.5 / 0.45. Bots can't be
+# made to jump from the console (no bot jump command in CS2), so there is no jumping case.
+# Run: python tests/run.py scripts/rage_targets.txt [dist=800 shots=20 hc=50]
+param dist 800
+param shots 20
+param hc 50
+param wait 60
+spot nuke
+setup
+bots 1
+weapon ak47
+set rage_hitchance $hc
+
+case bot_stand the bot standing
+place bot $dist
+mark
+wait 0.3
+expect bot_duck_frac == 0
+expect bot_speed_max < 5
+fire $shots $wait
+expect shots >= $shots
+expect misses.recoil == 0
+expect misses.unknown == 0
+expect nofire_rate <= 25
+expect_binom hits 0.45 0.003
+
+case bot_crouch the bot crouching (bot_crouch 1)
+cleanup bot_crouch 0
+place bot $dist
+cmd bot_crouch 1
+wait 0.5
+mark
+wait 0.3
+expect bot_duck_frac >= 0.95
+fire $shots $wait
+expect bot_duck_frac >= 0.95
+cmd bot_crouch 0
+expect shots >= $shots
+expect misses.recoil == 0
+expect misses.unknown == 0
+expect nofire_rate <= 25
+expect_binom hits 0.5 0.003
+
+case bot_walk the bot walking its route (botmove on)
+place bot $dist
+botmove on
+mark
+wait 1
+expect bot_speed_max >= 80
+fire $shots $wait
+botmove off
+expect shots >= $shots
+expect misses.recoil == 0
+expect nofire_rate <= 25
+expect_binom hits 0.45 0.003

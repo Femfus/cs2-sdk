@@ -1,0 +1,131 @@
+# Autowall in fire (engine/Autowall.hpp + the ragebot's rage_autowall / rage_mindmg): the bot
+# hidden behind a thin wall (wallspot), damage scales head x0.1 / body x0.25 so most hits don't
+# kill and the bot's health drop is the damage (ent_fire player sethealth does nothing here: the
+# bot stays at 100; killing hits are left out of the error stats).
+#   aw_chest / aw_head: nospread, one hitbox: the predicted damage of every hit vs the health
+#     the bot lost (pred/got lines: W = wall shot, h = head), within 1, never more than 3 off,
+#     mean <= 0.75
+#   wallbang_ak / wallbang_awp: spread on, min damage 10: presses, hits, and misses that are
+#     "wall", never "occlusion"
+#   thick: a thick wall: no press, and AK fire held on the bot does no damage; truth_thin: held
+#     fire through the thin wall does;  mindmg_over / mindmg_under: min damage = the predicted
+#     chest damage + 5 (no press) / - 5 (presses)
+# Run: python tests/run.py scripts/aw_fire.txt [shots=12 bang=15 min=150 max=1200 thinyaw=-90.7 thickyaw=-94.7]
+param shots 12
+param bang 15
+param min 150
+param max 1200
+param thinyaw -90.7
+param thickyaw -94.7
+spot nuke
+setup
+cmd mp_damage_scale_ct_head 0.1; mp_damage_scale_t_head 0.1; mp_damage_scale_ct_body 0.25; mp_damage_scale_t_body 0.25
+bots 1
+weapon ak47
+set rage_autowall 1
+set rage_mindmg 1
+wallspot thin $min $max $thinyaw
+
+case aw_chest nospread, chest only, through the thin wall: predicted vs real damage
+cmd weapon_accuracy_nospread 1
+set rage_hitboxes 0x04
+place bot wall
+wait 0.3
+expect bot_visible == 0
+expect aw_chest > 0
+fire $shots 40
+expect shots >= $shots
+expect open_presses == 0
+expect hits >= $shots
+expect aw_err_n >= 8
+expect aw_err_max <= 3
+expect aw_err_avg <= 0.75
+expect misses.occlusion == 0
+
+case aw_head nospread, head only, through the thin wall: predicted vs real damage
+set rage_hitboxes 0x01
+place bot wall
+wait 0.3
+fire $shots 40
+expect shots >= $shots
+expect open_presses == 0
+expect aw_err_n >= 6
+expect hits >= $shots
+expect aw_err_max <= 3
+expect aw_err_avg <= 0.75
+expect misses.occlusion == 0
+
+case wallbang_ak spread on, AK, head + body, damage scales x1, min damage 10
+cmd weapon_accuracy_nospread 0
+cmd mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1
+set rage_hitboxes 0x1D
+set rage_mindmg 10
+place bot wall
+wait 0.3
+fire $bang 40
+expect presses >= 1
+expect shots >= $bang
+expect hits >= 1
+expect misses.occlusion == 0
+expect pred_dmg_min >= 10
+expect_binom hits 0.3 0.001
+
+case wallbang_awp spread on, AWP scoped, hit chance 60, min damage 10
+weapon awp
+set rage_hitchance 60
+place bot wall
+wait 0.3
+fire 5 40
+expect shots >= 5
+expect hits >= 1
+expect misses.occlusion == 0
+expect pred_dmg_min >= 10
+set rage_hitchance 0
+
+case thick behind a thick wall: no press; the game agrees (AK held on the bot: no damage)
+weapon ak47
+set rage_mindmg 1
+wallspot thick $min $max $thickyaw
+place bot wall
+wait 0.3
+expect aw_head == 0
+expect aw_chest == 0
+fire 3 5
+expect presses == 0
+cmd weapon_accuracy_nospread 1
+aim bot chest
+mark
+hold attack 1.5
+wait 0.5
+expect bot_dmg == 0
+cmd weapon_accuracy_nospread 0
+
+case truth_thin thin wall: AK held on the bot's chest (no ragebot): the bullets get through
+cmd mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1
+cmd weapon_accuracy_nospread 1
+wallspot thin $min $max $thinyaw
+place bot wall
+wait 0.3
+expect aw_chest > 0
+aim bot chest
+mark
+hold attack 0.5
+wait 0.5
+expect bot_dmg > 0
+cmd weapon_accuracy_nospread 0
+
+case mindmg_over thin wall, chest only, min damage = predicted + 5: no press
+cmd mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1
+wallspot thin $min $max $thinyaw
+set rage_hitboxes 0x04
+place bot wall
+wait 0.3
+set_from rage_mindmg aw_chest 5
+fire 3 5
+expect presses == 0
+
+case mindmg_under the same with min damage = predicted - 5: presses
+set_from rage_mindmg aw_chest -5
+fire 3 20
+expect presses >= 1
+expect pred_dmg_min >= 1

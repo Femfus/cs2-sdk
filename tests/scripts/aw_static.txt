@@ -1,0 +1,65 @@
+# Autowall without firing (engine/Autowall.hpp): the game's bullet chain against the formula in
+# open air, the client's view of the damage scale cvars, a thin and a thick wall (found by a
+# traced sweep from the de_nuke spot: "wallspot"), 500 random rays.
+# Run: python tests/run.py scripts/aw_static.txt [weapon=ak47 min=150 max=1200 thinyaw=-90.7 thickyaw=-94.7 (wall distance)]
+param weapon ak47
+param min 150
+param max 1200
+param thinyaw -90.7
+param thickyaw -94.7
+spot nuke
+setup
+cmd mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1
+bots 1
+weapon $weapon
+set rage_autowall 1
+
+for d 300 800 1500
+  case open$d visible bot at $d u: chain == formula (0.5 %)
+  place bot $d
+  expect aw_ok == 1
+  expect bot_visible >= 1
+  expect aw_walls_head == 0
+  expect aw_walls_chest == 0
+  expect aw_hg_head == 1
+  expect aw_hg_chest == 2
+  expect aw_head > 0
+  expect aw_ratio_head >= 0.995
+  expect aw_ratio_head <= 1.005
+  expect aw_ratio_chest >= 0.995
+  expect aw_ratio_chest <= 1.005
+  expect aw_us < 300
+end
+
+case scales test damage scales (head x0.05, body x0.02): the client reads the server's cvars
+cmd mp_damage_scale_ct_head 0.05; mp_damage_scale_t_head 0.05; mp_damage_scale_ct_body 0.02; mp_damage_scale_t_body 0.02
+wait 0.5
+expect aw_head < 10
+expect aw_chest < 2
+expect aw_ratio_head >= 0.995
+expect aw_ratio_head <= 1.005
+cmd mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1
+wait 0.5
+expect aw_head > 60
+
+case thin thin wall (1-14 u) between us and the bot
+wallspot thin $min $max $thinyaw
+place bot wall
+expect bot_visible == 0
+expect aw_walls_chest >= 1
+expect aw_chest > 0
+expect aw_ratio_chest < 1
+expect aw_head > 0
+expect aw_ratio_head < 1
+expect aw_us < 300
+
+case thick thick wall (32-160 u)
+wallspot thick $min $max $thickyaw
+place bot wall
+expect bot_visible == 0
+expect aw_head == 0
+expect aw_chest == 0
+
+case fuzz 500 random rays
+expect aw_fuzz == 1
+expect aw_ok == 1
