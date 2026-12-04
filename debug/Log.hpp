@@ -89,6 +89,16 @@ namespace Log {
             DWORD mode = 0;
             if (GetConsoleMode(h, &mode))
                 SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+
+            // QuickEdit off: selecting text in the console pauses every write to it, which
+            // would block the writer thread and with it the unload.
+            HANDLE in = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    nullptr, OPEN_EXISTING, 0, nullptr);
+            if (in != INVALID_HANDLE_VALUE) {
+                if (GetConsoleMode(in, &mode))
+                    SetConsoleMode(in, (mode | ENABLE_EXTENDED_FLAGS) & ~ENABLE_QUICK_EDIT_MODE);
+                CloseHandle(in);
+            }
         }
         g_stop   = 0;
         g_wake   = CreateEventA(nullptr, FALSE, FALSE, nullptr);
@@ -97,11 +107,16 @@ namespace Log {
 
     // Called from the main thread before FreeLibraryAndExitThread (not under the loader lock),
     // so waiting for the writer is safe. Everything still queued is written before closing.
-    inline void Shutdown() {
+    // Returns false if the writer thread did not exit (blocked in a console write): it still
+    // runs our code and uses the streams, so nothing is closed and the DLL must stay loaded.
+    inline bool Shutdown() {
         if (g_thread) {
             InterlockedExchange(&g_stop, 1);
             SetEvent(g_wake);
-            WaitForSingleObject(g_thread, 2000);
+            if (WaitForSingleObject(g_thread, 2000) != WAIT_OBJECT_0) {
+                InterlockedExchange(&g_stop, 0);   // keep it writing once it is unblocked
+                return false;
+            }
             CloseHandle(g_thread); g_thread = nullptr;
         }
         if (g_lockInit) Drain();
@@ -109,6 +124,7 @@ namespace Log {
         if (g_out)  { fclose(g_out);  g_out = nullptr; }
         if (g_file) { fclose(g_file); g_file = nullptr; }
         FreeConsole();
+        return true;
     }
 
     inline void Write(const char* color, const char* tag, const char* fmt, va_list args) {
@@ -132,7 +148,7 @@ namespace Log {
     inline void Error(const char* fmt, ...) { va_list a; va_start(a, fmt); Write("\x1b[31m", "ERROR", fmt, a); va_end(a); }
 #else
     inline void Init() {}
-    inline void Shutdown() {}
+    inline bool Shutdown() { return true; }
     inline void Info(const char*, ...)  {}
     inline void Ok(const char*, ...)    {}
     inline void Warn(const char*, ...)  {}

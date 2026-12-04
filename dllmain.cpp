@@ -46,8 +46,12 @@ DWORD WINAPI MainThread(LPVOID) {
     Log::Info("ejecting");
     // waits for render-thread teardown and for every hook call to return (R7)
     bool idle = Hooks::Shutdown();
-    Log::Shutdown();
     if (!idle) return 0;                  // something is still executing our code: never free it
+                                          // (the log stays open: hooks may still write to it)
+    if (!Log::Shutdown()) {               // log writer stuck in a console write: same
+        Log::Warn("unload: log writer blocked for 2 s; staying loaded to avoid a crash");
+        return 0;
+    }
     CloseHandle(g_instance);              // a new copy may be injected from here on
     FreeLibraryAndExitThread(g_hInst, 0);
     return 0;
