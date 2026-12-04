@@ -210,12 +210,15 @@ namespace Menu {
         ImGui::SliderFloat("Hit chance", &g_cfg.rage_hitchance, 0.f, 100.f, "%.0f%%");
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Autofire waits until this share of the weapon's spread hits the target. 0 = off.");
+        ImGui::SetNextItemWidth(160.f);
+        ImGui::Combo("Auto-stop", &g_cfg.rage_autostop, Ragebot::kStopNames);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Stops you when running is what holds the shot back. Quick: just slow enough to be accurate. Full: to a standstill.");
         ImGui::TextDisabled("Visible points only for now: no autowall yet.");
         ImGui::EndDisabled();
 
         ComingSoon("Planned");
         ImGui::BulletText("Autowall / minimum damage");
-        ImGui::BulletText("Auto-stop");
     }
 
     // ---- Legit (current aimbot) ----

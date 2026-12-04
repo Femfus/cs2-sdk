@@ -243,7 +243,11 @@ namespace UserCmd {
         // held to the mapped start state, then at each of the player's key steps to the mapped
         // new state. Step objects come from the replaced key steps and the list's spare ones; if
         // they run out the rest is dropped and the next tick's when = 0 steps catch up.
-        inline void RemapKeys(uintptr_t c, CBaseUserCmdPB* base, const Rot& r) {
+        //
+        // forced >= 0 (Cmd::SetMoveKeys, ragebot auto-stop): the keys are held all tick, whatever
+        // key steps the list has: every key step is replaced, and only the when = 0 change from
+        // the previous command's keys to the mapped forced keys is sent.
+        inline void RemapKeys(uintptr_t c, CBaseUserCmdPB* base, const Rot& r, int64_t forced = -1) {
             uint64_t* value   = Value(c);
             uint64_t* changed = Changed(c);
             uint64_t rawEnd   = *value & kMoveKeys;
@@ -271,7 +275,7 @@ namespace UserCmd {
                     if (!(cur & k) && (target & k) && ne < kMaxSteps) ev[ne++] = { k, true, when };
                 cur = target;
             };
-            uint64_t state = RawStartKeys(base, rawEnd);
+            uint64_t state = forced >= 0 ? ((uint64_t)forced & kMoveKeys) : RawStartKeys(base, rawEnd);
             emit(MapState(r, state), 0.f);
 
             CSubtickMoveStep* keep[kMaxSteps]; int nk = 0;    // steps kept as they are
@@ -282,8 +286,10 @@ namespace UserCmd {
                 // nothing left but its time (a mouse step after StripViewDeltas): reusable
                 if (!(st->has_bits & ~CSUBTICKMOVESTEP_BITS_WHEN)) { pool[np++] = st; continue; }
                 if (!IsKeyStep(st)) { keep[nk++] = st; continue; }
-                state = st->pressed ? (state | st->button) : (state & ~st->button);
-                emit(MapState(r, state), st->when);
+                if (forced < 0) {
+                    state = st->pressed ? (state | st->button) : (state & ~st->button);
+                    emit(MapState(r, state), st->when);
+                }
                 constexpr uint32_t kAnalog = CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA;
                 if (st->has_bits & kAnalog) {
                     // also carries an analog change: keep that part (rotated by FixMovement), drop the key
@@ -340,7 +346,7 @@ namespace UserCmd {
         // carry over from the previous command's frame); jitter is fine. (tests/run.py
         // antiaim checks this.) The player standing still with yaw Backward was a different
         // bug: fake angles leaking into the camera, see AntiAim::RestoreView.
-        inline void FixMovement(uintptr_t c, CBaseUserCmdPB* base, float realYaw, float sentYaw) {
+        inline void FixMovement(uintptr_t c, CBaseUserCmdPB* base, float realYaw, float sentYaw, int64_t forced = -1) {
             float delta = (sentYaw - realYaw) * (3.14159265f / 180.f);
             Rot r{ cosf(delta), sinf(delta) };
 
@@ -349,7 +355,7 @@ namespace UserCmd {
             base->leftmove    = (nl > 1.f) ? 1.f : (nl < -1.f ? -1.f : nl);
             base->has_bits |= CBASEUSERCMDPB_BITS_FORWARDMOVE | CBASEUSERCMDPB_BITS_LEFTMOVE;
 
-            RemapKeys(c, base, r);
+            RemapKeys(c, base, r, forced);
 
             // analog deltas of the remaining steps
             int n = base->subtick_moves.current_size;
@@ -366,6 +372,43 @@ namespace UserCmd {
                 }
             }
         }
+
+        // The command moves with `keys` held for the whole tick (Cmd::SetMoveKeys). What a
+        // tick moves with is the previous command's end state plus this command's key steps
+        // (the base forward / left only become the next tick's start), so: the player's key
+        // steps and analog deltas are dropped, value / changed say `keys` (changed against the
+        // keys the previous command left held, read before anything is edited), forward /
+        // left match them, and RemapKeys (no rotation, forced) adds the when = 0 steps from the
+        // previous keys to `keys`, releases first. A later FixMovement / SyncKeys on the same
+        // command keeps them (Cmd::heldKeys).
+        inline void ForceKeys(uintptr_t c, CBaseUserCmdPB* base, uint64_t keys, float forward, float left) {
+            keys &= kMoveKeys;
+            uint64_t prevSent = PrevSentKeys(c);
+            auto& f = base->subtick_moves;
+            int n = f.current_size;
+            if (f.rep && n > 0 && n <= kMaxSteps) {
+                constexpr uint32_t kAnalog = CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA;
+                for (int i = 0; i < n; ++i) {
+                    CSubtickMoveStep* st = f.rep->elements[i];
+                    if (!st) continue;
+                    if (IsKeyStep(st)) {
+                        st->has_bits &= ~(CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED);
+                        st->button = 0; st->pressed = false;
+                    }
+                    if (st->has_bits & kAnalog) {
+                        st->has_bits &= ~kAnalog;
+                        st->analog_forward_delta = st->analog_left_delta = 0.f;
+                    }
+                }
+            }
+            // value says `keys`, changed keeps "previous ^ value" so RemapKeys reads prevSent back
+            *Value(c)   = (*Value(c)   & ~kMoveKeys) | keys;
+            *Changed(c) = (*Changed(c) & ~kMoveKeys) | (prevSent ^ keys);
+            base->forwardmove = forward;
+            base->leftmove    = left;
+            base->has_bits |= CBASEUSERCMDPB_BITS_FORWARDMOVE | CBASEUSERCMDPB_BITS_LEFTMOVE;
+            RemapKeys(c, base, Rot{ 1.f, 0.f }, (int64_t)keys);
+        }
     }
 
     // SetViewAngles flags
@@ -380,6 +423,7 @@ namespace UserCmd {
         void* input = nullptr;          // CCSGOInput
         void* cmd   = nullptr;          // CUserCmd
         volatile bool dirty = false;    // edited since the last CRC refresh (set before the first write)
+        int64_t heldKeys = -1;          // SetMoveKeys on this call: the movement keys held all tick (-1 = the player's)
 
         bool Ok() const { return input && cmd; }
         uintptr_t C() const { return reinterpret_cast<uintptr_t>(cmd); }
@@ -636,7 +680,24 @@ namespace UserCmd {
                 CBaseUserCmdPB* base = Raw::Base(c);
                 if (!base) return false;
                 Touch();
-                Raw::FixMovement(c, base, realYaw, sentYaw);
+                Raw::FixMovement(c, base, realYaw, sentYaw, heldKeys);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        // Replaces the player's movement for this tick: `keys` (movement key bits) held from
+        // the start of the tick, forward / left (-1..1) to match, relative to the command's
+        // current view yaw (Raw::ForceKeys). Call before anything else edits value / changed
+        // of the movement keys; FixMovement / SyncKeys afterwards keep the keys. The next
+        // command nobody forces gets the player's own keys back through SyncKeys.
+        bool SetMoveKeys(uint64_t keys, float forward, float left) {
+            if (!cmd) return false;
+            __try {
+                uintptr_t c = C();
+                CBaseUserCmdPB* base = Raw::Base(c);
+                if (!base) return false;
+                Touch();
+                heldKeys = (int64_t)(keys & kMoveKeys);
+                Raw::ForceKeys(c, base, keys, forward, left);
                 return true;
             } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }

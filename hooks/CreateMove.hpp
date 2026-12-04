@@ -58,6 +58,7 @@ namespace CreateMove {
         ctx.Build(input, cmd, (Movement::g_active && Input::Focused()) || Tests::Active(), s_lastTick);
         AntiAim::FixStaleCmd(ctx);   // command started from the last fake angles
         Tests::PreCmd(ctx);          // keys a test run holds, before any feature reads the command
+        Tests::ApplyMove(ctx);       // movement a test run simulates, before Movement / Ragebot
 
         // Post-original: edit the finished command (buttons, angles, movement) through
         // ctx.cmd; the CRC is refreshed once at the end (ctx.cmd.Finish).

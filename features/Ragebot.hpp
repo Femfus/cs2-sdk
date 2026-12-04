@@ -13,7 +13,8 @@
 #include "EntityList.hpp"
 #include "EntityCache.hpp"
 #include "Skeleton.hpp"
-#include "AntiAim.hpp"          // SaveFake, g_stop
+#include "AntiAim.hpp"          // SaveFake, g_stop, m_MoveType
+#include "Movement.hpp"         // OnGround, m_vecAbsVelocity (auto-stop)
 #include "Aimbot.hpp"           // CalcAngle, FOVDist, Clamp
 #include "../engine/UserCmd.hpp"
 #include "../engine/TickContext.hpp"
@@ -76,6 +77,10 @@
 //   Hit chance adds no traces: up to kHcSamples ray-capsule tests against the capsules
 //   near the aim line, only on ticks the weapon can fire (estimated 5-30 us).
 //
+//   4. Auto-stop (rage_autostop, "auto-stop" below): when a shot is held back by the hit
+//      chance only because running makes the gun inaccurate, the command stops the player
+//      (counter-strafe, then no input) until the weapon is accurate, then fires.
+//
 // Hook points: PointDamageOk (autowall / minimum damage, not written yet) and
 // HitChanceOk (spread simulation against the target's hitbox capsules, below).
 namespace Ragebot {
@@ -87,6 +92,9 @@ namespace Ragebot {
     enum Hitbox : int { HbHead = 0, HbNeck, HbChest, HbStomach, HbPelvis, HbArms, HbLegs, HbCount };
     inline const char* kHitboxNames[HbCount] = { "Head", "Neck", "Chest", "Stomach", "Pelvis", "Arms", "Legs" };
     constexpr int kAllHitboxes = (1 << HbCount) - 1;
+
+    enum Stop : int { StopOff = 0, StopQuick, StopFull, StopCount };
+    inline const char* kStopNames = "Off\0Quick\0Full\0";
 
     // activation key choices: 0 = always while enabled
     inline const int   kKeyCodes[] = { 0, VK_XBUTTON1, VK_XBUTTON2, VK_SHIFT, VK_MENU, VK_LBUTTON };
@@ -110,6 +118,7 @@ namespace Ragebot {
     inline uintptr_t m_bGunGameImmunity       = 0;   // C_CSPlayerPawn, bool (spawn protection)
     inline uintptr_t m_weaponMode             = 0;   // C_CSWeaponBase, int32 (0 primary, 1 secondary)
     inline uintptr_t m_flRecoilIndex          = 0;   // C_CSWeaponBase, float
+    inline uintptr_t m_flMaxSpeed             = 0;   // CCSWeaponBaseVData, CFiringModeFloat (2 floats, by m_weaponMode)
 
     // Hit chance: the weapon's own spread getters, as virtual calls. Found at load from
     // the client's fire code, which reads them right before FX_FireBullets (client+0x80366B
@@ -127,6 +136,7 @@ namespace Ragebot {
         "48 8B 06 48 8B CE FF 90 ? ? ? ? 48 8B 06 45 33 C0 33 D2 48 8B CE 0F 28 F8 FF 90 ? ? ? ?";
     inline uint32_t  o_getSpread     = 0;     // vtable byte offsets (0xBD0 / 0xCF8 in build 2000951)
     inline uint32_t  o_getInaccuracy = 0;
+    inline bool      g_stopFail      = false; // auto-stop can't work in this build: off (fail closed)
 
     inline uintptr_t FindField(const char* const* classes, int n, const char* field) {
         for (int i = 0; i < n; ++i) {
@@ -171,6 +181,19 @@ namespace Ragebot {
             o_getSpread = s; o_getInaccuracy = i;
             Log::Ok("[ragebot] GetSpread vtable+0x%X GetInaccuracy vtable+0x%X", s, i);
         }
+
+        // Auto-stop needs GetInaccuracy (its movement term) and the weapon's max speed
+        // (GetMaxSpeed = vdata->m_flMaxSpeed[m_weaponMode]). GetMaxSpeed's vtable slot is
+        // read from GetInaccuracy's own call to it and checked against these fields on the
+        // first weapon (MaxSpeedFn). Anything missing: auto-stop off, one line.
+        int32_t ms = Schema::Offset("CCSWeaponBaseVData", "m_flMaxSpeed");
+        m_flMaxSpeed = (ms > 0 && ms < 0x10000) ? (uintptr_t)ms : 0;
+        const char* why = !o_getInaccuracy ? "GetInaccuracy not found"
+                        : !m_flMaxSpeed    ? "CCSWeaponBaseVData::m_flMaxSpeed not in the schema" : nullptr;
+        g_stopFail = why != nullptr;
+        if (why) Log::Warn("[ragebot] auto-stop off: %s", why);
+        else     Log::Ok("[ragebot] auto-stop: CCSWeaponBaseVData::m_flMaxSpeed = 0x%X (GetMaxSpeed checked on the first weapon)",
+                         (unsigned)m_flMaxSpeed);
     }
 
     // ---- debug (read by Debug::Tick / the debug draw) ----
@@ -392,10 +415,13 @@ namespace Ragebot {
         return true;
     }
 
-    inline bool CallGettersSeh(uintptr_t fSpread, uintptr_t fInacc, uintptr_t weapon, float& spread, float& inacc) {
+    // GetInaccuracy(this, float* outMove, float* outAir): when given, the movement and air
+    // terms of the sum are written there (client+0x80C025: movss [rdx], move term).
+    inline bool CallGettersSeh(uintptr_t fSpread, uintptr_t fInacc, uintptr_t weapon, float& spread, float& inacc,
+                               float* move = nullptr, float* air = nullptr) {
         __try {
             spread = reinterpret_cast<tGetSpread>(fSpread)(reinterpret_cast<void*>(weapon));
-            inacc  = reinterpret_cast<tGetInaccuracy>(fInacc)(reinterpret_cast<void*>(weapon), nullptr, nullptr);
+            inacc  = reinterpret_cast<tGetInaccuracy>(fInacc)(reinterpret_cast<void*>(weapon), move, air);
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return false;
@@ -439,28 +465,11 @@ namespace Ragebot {
 
     inline bool g_hcFailLogged = false;
 
-    // True when at least rage_hitchance % of the simulated bullets fired at `angles` from
-    // `eye` hit the target's hitbox capsules. True (fail open, logged once) when the
-    // getters are unavailable; 0 % in the config = off. full = test every sample (no early
-    // out) so g_hc is the exact percentage: the shot log uses that.
-    inline bool HitChanceOk(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles, bool full = false) {
-        float want = full ? 100.f : g_cfg.rage_hitchance;
-        if (!(want > 0.f)) { g_hc = -1; return true; }
-        uintptr_t fSpread = 0, fInacc = 0;
-        float spread = 0.f, inacc = 0.f;
-        if (!HcGetters(weapon, fSpread, fInacc) || !CallGettersSeh(fSpread, fInacc, weapon, spread, inacc) ||
-            !std::isfinite(spread) || !std::isfinite(inacc) || spread < 0.f || inacc < 0.f || spread > 1.f) {
-            if (!g_hcFailLogged) {
-                g_hcFailLogged = true;
-                Log::Warn("[ragebot] hit chance: weapon spread unavailable, shots are not held back");
-            }
-            g_hc = -1;
-            return true;
-        }
-        if (inacc > 1.f) inacc = 1.f;   // FX_FireBullets: min(inaccuracy, 1)
-        g_hcSpread = spread; g_hcInacc = inacc;
+    // The simulation of HitChanceOk for a given spread and inaccuracy (0..1): true when at
+    // least `want` % of the samples hit the target's capsules; sets g_hc.
+    inline bool HitChanceWith(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles,
+                              float spread, float inacc, float want, bool full) {
         if (!g_hcTableReady) BuildHcTable();
-
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
         int n = Skeleton::HitboxPoints(target, caps, Skeleton::kMaxBoxes);
         if (n <= 0) { g_hc = -1; return true; }   // nothing to test against: the scan point was enough
@@ -517,6 +526,268 @@ namespace Ragebot {
         // debug: hits among the samples tested (the loop stops once the answer is known)
         g_hc = hits * 100 / tested;
         return hits >= need;
+    }
+
+    // True when at least rage_hitchance % of the simulated bullets fired at `angles` from
+    // `eye` hit the target's hitbox capsules. True (fail open, logged once) when the
+    // getters are unavailable; 0 % in the config = off. full = test every sample (no early
+    // out) so g_hc is the exact percentage: the shot log uses that.
+    inline bool HitChanceOk(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles, bool full = false) {
+        float want = full ? 100.f : g_cfg.rage_hitchance;
+        if (!(want > 0.f)) { g_hc = -1; return true; }
+        uintptr_t fSpread = 0, fInacc = 0;
+        float spread = 0.f, inacc = 0.f;
+        if (!HcGetters(weapon, fSpread, fInacc) || !CallGettersSeh(fSpread, fInacc, weapon, spread, inacc) ||
+            !std::isfinite(spread) || !std::isfinite(inacc) || spread < 0.f || inacc < 0.f || spread > 1.f) {
+            if (!g_hcFailLogged) {
+                g_hcFailLogged = true;
+                Log::Warn("[ragebot] hit chance: weapon spread unavailable, shots are not held back");
+            }
+            g_hc = -1;
+            return true;
+        }
+        if (inacc > 1.f) inacc = 1.f;   // FX_FireBullets: min(inaccuracy, 1)
+        g_hcSpread = spread; g_hcInacc = inacc;
+        return HitChanceWith(weapon, target, eye, angles, spread, inacc, want, full);
+    }
+
+    // ---- auto-stop ----
+    // (static analysis of build 2000951, notes with the T4 brief; all ground movement)
+    // Accuracy: GetInaccuracy = min(1, m_fAccuracyPenalty + move + air + turning), with
+    //   move = InaccuracyMove[mode] * f, f = RemapValClamped(speed2D, 0.34 V, 0.95 V, 0, 1)
+    //   (f^0.25 when not walking: steep right above the line), V = GetMaxSpeed() =
+    //   vdata->m_flMaxSpeed[m_weaponMode]. The move term is instant (no smoothing): the gun
+    //   is accurate as soon as speed2D <= 0.34 V, and inaccuracy - move is what it will be
+    //   once stopped. So the stop only starts when that would pass the hit chance.
+    // Physics (sv_accelerate 5.5, sv_friction 5.2, sv_stopspeed 80, 64 tick): full input
+    //   against the velocity (counter-strafe) gets every weapon under 0.34 V in 5 ticks,
+    //   friction alone takes 10-13; to a standstill 8-10 (counter, then no input once the
+    //   next counter tick would overshoot past zero by more than friction alone leaves).
+    //   sv_quantize_movement_input 1 rounds the input to -1/0/+1: 8 directions.
+    // Writing it (UserCmd::Cmd::SetMoveKeys): the keys are held from when = 0, the
+    //   player's own WASD is ignored while the stop lasts and comes back through SyncKeys
+    //   on the next tick nobody forces. Direction relative to the command's real view yaw;
+    //   the aim / anti-aim movement fix runs afterwards on top.
+    // Rules: on the ground only (not in the air, on a ladder, in noclip); a jump pressed on
+    //   this command wins (bhop); decided once per tick and applied on every call of it;
+    //   latched kStopLatch ticks so a target flickering out of view doesn't drop it; Quick
+    //   ends the latch with our shot; starts up to kStopEarly ticks before the weapon can
+    //   fire again.
+    constexpr int   kStopLatch   = 8;
+    constexpr int   kStopEarly   = 5;
+    constexpr float kQuickMargin = 1.5f;     // Quick stops this far under 0.34 V
+    constexpr float kFullGoal    = 1.f;      // Full: counter-strafe down to this speed
+    constexpr float kAccurate    = 0.34f;    // GetInaccuracy's RemapValClamped start
+    enum StopState : int { StopIdle = 0, StopCounter, StopHold };
+    inline const char* kStopStateNames[] = { "idle", "counter", "hold" };
+
+    inline uint32_t  o_getMaxSpeed = 0;      // vtable byte offset (0xBA0 in build 2000951), from GetInaccuracy's body
+    inline uintptr_t g_msVtable = 0, g_msBadVtable = 0;
+    inline bool      g_msBadLogged = false;
+
+    // ---- state + debug ----
+    inline bool          g_stopCan   = false;  // this tick: on the ground, no ladder / noclip, no jump press
+    inline bool          g_stopNow   = false;  // this tick's commands stop the player
+    inline int           g_stopLeft  = 0;      // latch: ticks left after this one
+    inline int           g_stopState = StopIdle;
+    inline float         g_stopWx = 0.f, g_stopWy = 0.f;   // counter direction (world, unit)
+    inline float         g_speed2D   = 0.f;    // local horizontal speed on the last decided tick
+    inline float         g_stopThr   = 0.f;    // 0.34 * the weapon's max speed (accuracy line)
+    inline float         g_stopVmax  = 0.f;
+    inline int           g_stopRun   = 0;      // ticks of the stop going on
+    inline volatile LONG g_stopTicks = 0;      // ticks the stop was applied
+
+    // GetMaxSpeed of this weapon's vtable, checked once per vtable: GetInaccuracy starts with
+    //   mov rax,[rdi] ; ... ; call [rax+X] ; movss xmm7,[rdi+m_fAccuracyPenalty]
+    // (FF 90 X, F3 0F 10 BF), X = GetMaxSpeed, whose body must read
+    //   movsxd rdx,[rcx+m_weaponMode] ... movss xmm0,[rax+rdx*4+m_flMaxSpeed]
+    // (48 63 91 / F3 0F 10 84 90 with the schema offsets). Anything else: no auto-stop for
+    // that weapon (logged once).
+    inline bool MaxSpeedFn(uintptr_t weapon, uintptr_t& fn) {
+        if (g_stopFail || !m_weaponMode || !m_flMaxSpeed) return false;
+        uintptr_t fSpread = 0, fInacc = 0;
+        if (!HcGetters(weapon, fSpread, fInacc)) return false;
+        uintptr_t vt = Read<uintptr_t>(weapon);
+        if (vt == g_msVtable) { fn = Read<uintptr_t>(vt + o_getMaxSpeed); return fn != 0; }
+        if (vt == g_msBadVtable) return false;
+        uint32_t off = 0;
+        if (Pattern::InCode("client.dll", fInacc + 0x108)) {
+            for (int i = 0; i < 0x100; ++i) {
+                if (Read<uint8_t>(fInacc + i) == 0xFF && Read<uint8_t>(fInacc + i + 1) == 0x90 &&
+                    Read<uint32_t>(fInacc + i + 6) == 0xBF100FF3u) { off = Read<uint32_t>(fInacc + i + 2); break; }
+            }
+        }
+        bool ok = off >= 0x400 && off < 0x2000 && !(off & 7) && (!o_getMaxSpeed || off == o_getMaxSpeed);
+        uintptr_t f = ok ? Read<uintptr_t>(vt + off) : 0;
+        ok = ok && Pattern::InCode("client.dll", f) && Pattern::InCode("client.dll", f + 0x48);
+        bool readsMode = false, readsSpeed = false;
+        for (int i = 0; ok && i < 0x40; ++i) {
+            if (Read<uint8_t>(f + i) == 0x48 && Read<uint8_t>(f + i + 1) == 0x63 && Read<uint8_t>(f + i + 2) == 0x91 &&
+                Read<uint32_t>(f + i + 3) == (uint32_t)m_weaponMode) readsMode = true;
+            if (Read<uint32_t>(f + i) == 0x84100FF3u && Read<uint8_t>(f + i + 4) == 0x90 &&
+                Read<uint32_t>(f + i + 5) == (uint32_t)m_flMaxSpeed) readsSpeed = true;
+        }
+        if (!ok || !readsMode || !readsSpeed) {
+            g_msBadVtable = vt;
+            if (!g_msBadLogged) {
+                g_msBadLogged = true;
+                Log::Warn("[ragebot] auto-stop: weapon vtable client+0x%llX: GetMaxSpeed check failed (slot 0x%X), auto-stop off for it",
+                          (unsigned long long)(vt - Offsets::ClientBase()), off);
+            }
+            return false;
+        }
+        if (!o_getMaxSpeed)
+            Log::Ok("[ragebot] auto-stop: GetMaxSpeed vtable+0x%X (reads m_flMaxSpeed[m_weaponMode])", off);
+        o_getMaxSpeed = off;
+        g_msVtable = vt;
+        fn = f;
+        return true;
+    }
+
+    using tGetMaxSpeed = float(__fastcall*)(void* weapon);
+    inline bool CallMaxSpeedSeh(uintptr_t fn, uintptr_t weapon, float& out) {
+        __try { out = reinterpret_cast<tGetMaxSpeed>(fn)(reinterpret_cast<void*>(weapon)); return true; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    inline bool MaxSpeed(uintptr_t weapon, float& out) {
+        uintptr_t fn = 0;
+        float v = 0.f;
+        if (!weapon || !MaxSpeedFn(weapon, fn) || !CallMaxSpeedSeh(fn, weapon, v)) return false;
+        if (!std::isfinite(v) || v < 1.f || v > 1000.f) return false;
+        out = v;
+        return true;
+    }
+
+    // Can the weapon fire within kStopEarly ticks (clip, not reloading, next attack tick)?
+    inline bool FireSoon(uintptr_t ctrl, uintptr_t weapon) {
+        if (!weapon) return false;
+        if (m_iClip1 && Read<int32_t>(weapon + m_iClip1) <= 0) return false;
+        if (m_bInReload && Read<bool>(weapon + m_bInReload)) return false;
+        if (!m_nNextPrimaryAttackTick || !m_nTickBase || !ctrl) return true;
+        int next = Read<int32_t>(weapon + m_nNextPrimaryAttackTick);
+        int base = (int)Read<uint32_t>(ctrl + m_nTickBase);
+        return next - base <= kStopEarly;
+    }
+
+    // Horizontal speed along the current direction after one tick (negative = turned
+    // around): friction (control speed = max(speed, sv_stopspeed)), then, with counter,
+    // full input against the velocity (the game's WalkMove: Friction, Accelerate, clamp).
+    inline float PredictSpeed(float sp, float vmax, bool counter) {
+        const float dt = 1.f / 64.f, accel = 5.5f, friction = 5.2f, stopspeed = 80.f;
+        float wish = vmax < 260.f ? vmax : 260.f;
+        float drop = (sp > stopspeed ? sp : stopspeed) * friction * dt;
+        float ns = sp - drop, left = 0.f;
+        if (ns < 0.f) { left = -ns; ns = 0.f; }
+        if (counter) {
+            float add  = wish + ns;   // wish speed minus the (negative) speed along the wish direction
+            float rate = accel * (wish > 250.f ? wish : 250.f) * (vmax < 250.f ? vmax / 250.f : 1.f) - left / dt;
+            if (rate > 0.f) ns -= (rate * dt < add ? rate * dt : add);
+        }
+        if (ns > wish) ns = wish; else if (ns < -wish) ns = -wish;
+        return ns;
+    }
+
+    // Start of a tick's decision (rage_autostop on): speed, and whether a stop may run.
+    inline void StopPre(TickContext& ctx) {
+        Vector3 v = Read<Vector3>(ctx.pawn + Movement::m_vecAbsVelocity);
+        float sp = sqrtf(v.x * v.x + v.y * v.y);
+        g_speed2D = std::isfinite(sp) ? sp : 0.f;
+        uint8_t mt = Read<uint8_t>(ctx.pawn + AntiAim::m_MoveType);
+        bool moveOk = mt != AntiAim::MOVETYPE_NOCLIP && mt != AntiAim::MOVETYPE_OBSERVER && mt != AntiAim::MOVETYPE_LADDER;
+        // a jump this command presses (bhop or the player): value + changed, or a press step
+        uint64_t b = ctx.cmd.Buttons();
+        bool jump = ((b & UserCmd::IN_JUMP) && (ctx.cmd.ChangedMask() & UserCmd::IN_JUMP)) ||
+                    ctx.cmd.HasStep(UserCmd::IN_JUMP, true);
+        g_stopCan = Movement::OnGround(ctx.pawn) && moveOk && !jump;
+    }
+
+    // Is the shot held back by the hit chance only because of running? True when the
+    // weapon's movement inaccuracy is > 0 and the hit chance passes without it (and fails
+    // with it). hcFailed: HitChanceOk already said no on this tick.
+    inline bool StopWanted(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& bullet, bool hcFailed) {
+        if (!g_stopCan || g_stopFail) return false;
+        float want = g_cfg.rage_hitchance;
+        if (!(want > 0.f)) return false;   // hit chance off: nothing is held back
+        float vmax = 0.f;
+        if (!MaxSpeed(weapon, vmax)) return false;
+        g_stopVmax = vmax; g_stopThr = kAccurate * vmax;
+        if (g_speed2D <= g_stopThr) return false;
+        uintptr_t fSpread = 0, fInacc = 0;
+        float spread = 0.f, inacc = 0.f, move = 0.f, air = 0.f;
+        if (!HcGetters(weapon, fSpread, fInacc) || !CallGettersSeh(fSpread, fInacc, weapon, spread, inacc, &move, &air) ||
+            !std::isfinite(spread) || !std::isfinite(inacc) || !std::isfinite(move) ||
+            spread < 0.f || spread > 1.f || inacc < 0.f || !(move > 0.f))
+            return false;
+        float still = inacc - move;
+        if (still < 0.f) still = 0.f;
+        if (inacc > 1.f) inacc = 1.f;
+        if (still > 1.f) still = 1.f;
+        // the debug / shot-log values stay those of the real check
+        int hcSave = g_hc; float spSave = g_hcSpread, inSave = g_hcInacc;
+        bool nowOk = !hcFailed && HitChanceWith(weapon, target, eye, bullet, spread, inacc, want, false);
+        bool stillOk = !nowOk && HitChanceWith(weapon, target, eye, bullet, spread, still, want, false);
+        g_hc = hcSave; g_hcSpread = spSave; g_hcInacc = inSave;
+        return stillOk;
+    }
+
+    inline void StopEnd() {
+        if (g_stopNow || g_stopRun)
+            Log::Info("[ragebot] auto-stop end after %d ticks: speed %.1f thr %.1f", g_stopRun, g_speed2D, g_stopThr);
+        g_stopNow = false; g_stopLeft = 0; g_stopState = StopIdle; g_stopRun = 0;
+    }
+
+    // Once per tick, after the shot decision. eligible: rage key, gun, trace (the scan ran).
+    inline void StopDecide(TickContext& ctx, bool eligible, bool wanted, bool shot) {
+        int mode = g_cfg.rage_autostop;
+        if (mode <= StopOff || mode >= StopCount || g_stopFail || !eligible || !g_stopCan) { StopEnd(); return; }
+        if (wanted) g_stopLeft = kStopLatch;
+        if (g_stopLeft <= 0) { StopEnd(); return; }
+        if (shot && mode == StopQuick) g_stopLeft = 0;   // this tick still stops; the player's keys from the next
+        else --g_stopLeft;
+
+        float vmax = 0.f;
+        if (MaxSpeed(ctx.weapon, vmax)) { g_stopVmax = vmax; g_stopThr = kAccurate * vmax; }
+        float goal = mode == StopQuick ? g_stopThr - kQuickMargin : kFullGoal;
+        float sp = g_speed2D;
+        bool counter = false;
+        if (g_stopVmax > 0.f && sp > goal && sp > 0.1f) {
+            // full input against the velocity, unless no input leaves less speed (overshoot)
+            float pc = PredictSpeed(sp, g_stopVmax, true), pz = PredictSpeed(sp, g_stopVmax, false);
+            counter = fabsf(pc) < fabsf(pz);
+        }
+        if (counter) {
+            Vector3 v = Read<Vector3>(ctx.pawn + Movement::m_vecAbsVelocity);
+            float l = sqrtf(v.x * v.x + v.y * v.y);
+            if (l > 0.1f && std::isfinite(l)) { g_stopWx = -v.x / l; g_stopWy = -v.y / l; }
+            else counter = false;
+        }
+        if (!g_stopNow)
+            Log::Info("[ragebot] auto-stop (%s) start: speed %.1f thr %.1f max %.0f",
+                      mode == StopQuick ? "quick" : "full", sp, g_stopThr, g_stopVmax);
+        g_stopNow = true;
+        g_stopState = counter ? StopCounter : StopHold;
+        ++g_stopRun;
+        InterlockedIncrement(&g_stopTicks);
+    }
+
+    // Every call of a stopping tick, before the aim: the keys against the velocity (or
+    // none), relative to the command's view yaw (the real one: nothing has turned it yet).
+    inline void StopApply(TickContext& ctx) {
+        uint64_t keys = 0;
+        float fwd = 0.f, left = 0.f;
+        if (g_stopState == StopCounter) {
+            Vector3 a;
+            float yaw = ctx.cmd.ViewAngles(a) ? a.y : ctx.view.y;
+            float r = yaw * 0.017453292f, c = cosf(r), s = sinf(r);
+            float wf =  g_stopWx * c + g_stopWy * s;    // along forward (cos, sin)
+            float wl = -g_stopWx * s + g_stopWy * c;    // along left (-sin, cos)
+            const float k = 0.38268343f;                // sin 22.5 deg: 8 directions
+            if (wf > k)       { keys |= UserCmd::IN_FORWARD;   fwd  =  1.f; }
+            else if (wf < -k) { keys |= UserCmd::IN_BACK;      fwd  = -1.f; }
+            if (wl > k)       { keys |= UserCmd::IN_MOVELEFT;  left =  1.f; }
+            else if (wl < -k) { keys |= UserCmd::IN_MOVERIGHT; left = -1.f; }
+        }
+        ctx.cmd.SetMoveKeys(keys, fwd, left);
     }
 
     // ---- candidates ----
@@ -672,6 +943,7 @@ namespace Ragebot {
         g_tick = -1; g_pressNow = g_pressPrev = g_scopeNow = g_scopePrev = false;
         g_aimNow = false; g_target = 0; g_scopeWait = 0;
         g_cur = {}; g_sticky = {};
+        StopEnd();
     }
 
     // Called from hkCreateMove after the original, before anti-aim. Returns true if the
@@ -702,7 +974,11 @@ namespace Ragebot {
 
             uintptr_t weapon = ctx.weapon;
             int def = ctx.weaponDef;
+            bool stopOn = g_cfg.rage_autostop != StopOff && !g_stopFail;
+            bool eligible = false, stopWanted = false, shot = false;
             if (KeyActive() && IsGunDef(def) && Trace::Ok()) {
+                eligible = true;
+                if (stopOn) StopPre(ctx);
                 const Vector3& eye  = ctx.eye;
                 const Vector3& view = ctx.view;
                 int traces = 0, reused = 0;
@@ -733,6 +1009,7 @@ namespace Ragebot {
                             Vector3 bullet = ang + punch;   // where the bullet really goes (before spread)
                             if (HitChanceOk(weapon, r.pawn, eye, bullet)) {
                                 g_pressNow = true;
+                                shot = true;
                                 g_lastShotSlot = r.slot;
                                 InterlockedIncrement(&g_shots);
                                 g_shot = { tick, def, r.slot, r.pawn, r.hitbox, r.index, eye, r.point, ang, punch,
@@ -740,14 +1017,22 @@ namespace Ragebot {
                                 InterlockedIncrement(&g_shotSeq);
                             } else {
                                 InterlockedIncrement(&g_hcHeld);
+                                // hook point: held back by the hit chance; stop if running is why
+                                if (stopOn) stopWanted = StopWanted(weapon, r.pawn, eye, bullet, true);
                             }
+                        } else if (stopOn && g_cfg.rage_autofire && FireSoon(ctx.controller, weapon)) {
+                            // can't fire yet but will within kStopEarly ticks: stop in time for it
+                            stopWanted = StopWanted(weapon, r.pawn, eye, ang + punch, false);
                         }
                     }
                 }
             }
+            if (stopOn || g_stopNow) StopDecide(ctx, eligible, stopWanted, shot);
         }
 
         // ---- every call on this command: apply the decision ----
+        // auto-stop first: the movement keys, before the aim's movement fix rotates them
+        if (g_stopNow) StopApply(ctx);
         // (press / release: value, changed and a step at when = 0, deduplicated, onto a
         // button-less step when no spare object is left: UserCmd::Cmd::Button)
         if (g_scopeNow)                   cmd.Press(UserCmd::IN_ATTACK2);

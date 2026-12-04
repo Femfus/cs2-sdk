@@ -71,6 +71,7 @@ struct Config {
     bool  rage_team_check   = true;
     float rage_hitchance    = 60.f;   // % of simulated bullets that must hit the target, 0 = off
     bool  rage_rcs          = true;   // aim minus the aim punch (recoil compensation)
+    int   rage_autostop     = 1;      // Ragebot::Stop (0 off, 1 quick, 2 full)
 
     // ---- Clan tag ----
     bool  clantag_enabled   = false;
