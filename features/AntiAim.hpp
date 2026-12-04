@@ -283,6 +283,16 @@ namespace AntiAim {
         return true;
     }
 
+    // The command's tick number, or -1 if it can't be read.
+    inline int CmdTickSeh(void* cmd) {
+        __try {
+            auto* base = *reinterpret_cast<CBaseUserCmdPB**>(reinterpret_cast<uintptr_t>(cmd) + kCmdBase);
+            return base ? base->client_tick : -1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return -1;
+        }
+    }
+
     // Called from hkCreateMove after the original.
     inline void Run(void* input, void* cmd) {
         g_active = false;
@@ -307,19 +317,28 @@ namespace AntiAim {
         }
 
         // ---- yaw (offset from the real view yaw) ----
+        // Jitter and spin step once per tick. Run is called on every CreateMove call, and
+        // there are several per tick (one per frame); stepping per call made the spin
+        // speed scale with the frame rate (measured: 100 deg/tick at 400 fps, 40 at 64
+        // fps, set to 20) and froze jitter on one side when a tick had an even number of
+        // calls (64 fps: +20 on every tick).
         static bool  s_flip = false;
         static float s_spin = 0.f;
+        static int   s_tick = -1;
+        int  tick    = CmdTickSeh(cmd);
+        bool newTick = tick != s_tick;
+        s_tick = tick;
         float yawOff = 0.f;
         switch (g_cfg.aa_yaw) {
             case YawBackward:
                 yawOff = 180.f + g_cfg.aa_yaw_offset;
                 break;
             case YawJitter:
-                s_flip = !s_flip;
+                if (newTick) s_flip = !s_flip;
                 yawOff = 180.f + g_cfg.aa_yaw_offset + (s_flip ? g_cfg.aa_jitter : -g_cfg.aa_jitter) * 0.5f;
                 break;
             case YawSpin:
-                s_spin = Normalize(s_spin + g_cfg.aa_spin_speed);
+                if (newTick) s_spin = Normalize(s_spin + g_cfg.aa_spin_speed);
                 yawOff = s_spin;
                 break;
             default:
