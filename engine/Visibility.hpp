@@ -7,28 +7,49 @@
 #include "../math/Vector.hpp"
 #include "../features/EntityList.hpp"
 #include "../features/EntityCache.hpp"
+#include "../features/Skeleton.hpp"
 #include "Trace.hpp"
 
-// Per-player line-of-sight, computed on the game thread and read anywhere.
+// Per-player line-of-sight, computed on the game thread and read anywhere (ROADMAP R5).
 //
-// Update() runs once per CreateMove tick. For each player the entity cache published, it
-// traces from the local eye to the target's eye and to the middle of the body, using the
-// game's own bullet-trace mask. A point counts as visible when nothing blocks the line
-// more than kToleranceUnits before the point: if the mask also stops on player hulls,
-// the trace ends on the target's own body just short of the point and still passes.
+// Update() runs from the CreateMove hook. For each player a feature needs, it traces from
+// the local eye to the centre of one hitbox per body part (head, chest, stomach, legs,
+// arms; from the model's hitbox set, see Skeleton::HitboxPoints) with the game's own
+// bullet-trace mask. A point is visible when the trace stops on the target pawn itself
+// (the hit entity in the trace result) or reaches the point without hitting anything.
+// Anything else in the way, a wall or another player, makes it hidden.
 //
-// Results carry the pawn and a timestamp; Get() returns Unknown for anything stale, so a
-// slot reused by another player or a dead local player never shows old data.
+// The parts are traced in priority order and the first visible one ends it: the result
+// says "head visible", or "head hidden, chest visible", ... or "all hidden". So the mask
+// has at most one bit set, and the parts after it were not traced. That is what the
+// aimbot needs (the best visible part) and keeps the cost down: a player in the open
+// costs 1 trace, one fully behind a wall 7 (a trace is about 10 us).
+// CreateMove runs every frame plus every tick, far more often than needed, so a player
+// is re-traced at most every kRefreshMs, and one call starts no new player once it has
+// used kTraceBudget traces; the next call carries on from that player (round robin).
+//
+// If the hit entity offset was not found at injection (Trace::HasHitEntity), a point
+// counts as visible when nothing is hit more than kToleranceUnits before it (the old rule).
+//
+// Results carry the pawn and a timestamp; Get()/Mask() return Unknown / -1 for anything
+// stale, so a slot reused by another player or a dead local player never shows old data.
 namespace Visibility {
 
     enum class State : uint8_t { Unknown, Visible, Hidden };
 
+    // Body parts, in trace order. Hitbox group ids in the model: head 1, chest 2,
+    // stomach 3, left arm 4, right arm 5, left leg 6, right leg 7 (neck 8 is not used).
+    enum Part { Head, Chest, Stomach, LegL, LegR, ArmL, ArmR, PartCount };
+    constexpr uint8_t Bit(int part) { return (uint8_t)(1u << part); }
+
     constexpr float     kToleranceUnits = 24.f;
     constexpr ULONGLONG kMaxAgeMs       = 250;
+    constexpr ULONGLONG kRefreshMs      = 30;   // about two 64-tick intervals
+    constexpr int       kTraceBudget    = 6;    // per call; the last player may run past it (up to 7 traces)
 
     struct Slot {
         std::atomic<uintptr_t> pawn{ 0 };
-        std::atomic<uint8_t>   visible{ 0 };
+        std::atomic<uint8_t>   mask{ 0 };    // Bit(part) of the first visible part, 0 = hidden
         std::atomic<ULONGLONG> when{ 0 };
     };
     inline Slot g_slots[65];
@@ -51,10 +72,63 @@ namespace Visibility {
         return g_cfg.aimbot_enabled && g_cfg.aimbot_vis_only && !g_cfg.aimbot_team_check;
     }
 
-    inline bool PointVisible(uintptr_t local, const Vector3& eye, const Vector3& p) {
-        float frac = Trace::Fraction(local, eye, p, Trace::kMaskShot, 3, 0.f);
+    inline int PartOfGroup(int group) {
+        switch (group) {
+            case 1: return Head;  case 2: return Chest; case 3: return Stomach;
+            case 4: return ArmL;  case 5: return ArmR;
+            case 6: return LegL;  case 7: return LegR;
+            default: return -1;
+        }
+    }
+
+    // World-space point per body part: the centre of the part's thickest hitbox capsule
+    // (head_0, spine_1, pelvis, leg_upper, arm_upper on the current agent models).
+    // Returns a mask of the parts filled in. Without hitboxes: the eye and 55% of the
+    // height, as head and chest.
+    inline uint8_t PartPoints(uintptr_t pawn, Vector3 out[PartCount]) {
+        Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+        int n = Skeleton::HitboxPoints(pawn, caps, Skeleton::kMaxBoxes);
+        float best[PartCount] = {};
+        uint8_t have = 0;
+        for (int i = 0; i < n; ++i) {
+            int part = PartOfGroup(caps[i].group);
+            if (part < 0 || ((have & Bit(part)) && caps[i].radius <= best[part])) continue;
+            Vector3 c = (caps[i].a + caps[i].b) * 0.5f;
+            if (c.IsZero() || !std::isfinite(c.x) || !std::isfinite(c.z)) continue;
+            out[part] = c; best[part] = caps[i].radius; have |= Bit(part);
+        }
+        if (!(have & (Bit(Head) | Bit(Chest)))) {
+            Vector3 origin = GetAbsOrigin(pawn);
+            if (origin.IsZero()) return 0;
+            Vector3 head = origin + Read<Vector3>(pawn + EO::m_vecViewOffset);
+            Vector3 mid  = origin; mid.z += (head.z - origin.z) * 0.55f;
+            out[Head] = head; out[Chest] = mid;
+            have = Bit(Head) | Bit(Chest);
+        }
+        return have;
+    }
+
+    inline bool PointVisible(uintptr_t local, const Vector3& eye, const Vector3& p, uintptr_t pawn) {
+        uintptr_t hit = 0;
+        float frac = Trace::Ray(local, eye, p, Trace::kMaskShot, 3, 0.f, hit);
+        if (Trace::HasHitEntity())
+            return hit == pawn || frac >= 0.999f;
         float dist = (p - eye).Length();
         return (1.f - frac) * dist <= kToleranceUnits;
+    }
+
+    // Visible parts of one player (traces as described at the top).
+    inline uint8_t TracePlayer(uintptr_t local, const Vector3& eye, uintptr_t pawn, int& traces) {
+        Vector3 pts[PartCount];
+        uint8_t have = PartPoints(pawn, pts);
+        uint8_t mask = 0;
+        for (int k = 0; k < PartCount; ++k) {
+            if (!(have & Bit(k))) continue;
+            ++traces;
+            if (PointVisible(local, eye, pts[k], pawn)) { mask = Bit(k); break; }
+            if (!Trace::Ok()) return 0;
+        }
+        return mask;
     }
 
     // Game thread only (called from the CreateMove hook).
@@ -67,50 +141,55 @@ namespace Visibility {
         Vector3 eye = GetAbsOrigin(local) + Read<Vector3>(local + EO::m_vecViewOffset);
         if (eye.IsZero()) return;
 
-        // Each player is traced every other tick (alternating halves), so a tick costs half
-        // the traces while every result stays far younger than kMaxAgeMs (ROADMAP O2).
-        static unsigned s_parity = 0;
-        s_parity ^= 1;
         uint8_t localTeam = Read<uint8_t>(local + EO::m_iTeamNum);
 
-        int checked = 0, visible = 0;
+        static int s_cursor = 1;   // first slot to look at this call
+        int resume = 0;            // first player left over for the next call
+        int checked = 0, visible = 0, traces = 0;
         ULONGLONG now = GetTickCount64();
-        for (int i = 1; i <= 64; ++i) {
+        for (int n = 0; n < 64; ++n) {
+            int i = 1 + (s_cursor - 1 + n) % 64;
             uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
-            if (!pawn) continue;
+            if (!pawn || pawn == local) continue;
             if (!Needed(Read<uint8_t>(pawn + EO::m_iTeamNum) != localTeam)) continue;
 
             Slot& s = g_slots[i];
-            if ((unsigned)(i & 1) != s_parity && s.pawn.load(std::memory_order_relaxed) == pawn &&
-                now - s.when.load(std::memory_order_relaxed) < kMaxAgeMs / 2) {
-                // not this player's turn and the last result is still fresh: count it as is
-                ++checked; visible += s.visible.load(std::memory_order_relaxed);
-                continue;
+            bool same = s.pawn.load(std::memory_order_relaxed) == pawn;
+            ULONGLONG age = now - s.when.load(std::memory_order_relaxed);
+            if (!same || age >= kRefreshMs) {
+                if (traces < kTraceBudget) {
+                    uint8_t mask = TracePlayer(local, eye, pawn, traces);
+                    if (!Trace::Ok()) return;   // tracing faulted and switched itself off
+                    s.mask.store(mask, std::memory_order_relaxed);
+                    s.when.store(now, std::memory_order_relaxed);
+                    s.pawn.store(pawn, std::memory_order_release);
+                    same = true; age = 0;
+                } else if (!resume) {
+                    resume = i;
+                }
             }
-
-            Vector3 origin = GetAbsOrigin(pawn);
-            if (origin.IsZero()) continue;
-            Vector3 head = origin + Read<Vector3>(pawn + EO::m_vecViewOffset);
-            Vector3 mid  = origin; mid.z += (head.z - origin.z) * 0.55f;
-
-            bool vis = PointVisible(local, eye, head) || PointVisible(local, eye, mid);
-            if (!Trace::Ok()) return;   // tracing faulted and switched itself off
-
-            s.visible.store(vis ? 1 : 0, std::memory_order_relaxed);
-            s.when.store(now, std::memory_order_relaxed);
-            s.pawn.store(pawn, std::memory_order_release);
-            ++checked; visible += vis;
+            // count what Get() would report now
+            if (same && age <= kMaxAgeMs) { ++checked; visible += s.mask.load(std::memory_order_relaxed) != 0; }
         }
+        if (resume) s_cursor = resume;
         g_checked = checked;
         g_visible = visible;
         g_lastRun = now;
     }
 
-    inline State Get(int slot, uintptr_t pawn) {
-        if (slot < 1 || slot > 64 || !Trace::Ok()) return State::Unknown;
+    // Bit(part) of the best visible part (0 = all hidden), or -1 when there is no fresh result.
+    inline int Mask(int slot, uintptr_t pawn) {
+        if (slot < 1 || slot > 64 || !Trace::Ok()) return -1;
         const Slot& s = g_slots[slot];
-        if (s.pawn.load(std::memory_order_acquire) != pawn) return State::Unknown;
-        if (GetTickCount64() - s.when.load(std::memory_order_relaxed) > kMaxAgeMs) return State::Unknown;
-        return s.visible.load(std::memory_order_relaxed) ? State::Visible : State::Hidden;
+        if (s.pawn.load(std::memory_order_acquire) != pawn) return -1;
+        if (GetTickCount64() - s.when.load(std::memory_order_relaxed) > kMaxAgeMs) return -1;
+        return s.mask.load(std::memory_order_relaxed);
+    }
+
+    // Visible = any part visible.
+    inline State Get(int slot, uintptr_t pawn) {
+        int m = Mask(slot, pawn);
+        if (m < 0) return State::Unknown;
+        return m ? State::Visible : State::Hidden;
     }
 }

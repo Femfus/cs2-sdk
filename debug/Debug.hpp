@@ -126,6 +126,17 @@ namespace Debug {
                       Trace::Ok() ? "ok" : "OFF", Trace::Calls(),
                       Visibility::g_checked.load(), Visibility::g_visible.load(),
                       Visibility::g_lastRun.load() ? (unsigned long long)vis_age : 0ULL);
+            // best visible part per player: head 01, chest 02, stomach 04, legs 08/10, arms 20/40, 00 = hidden
+            char vm[256]; int vl = 0; vm[0] = 0;
+            for (const CachedPlayer& p : EntityCache::Alive()) {
+                if (!Visibility::Needed(p.enemy)) continue;   // never traced
+                int m = Visibility::Mask(p.slot, p.pawn);
+                if (vl < (int)sizeof(vm) - 16)
+                    vl += m < 0 ? snprintf(vm + vl, sizeof(vm) - vl, " %d:?", p.slot)
+                                : snprintf(vm + vl, sizeof(vm) - vl, " %d:%02X", p.slot, m);
+            }
+            Log::Info("vis parts (slot:part, ?=no result):%s  hit_entity=%s", vl ? vm : " none",
+                      Trace::HasHitEntity() ? "yes" : "no (distance rule)");
         }
         Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f  view_restores=%ld stale_cmds=%ld  |  aimbot=%s%s aimed_ticks=%ld target=%d",
                   g_cfg.aa_enabled ? "on" : "off", AntiAim::g_active ? "yes" : "no",
