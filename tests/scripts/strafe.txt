@@ -1,0 +1,134 @@
+# Auto-strafe (features/Movement.hpp Strafe; strafe/NOTES.txt sec. 1-3). Knife (250 u/s max),
+# bhop held, no anti-aim unless said; each case starts standing on the spot, holds W (the wish
+# direction = the view) and hops for $secs s; the samples start after the first jump ($skip).
+#   none:    strafe off: hopping with W held gains nothing (jump_gain_avg <= 5)
+#   dir:     Directional: every air tick gains (dv2_air_min > 0), on average >= $dir_dv2
+#            (model 566 per tick while hopping at friction 0.25, 900 after a plain jump),
+#            heading within $dir_err deg of the view on average, one segment, <= 11 steps,
+#            no grounded tick per landing, the local copy of the server's step check passes
+#   sub:     Subtick, strafe_steps $steps: >= $sub_dv2 (model 684 at friction 0.25 with 8
+#            segments), at least 2 segments on every strafed tick (strafe_segs_min: the spare
+#            step objects there are; an unfocused test run may have few - see the printout)
+#   dir_aa:  Directional with anti-aim Backward +22.5 / pitch down: the same gain (the step
+#            angles carry the movement, the base angles stay anti-aim's)
+#   turn:    Directional, then A held (wish = view + 90) after $turnwait: the heading follows
+#            it (air_dir_err_avg <= $turn_err once settled)
+# Run: python tests/run.py scripts/strafe.txt [secs=3 steps=8 dir_dv2=400 sub_dv2=480]
+# The spot must have ~1000 units clear along its yaw (pin another with sx/sy/sz/syaw).
+param secs 3
+param skip 60t
+param steps 8
+param dir_dv2 400
+param sub_dv2 480
+param dir_err 5
+param turn_err 8
+param turnwait 1
+param sx 1485
+param sy -672
+param sz -416
+param syaw -72.7
+spot nuke
+setup
+leash 0
+set aa_enabled 0
+set aa_pitch 1
+weapon knife
+spot $sx $sy $sz $syaw
+wait 1
+case none strafe off, W held, bhop
+spot $sx $sy $sz $syaw
+set strafe_mode 0
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+expect jumps >= 2
+expect jump_gain_avg <= 5
+expect strafe_ticks == 0
+case dir Directional, W held, bhop
+spot $sx $sy $sz $syaw
+set strafe_mode 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect jumps >= 2
+expect strafe_ticks >= 100
+expect strafe_segs_min == 1
+expect dv2_air_min > 0
+expect dv2_air_avg >= $dir_dv2
+expect jump_gain_min > 0
+expect air_dir_err_avg <= $dir_err
+expect ground_ticks_max <= 1
+expect steps_max <= 11
+expect gate_fail == 0
+expect strafe_starved == 0
+expect strafe_model_err_max <= 2
+case sub Subtick $steps steps, W held, bhop
+spot $sx $sy $sz $syaw
+set strafe_mode 2
+set strafe_steps $steps
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect jumps >= 2
+expect strafe_ticks >= 100
+expect strafe_segs_min >= 2
+expect dv2_air_min > 0
+expect dv2_air_avg >= $sub_dv2
+expect jump_gain_min > 0
+expect air_dir_err_avg <= $dir_err
+expect ground_ticks_max <= 1
+expect steps_max <= 11
+expect gate_fail == 0
+expect strafe_model_err_max <= 2
+case dir_aa Directional with anti-aim Backward +22.5, pitch down
+spot $sx $sy $sz $syaw
+set strafe_mode 1
+set aa_yaw 1
+set aa_yaw_offset 22.5
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect jumps >= 2
+expect strafe_ticks >= 100
+expect dv2_air_avg >= $dir_dv2
+expect jump_gain_min > 0
+expect air_dir_err_avg <= $dir_err
+expect gate_fail == 0
+case turn Directional, W then A (wish = view + 90)
+spot $sx $sy $sz $syaw
+set strafe_mode 1
+move w
+bhop on
+wait $turnwait
+move a
+wait 24t
+mark
+wait 1.5
+bhop off
+move off
+set strafe_mode 0
+expect strafe_ticks >= 50
+expect air_dir_err_avg <= $turn_err
+expect jump_gain_min > -10
+expect gate_fail == 0

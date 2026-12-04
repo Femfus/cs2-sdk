@@ -113,6 +113,10 @@ namespace Tests { namespace Script {
         "air_ticks", "duck_ticks", "walking_ticks", "takeoffs", "landings", "alive_ticks", "speed_max", "speed_avg",
         "speed_ratio_max", "dir_err_avg", "dir_err_max", "along_speed_avg", "dir_n", "bot_duck_ticks", "bot_air_ticks", "bot_speed_max", "bot_dmg", "bot_deaths", "bot_hp",
         "bot_armor", "bot_visible", "air_frac", "duck_frac", "walking_frac", "bot_duck_frac", "bot_air_frac",
+        // auto-strafe (features/Movement.hpp Strafe; tests/scripts/strafe.txt)
+        "strafe_ticks", "strafe_segs_avg", "strafe_segs_min", "steps_max", "dv2_air_avg", "dv2_air_min", "dv2_air_n",
+        "air_dir_err_avg", "air_dir_err_max", "strafe_model_err_max", "jumps", "jump_gain_avg", "jump_gain_min",
+        "takeoff_speed_last", "ground_ticks_max", "ground_ticks_avg", "gate_fail", "strafe_starved", "strafe_yields",
         // ragebot counters (since the case started) and per-press details
         "slow_speed_max", "slow_speed_ticks", "walk_held_after", "tick_held", "air_held", "fallbacks", "air_stop_ticks", "slow_ticks", "model_err_max", "model_err_avg",
         "model_err_n", "takeoff_presses", "landing_presses", "window_presses", "airnext_presses", "air_nowindow", "pspeed_max", "pspeed_ratio_max", "pspeed_err_max",

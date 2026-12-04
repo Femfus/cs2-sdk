@@ -66,6 +66,15 @@ namespace UserCmd {
         return diff(x0, x1) < 0.01f && diff(y0, y1) < 0.01f;
     }
 
+    // Movement yaw per subtick segment (Raw::ApplyYawPlan): segment k ends at when[k]
+    // (multiples of 1/64, increasing, the last 1.0) and moves with yaw[k] (absolute, deg).
+    constexpr int kMaxYawSegs = 16;
+    struct YawPlan {
+        int   n = 0;
+        float when[kMaxYawSegs] = {};
+        float yaw[kMaxYawSegs]  = {};
+    };
+
     // ---- raw helpers: no SEH, only call them from inside a __try ----
     namespace Raw {
         inline CSGOUserCmdPB*  Pb(uintptr_t c)      { return reinterpret_cast<CSGOUserCmdPB*>(c + kCsgoCmd); }
@@ -440,6 +449,159 @@ namespace UserCmd {
             base->has_bits |= CBASEUSERCMDPB_BITS_FORWARDMOVE | CBASEUSERCMDPB_BITS_LEFTMOVE;
             RemapKeys(c, base, Rot{ 1.f, 0.f }, (int64_t)keys);
         }
+
+        // ---- movement yaw per subtick segment (auto-strafe, features/Movement.hpp) ----
+        //
+        // Server side (static, build 2000951; sv_subtick_movement_view_angles 1, the default):
+        // the movement code runs one segment per distinct step time, and each segment moves
+        // with the angles of the step that ENDS it. A step's angles are the base view angles
+        // plus the running sum of pitch_delta / yaw_delta of every step up to it. The step
+        // times are rounded to 1/64 of the tick. After the list, the base angles are back
+        // (the pawn's eye / aim never sees the step angles).
+        //
+        // So the yaw each segment moves with is set without touching the base angles (aim,
+        // anti-aim): every live step gets the delta that makes its running yaw the plan's yaw
+        // for the segment it ends, and angle-only steps are added at the plan's segment ends.
+        inline float QuantWhen(float w) { return roundf(w * 64.f) / 64.f; }
+
+        // The plan's yaw for a step at `when` (rounded as the server does): segment k covers
+        // (when[k-1], when[k]].
+        inline float PlanYawAt(const YawPlan& p, float when) {
+            float q = QuantWhen(when);
+            for (int k = 0; k < p.n; ++k) if (q <= p.when[k] + 1e-6f) return p.yaw[k];
+            return p.yaw[p.n - 1];
+        }
+
+        // An angle-only step: every field written (a reused object still holds the last
+        // command's button / analog deltas / angles otherwise).
+        inline void SetAngleStep(CSubtickMoveStep* st, float when) {
+            st->has_bits = CSUBTICKMOVESTEP_BITS_WHEN | CSUBTICKMOVESTEP_BITS_PITCH_DELTA | CSUBTICKMOVESTEP_BITS_YAW_DELTA;
+            st->button   = 0;
+            st->pressed  = false;
+            st->when     = when;
+            st->analog_forward_delta = st->analog_left_delta = 0.f;
+            st->pitch_delta = st->yaw_delta = 0.f;
+        }
+
+        // A step that carries nothing but its time and angles (a mouse step): its object can
+        // be reused for an angle step.
+        inline bool AngleOnly(const CSubtickMoveStep* st) {
+            constexpr uint32_t kTimeAngles = CSUBTICKMOVESTEP_BITS_WHEN | CSUBTICKMOVESTEP_BITS_PITCH_DELTA | CSUBTICKMOVESTEP_BITS_YAW_DELTA;
+            return !(st->has_bits & ~kTimeAngles) && !st->button;
+        }
+
+        // Step objects for a yaw plan: `kept` live steps that must stay (buttons, analog),
+        // `avail` objects that can become angle steps (live angle-only steps + spares), and
+        // `moveSteps` of the kept ones that ForceKeys (SetMoveKeys) frees: movement key steps
+        // and analog-only steps.
+        inline bool YawBudget(CBaseUserCmdPB* base, int& kept, int& avail, int& moveSteps) {
+            auto& f = base->subtick_moves;
+            auto* rep = f.rep;
+            int n = f.current_size;
+            kept = avail = moveSteps = 0;
+            if (n < 0 || n > kMaxSteps || (n > 0 && !rep)) return false;
+            int alloc = rep ? rep->allocated_size : 0;
+            if (alloc > f.total_size) alloc = f.total_size;
+            if (alloc > kMaxSteps) alloc = kMaxSteps;
+            if (alloc < n) alloc = n;
+            for (int i = 0; i < n; ++i) {
+                CSubtickMoveStep* st = rep->elements[i];
+                if (!st) continue;
+                if (AngleOnly(st)) { ++avail; continue; }
+                ++kept;
+                if (IsKeyStep(st) || !(st->has_bits & CSUBTICKMOVESTEP_BITS_BUTTON) || !st->button) ++moveSteps;
+            }
+            for (int i = n; i < alloc; ++i) if (rep->elements[i]) ++avail;
+            return true;
+        }
+
+        // Applies the plan: every step's angle delta (mouse deltas replaced), angle-only steps
+        // at the segment ends (none where a kept step already ends a segment), all in time
+        // order. Nothing is changed unless the whole plan fits: kept + added <= maxTotal and
+        // enough objects. Returns the angle steps added, or -1.
+        inline int ApplyYawPlan(CBaseUserCmdPB* base, const YawPlan& p, int maxTotal) {
+            auto& f = base->subtick_moves;
+            auto* rep = f.rep;
+            int n = f.current_size;
+            if (p.n < 1 || p.n > kMaxYawSegs || !base->viewangles) return -1;
+            if (n < 0 || n > kMaxSteps || (n > 0 && !rep) || !rep) return -1;
+            int alloc = rep->allocated_size;
+            if (alloc > f.total_size) alloc = f.total_size;
+            if (alloc > kMaxSteps) alloc = kMaxSteps;
+            if (alloc < n) alloc = n;
+
+            CSubtickMoveStep* keep[kMaxSteps]; int nk = 0;
+            CSubtickMoveStep* pool[kMaxSteps]; int np = 0;
+            for (int i = 0; i < n; ++i) {
+                CSubtickMoveStep* st = rep->elements[i];
+                if (!st) continue;
+                if (AngleOnly(st)) pool[np++] = st; else keep[nk++] = st;
+            }
+            for (int i = n; i < alloc && np < kMaxSteps; ++i)
+                if (CSubtickMoveStep* st = rep->elements[i]) pool[np++] = st;
+
+            // segment ends that need a step of their own
+            float ends[kMaxYawSegs]; int ne = 0;
+            for (int k = 0; k < p.n; ++k) {
+                bool have = false;
+                for (int i = 0; i < nk && !have; ++i) have = QuantWhen(keep[i]->when) == p.when[k];
+                if (!have) ends[ne++] = p.when[k];
+            }
+            if (ne > np || nk + ne > maxTotal || nk + ne > kMaxSteps) return -1;
+
+            // merge by time (an angle step after the kept steps at the same time); the unused
+            // objects go behind the live ones
+            CSubtickMoveStep* out[kMaxSteps]; int no = 0, ik = 0, ie = 0;
+            while (ik < nk || ie < ne) {
+                if (ie < ne && (ik >= nk || ends[ie] < keep[ik]->when)) {
+                    CSubtickMoveStep* st = pool[ie];
+                    SetAngleStep(st, ends[ie]);
+                    out[no++] = st; ++ie;
+                } else {
+                    out[no++] = keep[ik++];
+                }
+            }
+            int live = no;
+            for (int i = ne; i < np && no < kMaxSteps; ++i) out[no++] = pool[i];
+            for (int i = 0; i < no; ++i) rep->elements[i] = out[i];
+            f.current_size = live;
+
+            // running yaw: base + the deltas so far; each step's delta makes it the plan's yaw
+            float cur = base->viewangles->y;
+            for (int i = 0; i < live; ++i) {
+                CSubtickMoveStep* st = out[i];
+                float want = PlanYawAt(p, st->when);
+                st->pitch_delta = 0.f;
+                st->yaw_delta   = want - cur;
+                st->has_bits |= CSUBTICKMOVESTEP_BITS_PITCH_DELTA | CSUBTICKMOVESTEP_BITS_YAW_DELTA;
+                cur = want;
+            }
+            return ne;
+        }
+
+        // A local copy of the server's step check (static, server 0xC7D840; a failure drops
+        // every step of the command): at most 32 steps, `when` non-decreasing in [0, 1],
+        // a button step one bit of 0xE1F. (The running forward / left <= 2 needs the previous
+        // command's values and is not checked here.)
+        inline bool GateOk(CBaseUserCmdPB* base, int& count) {
+            auto& f = base->subtick_moves;
+            int n = f.current_size;
+            count = n;
+            if (n < 0 || n > 32) return false;
+            if (n > 0 && !f.rep) return false;
+            float prev = 0.f;
+            for (int i = 0; i < n; ++i) {
+                CSubtickMoveStep* st = f.rep->elements[i];
+                if (!st) return false;
+                if (!(st->when >= prev) || st->when > 1.f) return false;
+                prev = st->when;
+                if ((st->has_bits & CSUBTICKMOVESTEP_BITS_BUTTON) && st->button) {
+                    uint64_t b = st->button;
+                    if ((b & (b - 1)) || (b & ~0xE1Full)) return false;
+                }
+            }
+            return true;
+        }
     }
 
     // SetViewAngles flags
@@ -719,7 +881,10 @@ namespace UserCmd {
         // the start of the tick, forward / left (-1..1) to match, relative to the command's
         // current view yaw (Raw::ForceKeys). Call before anything else edits value / changed
         // of the movement keys; FixMovement / SyncKeys afterwards keep the keys. The next
-        // command nobody forces gets the player's own keys back through SyncKeys.
+        // command nobody forces gets the player's own keys back through SyncKeys. (Also valid
+        // after FixMovement / SyncKeys / another SetMoveKeys on this command: they all keep
+        // changed = previous keys ^ value, which is what ForceKeys reads back; the auto-strafe
+        // calls it last.)
         bool SetMoveKeys(uint64_t keys, float forward, float left) {
             if (!cmd) return false;
             __try {
@@ -747,6 +912,43 @@ namespace UserCmd {
                 Touch();
                 Raw::RemapKeys(c, base, Raw::Rot{ 1.f, 0.f });
                 return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        // The movement keys the previous command left held (Raw::PrevSentKeys). Stays valid
+        // after FixMovement / SetMoveKeys / SyncKeys: they keep changed = previous ^ value.
+        uint64_t PrevSentKeys() const {
+            if (!cmd) return 0;
+            __try { return Raw::PrevSentKeys(C()); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+        }
+
+        // ---- movement yaw per subtick segment (auto-strafe) ----
+        // Objects for Raw::ApplyYawPlan: live steps that stay / objects free for angle steps /
+        // kept steps SetMoveKeys would free (Raw::YawBudget).
+        bool YawBudget(int& kept, int& avail, int& moveSteps) const {
+            kept = avail = moveSteps = 0;
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                return base && Raw::YawBudget(base, kept, avail, moveSteps);
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        // Raw::ApplyYawPlan: angle steps added, -1 if the plan did not fit (nothing changed).
+        int ApplyYawPlan(const YawPlan& p, int maxTotal) {
+            if (!cmd) return -1;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base) return -1;
+                Touch();
+                return Raw::ApplyYawPlan(base, p, maxTotal);
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+        }
+        // Live steps now, and whether they pass the local copy of the server's check.
+        bool GateOk(int& count) const {
+            count = -1;
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                return base && Raw::GateOk(base, count);
             } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
 

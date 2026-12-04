@@ -89,6 +89,20 @@ namespace CreateMove {
             // movement keys not rotated this tick: undo the last rotated command's keys
             if (!silentAimed && !AntiAim::g_active) ctx.cmd.SyncKeys();
         }
+        // Auto-strafe last: the ragebot, aimbot and anti-aim each strip the subtick step
+        // angles (ViewStrip), and the strafer moves through those angles (Movement::Strafe),
+        // so it runs after them and leaves their base angles alone. It yields on a tick where
+        // the ragebot drives the movement (ground auto-stop, air stop, slow walk).
+        {
+            Profile::Scope z(pzBhop);
+            bool rageOwns = Ragebot::g_stopNow || Ragebot::g_plan != Ragebot::PlanNone;
+            float fric = -1.f;
+            if (g_cfg.strafe_mode && ctx.pawn && Ragebot::m_pMovementServices && Ragebot::m_flSurfaceFriction) {
+                uintptr_t ms = Read<uintptr_t>(ctx.pawn + Ragebot::m_pMovementServices);
+                if (ms) fric = Read<float>(ms + Ragebot::m_flSurfaceFriction);
+            }
+            Movement::Strafe(ctx, rageOwns, fric, [&](float& v) { return Ragebot::MaxSpeed(ctx.weapon, v); });
+        }
         // One CRC refresh for every edit above. Each edit sets the dirty flag before its
         // first write, so an edit a fault cut short is covered too.
         ctx.cmd.Finish();

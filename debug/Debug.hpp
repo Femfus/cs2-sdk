@@ -193,6 +193,18 @@ namespace Debug {
                   Movement::OnGround(local_pawn) ? "yes" : "no",
                   Input::Down(g_cfg.bhop_key) ? "down" : "up",
                   Movement::g_press ? "yes" : "no", Movement::g_jumps);
+        if (g_cfg.strafe_mode)
+            Log::Info("strafe=%s (%s) segs=%d/%d steps sent=%d total=%d (max %d) gain=%.0f pred=%.0f model_err=%.2f fric=%.2f"
+                      "  ticks=%ld yields=%ld starved=%ld gate_fail=%ld cvar=%d",
+                      g_cfg.strafe_mode > 0 && g_cfg.strafe_mode < Movement::StrafeCount
+                          ? (g_cfg.strafe_mode == Movement::StrafeDirectional ? "directional" : "subtick") : "-",
+                      Movement::g_strafeWhy, Movement::g_strafeSegs,
+                      g_cfg.strafe_mode == Movement::StrafeDirectional ? 1 : g_cfg.strafe_steps,
+                      Movement::g_strafeAdded, Movement::g_strafeTotal, Movement::g_strafeTotalMax,
+                      Movement::g_strafeGain, Movement::g_strafePredGain, Movement::g_strafeModelErr, Movement::g_sFric,
+                      (long)Movement::g_strafeTicks, (long)Movement::g_strafeYields, (long)Movement::g_strafeStarved,
+                      (long)Movement::g_strafeGateFails, Movement::g_cvLast);
+        Movement::g_strafeTotalMax = 0;
         Log::Info("local_pawn=%p  hp=%d  life=%d  team=%d  in_ctrl_list=%s  origin=(%.0f %.0f %.0f)",
                   (void*)local_pawn,
                   local_pawn ? Read<int32_t>(local_pawn + EO::m_iHealth) : 0,

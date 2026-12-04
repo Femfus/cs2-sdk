@@ -7,6 +7,7 @@
 #include "InterFont.hpp"
 #include "../features/ClanTag.hpp"
 #include "../features/AntiAim.hpp"
+#include "../features/Movement.hpp"
 #include "../features/Ragebot.hpp"
 #include "../config/ConfigIO.hpp"
 #include "../engine/Trace.hpp"
@@ -467,6 +468,13 @@ namespace Menu {
         SectionLabel("Movement");
         ImGui::Checkbox("Bunny hop (hold space)", &g_cfg.bhop_enabled);
         ImGui::TextDisabled("Presses jump on the tick you land (CreateMove).");
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::Combo("Auto-strafe", &g_cfg.strafe_mode, Movement::kStrafeNames);
+        ImGui::BeginDisabled(g_cfg.strafe_mode != Movement::StrafeSubtick);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderInt("Strafe steps", &g_cfg.strafe_steps, 2, 11);
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("In the air with bhop / jump: speeds up toward WASD (none: the view).");
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();

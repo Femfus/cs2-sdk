@@ -497,6 +497,17 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
   with strafe / circle; -1 = no such tick), `along_speed_avg` (u/s along that line), `dir_n` (ticks); the bot: `bot_duck_frac`, `bot_air_frac`,
   `bot_speed_max`, `bot_dmg` (health lost, a death = what it had left), `bot_deaths`; now: `bot_hp`,
   `bot_armor`, `bot_visible` (hitbox centres visible from the eye);
+- auto-strafe (`Movement::Strafe`), sampled on the tick after a strafed tick (`mark` restarts them):
+  `strafe_ticks`, `strafe_segs_avg` / `_min` (segments of the plan sent), `steps_max` (steps in the
+  command after it, all features), `dv2_air_avg` / `_min` / `_n` (d(speed^2) per whole air tick),
+  `air_dir_err_avg` / `_max` (deg, velocity heading vs the held move keys relative to the real view yaw,
+  none held: the view; air ticks >= 50 u/s, not with strafe / circle), `strafe_model_err_max` (|predicted -
+  read| speed after a strafed tick); per jump (a takeoff: ground -> air, or straight out of the air when
+  vz rises > 150 u/s in a tick: the bhop jumped at a mid-tick landing): `jumps`, `jump_gain_avg` / `_min`
+  (takeoff speed - the previous takeoff speed), `takeoff_speed_last`, `ground_ticks_max` / `_avg`
+  (grounded ticks before each takeoff but the first); counters: `gate_fail` (commands failing the local
+  copy of the server's step check), `strafe_starved` (no step object for the plan), `strafe_yields`
+  (ragebot movement / attack ticks); -1 / -9999 = no such tick / jump;
 - ragebot counters since the case started: `tick_held` (takeoff / landing ticks held), `air_held`,
   `fallbacks`, `air_stop_ticks`, `slow_ticks`; `model_err_max` / `_avg` / `_n` (`Ragebot::g_acc.modelErr`);
   slow walk `slow_speed_max` / `slow_speed_ticks` (speed after 10+ ticks of the slow plan in a row),
@@ -531,6 +542,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `rage_jump.txt` | shot-tick model error standing / running / jumping; AK / Deagle / AWP jumping: no air shot, no press on takeoff / landing (held: `tick_held`); scoped SSG jumping / bhop / hc 0: air shots in the apex window, predicted and real speed under 0.34 x max; slow walk; BetterPoint fallback at 1500 | model error 0 (8e-8 jumping); AK / Deagle / AWP 0 presses in 20 s, ~50 takeoff / landing holds |
 | `rage_runshoot.txt` | running / strafing / walking AK (Quick, Full) and Deagle: every press judged and every shot under 0.34 x max, binomial floors | |
 | `rage_targets.txt` | standing / crouching / walking bot (bots can't jump from the console) | |
+| `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (>= 2 segments, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
 

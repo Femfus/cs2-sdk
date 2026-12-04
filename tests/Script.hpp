@@ -71,8 +71,27 @@ namespace Tests { namespace Script {
         int dirN = 0; float dirMax = 0.f; double dirSum = 0.0, alongSum = 0.0;
         LONG tpHeld0 = 0, seedHeld0 = 0;    // Ragebot counters at the case start
         long selfTp0 = 0;                   // Ragebot::g_selfTpWaits at the case start
+        // auto-strafe (Movement::Strafe): sampled on the tick after a strafed tick, and per
+        // jump (a takeoff: ground -> air, or straight out of the air when the bhop jumped at
+        // a mid-tick landing: vz up by > 150 u/s in one tick)
+        struct StrafeRun {
+            int ticks = 0, segSum = 0, segMin = 99, stepsMax = 0;
+            int dv2N = 0; double dv2Sum = 0.0; float dv2Min = 1e9f;
+            int adirN = 0; double adirSum = 0.0; float adirMax = 0.f;
+            float modelErrMax = 0.f;
+            int jumps = 0, gainN = 0; double gainSum = 0.0; float gainMin = 1e9f, takeoffSp = 0.f;
+            int groundRun = 0, groundN = 0, groundSum = 0, groundMax = 0;
+            float prevSp = 0.f, prevVz = 0.f; bool havePrev = false;
+            long gate0 = 0, starved0 = 0, yields0 = 0;
+        } st;
     };
+    inline void StrafeBaseline(CaseRun& c) {
+        c.st = {};
+        c.st.gate0 = Movement::g_strafeGateFails; c.st.starved0 = Movement::g_strafeStarved;
+        c.st.yields0 = Movement::g_strafeYields;
+    }
     inline void Baseline(CaseRun& c) {
+        StrafeBaseline(c);
         c.held0 = Ragebot::g_tickHeld; c.airHeld0 = Ragebot::g_airHeld; c.fb0 = Ragebot::g_fallbacks;
         c.airStop0 = Ragebot::g_airStopTicks; c.slow0 = Ragebot::g_slowTicks;
         c.hfx0 = HitFx::g_spawned.load(); c.hfxMerged0 = HitFx::g_merged.load(); c.hfxLast = c.hfx0;
@@ -304,6 +323,26 @@ namespace Tests { namespace Script {
         else if (m == "dir_err_max") v = c.dirN ? c.dirMax : -1.0;
         else if (m == "along_speed_avg") v = c.dirN ? c.alongSum / c.dirN : 0.0;
         else if (m == "dir_n") v = c.dirN;
+        // auto-strafe (-1 / -9999 = no such tick / jump)
+        else if (m == "strafe_ticks") v = c.st.ticks;
+        else if (m == "strafe_segs_avg") v = c.st.ticks ? (double)c.st.segSum / c.st.ticks : -1.0;
+        else if (m == "strafe_segs_min") v = c.st.ticks ? c.st.segMin : -1.0;
+        else if (m == "steps_max") v = c.st.stepsMax;
+        else if (m == "dv2_air_avg") v = c.st.dv2N ? c.st.dv2Sum / c.st.dv2N : -9999.0;
+        else if (m == "dv2_air_min") v = c.st.dv2N ? c.st.dv2Min : -9999.0;
+        else if (m == "dv2_air_n") v = c.st.dv2N;
+        else if (m == "air_dir_err_avg") v = c.st.adirN ? c.st.adirSum / c.st.adirN : -1.0;
+        else if (m == "air_dir_err_max") v = c.st.adirN ? c.st.adirMax : -1.0;
+        else if (m == "strafe_model_err_max") v = c.st.ticks ? c.st.modelErrMax : -1.0;
+        else if (m == "jumps") v = c.st.jumps;
+        else if (m == "jump_gain_avg") v = c.st.gainN ? c.st.gainSum / c.st.gainN : -9999.0;
+        else if (m == "jump_gain_min") v = c.st.gainN ? c.st.gainMin : -9999.0;
+        else if (m == "takeoff_speed_last") v = c.st.jumps ? c.st.takeoffSp : -1.0;
+        else if (m == "ground_ticks_max") v = c.st.groundN ? c.st.groundMax : -1.0;
+        else if (m == "ground_ticks_avg") v = c.st.groundN ? (double)c.st.groundSum / c.st.groundN : -1.0;
+        else if (m == "gate_fail") v = Movement::g_strafeGateFails - c.st.gate0;
+        else if (m == "strafe_starved") v = Movement::g_strafeStarved - c.st.starved0;
+        else if (m == "strafe_yields") v = Movement::g_strafeYields - c.st.yields0;
         else if (m == "air_frac") v = c.aliveTicks ? (double)c.airTicks / c.aliveTicks : 0.0;
         else if (m == "duck_frac") v = c.aliveTicks ? (double)c.duckTicks / c.aliveTicks : 0.0;
         else if (m == "walking_frac") v = c.aliveTicks ? (double)c.walkingTicks / c.aliveTicks : 0.0;
@@ -526,10 +565,54 @@ namespace Tests { namespace Script {
         TestOverlay::SetCase(S.cur.idx, S.prog.cases, S.cur.name.c_str(), S.cur.desc.c_str(), CondText(S).c_str(), want, S.cur.logStart);
     }
 
+    // Auto-strafe samples (before c.prevGround is updated). Movement::g_strafe* describe the
+    // last applied plan: on the first call of tick t (where the script samples, before the
+    // strafer runs) that is tick t - 1's when g_strafeApplied == t - 1.
+    inline void SampleStrafe(Run& r, CaseRun& c, float sp, bool gr) {
+        CaseRun::StrafeRun& s = c.st;
+        Vector3 vel = Velocity(r.local);
+        bool airBefore = c.prevGround == 0;
+        bool takeoff = (c.prevGround == 1 && !gr) || (s.havePrev && airBefore && !gr && vel.z - s.prevVz > 150.f);
+        bool strafed = Movement::g_strafeApplied == r.tick - 1;
+        if (gr) ++s.groundRun;
+        if (takeoff) {
+            if (s.jumps > 0) {
+                float g = sp - s.takeoffSp;
+                s.gainSum += g; s.gainMin = fminf(s.gainMin, g); ++s.gainN;
+                s.groundSum += s.groundRun; s.groundMax = s.groundRun > s.groundMax ? s.groundRun : s.groundMax; ++s.groundN;
+            }
+            s.takeoffSp = sp; ++s.jumps;
+            s.groundRun = 0;
+        }
+        if (strafed) {
+            ++s.ticks;
+            s.segSum += Movement::g_strafeSegs;
+            if (Movement::g_strafeSegs < s.segMin) s.segMin = Movement::g_strafeSegs;
+            if (Movement::g_strafeTotal > s.stepsMax) s.stepsMax = Movement::g_strafeTotal;
+            // a whole air tick (no landing / takeoff in it): its gain and the model's error
+            if (airBefore && !gr && !takeoff && s.havePrev) {
+                float d = sp * sp - s.prevSp * s.prevSp;
+                s.dv2Sum += d; s.dv2Min = fminf(s.dv2Min, d); ++s.dv2N;
+                s.modelErrMax = fmaxf(s.modelErrMax, fabsf(sp - Movement::g_strafePredSpeed));
+            }
+            // heading vs the wish direction (the held keys relative to the real view yaw, none:
+            // the view), not while strafe / circle turn the keys
+            if (!gr && sp >= 50.f && !g_condStrafe && !g_condCircle) {
+                const float kRad = 0.017453292f;
+                float f = 0.f, l = 0.f, ang = 0.f;
+                float intent = ViewAngles(r.client).y + (Movement::KeyDir(g_condKeys, f, l, ang) ? ang : 0.f);
+                float e = fabsf(Movement::NormDeg(atan2f(vel.y, vel.x) / kRad - intent));
+                ++s.adirN; s.adirSum += e; s.adirMax = fmaxf(s.adirMax, e);
+            }
+        }
+        s.prevSp = sp; s.prevVz = vel.z; s.havePrev = true;
+    }
+
     // The case's per-tick samples of the player, the bot, the ragebot's model and the visuals.
     inline void SampleConditions(Run& r, State& S, float sp, bool gr) {
         CaseRun& c = S.cur;
         ++c.aliveTicks;
+        SampleStrafe(r, c, sp, gr);
         if (c.prevGround == 1 && !gr) ++c.takeoffs;
         if (c.prevGround == 0 && gr) ++c.landings;
         c.prevGround = gr ? 1 : 0;
@@ -1194,6 +1277,7 @@ namespace Tests { namespace Script {
             c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0;
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
+            StrafeBaseline(c);
             return Next;
         }
 
