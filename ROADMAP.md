@@ -2,7 +2,7 @@
 
 Status: `[ ]` planned · `[~]` partly done · `[x]` done. Order within a section is rough priority.
 
-Last checked against the source at commit `3c31f54` (2026-12-03) and against the
+Last checked against the source at commit `5d56818` (2026-12-04) and against the
 on-disk game build 2000951 (1.42.0.1). Anything marked "checked offline" was verified
 on the game binaries, not in a running game.
 
@@ -24,21 +24,24 @@ The phases are:
 | Area | Files | State |
 |---|---|---|
 | Hooks: Present / ResizeBuffers / WndProc / SDL mouse / raw input | `hooks/Hooks.hpp` | Working (menu drawn in game) |
-| CreateMove (per-tick, game thread) | `hooks/CreateMove.hpp` | Hooked. Bhop, anti-aim and visibility run here |
+| CreateMove (per-tick, game thread) | `hooks/CreateMove.hpp` | Hooked. Bhop, aimbot, ragebot, anti-aim and visibility run here |
 | OverrideView, third person with collision | `features/ThirdPerson.hpp` | Working |
 | Offsets by signature | `offsets/Runtime.hpp`, `offsets/offsets.hpp` | Checked offline, 5/5 |
 | Schema field offsets | `interfaces/Schema.hpp`, `offsets/SchemaTable.hpp` | Checked offline, 30/30 |
-| Engine trace + line of sight | `engine/Trace.hpp`, `engine/Visibility.hpp` | Trace shared with third person. Visibility unconfirmed in game |
+| Engine trace + line of sight | `engine/Trace.hpp`, `engine/Visibility.hpp` | Trace shared with third person. Visibility by hit entity, per body part (R5) |
 | Entity cache (players) | `features/EntityCache.hpp` | One walk per frame |
 | Config profiles (JSON) | `config/ConfigIO.hpp` | Tested natively |
-| ESP: box / health / armor / skeleton / names | `features/ESP.hpp`, `render/Draw.hpp` | Skeleton depends on the unverified bone array |
-| Glow | `features/Glow.hpp` | Unconfirmed in game |
-| Legit aimbot + FOV circle | `features/Aimbot.hpp`, `features/Visuals.hpp` | Writes `dwViewAngles` from Present (see R1) |
+| ESP: box / health / armor / skeleton / names | `features/ESP.hpp`, `render/Draw.hpp` | Working. Bones by name (R2) |
+| Bones + hitboxes | `features/Skeleton.hpp` | Names, parents and hitbox capsules read from the model (R2) |
+| Glow | `features/Glow.hpp` | Working (written from the render thread, see R4) |
+| Legit aimbot + FOV circle | `features/Aimbot.hpp`, `features/Visuals.hpp` | Per tick in CreateMove, normal or silent (R1) |
+| Ragebot core | `features/Ragebot.hpp` | Hitscan + multipoint, autofire, auto-scope. Not tested in game yet |
 | Bhop | `features/Movement.hpp` | Per tick, edits `IN_JUMP` in the usercmd (R3) |
-| Anti-aim (pitch / yaw / jitter / spin) | `features/AntiAim.hpp` | Edits the usercmd and refreshes the CRC. Not in the old roadmap |
+| Anti-aim (pitch / yaw / jitter / spin) | `features/AntiAim.hpp` | Edits the usercmd and refreshes the CRC. Tested on `-insecure` |
 | Clan tag animations | `features/ClanTag.hpp` | Preview only: no way to send it yet |
+| Input layer | `input/Input.hpp` | Keys from WndProc / raw input (R6) |
 | Menu (6 tabs, stock ImGui widgets) | `menu/Menu.hpp` | World and Lua tabs are placeholders |
-| Debug console | `debug/Log.hpp`, `debug/Debug.hpp` | Working |
+| Debug console, self-test, profiler | `debug/Log.hpp`, `debug/Debug.hpp`, `debug/SelfTest.hpp`, `debug/Profile.hpp` | Working |
 
 ---
 
@@ -67,7 +70,7 @@ the rest of the console checklist.
   Glow counts, each frame, whether last frame's values were
   still there. The self-test reports kept vs reset; then look whether enemies glow.
 - [x] Player names (`m_iszPlayerName` via the entity cache): confirmed in game, 4/4 readable and drawn by ESP.
-- [x] Startup lines: `[offsets] 6/6`, `[schema] 30/30`, `[trace]` OK. Confirmed in game.
+- [x] Startup lines: `[offsets] 5/5` (6/6 before R3 dropped the jump button), `[schema] 30/30`, `[trace]` OK. Confirmed in game.
 - [x] CreateMove ticking, per-tick bhop jumping, third person with collision: confirmed in game.
 - [x] Visibility: confirmed in game, a bot behind a wall gets the hidden colour while the one in front does not.
 - [x] Anti-aim on an `-insecure` server: confirmed in game (2026-12-03, offline Dust II).
@@ -333,7 +336,26 @@ before planning those. Signatures named below all still match the current build.
 - [ ] Legit backtrack [research: how CS2 lag compensation uses subtick history]
 
 ### Ragebot (Rage tab)
-- [ ] **Core**: hitscan + multipoint, target selection (FOV / distance / health / cycle) [R1, R2, R5]. Largest item.
+- [~] **Core**: hitscan + multipoint, target selection (FOV / distance / health / cycle) [R1, R2, R5]. Largest item.
+  - **Written (2026-12-04, `features/Ragebot.hpp`), not tested in game yet.** Once per
+    `client_tick`, after the original CreateMove and before anti-aim: candidates are alive
+    enemies in the max FOV, not spawn-protected (`m_bGunGameImmunity`), ordered by the
+    selection mode with players the visibility check saw fully hidden last. Per candidate
+    and selected hitbox (head, neck, chest, stomach, pelvis, arms, legs) it traces the
+    capsule centre and, with multipoint, two side points (radius x scale, across the line of
+    sight) plus the top of the head. A point counts when the bullet trace stops on the target
+    pawn. Up to 28 traces per tick; the first visible point wins.
+  - Autofire presses `IN_ATTACK` (button bits, changed mask, a press step at 0, the shot's
+    history index) when the weapon can fire: `m_nNextPrimaryAttackTick` <= the controller's
+    `m_nTickBase`, clip > 0, not reloading. The shot is aimed through the silent path; the
+    next tick releases so semi-automatic weapons fire again. Auto-scope presses `IN_ATTACK2`
+    with an unscoped sniper. The player's own clicks are aimed too while a target is found.
+  - Replaces the legit aimbot while enabled. Menu, config and the `ragebot ...` debug line
+    are in; a magenta dot shows the last aim point (debug builds).
+  - **To do before ticking it:** test in game (shot timing per weapon, release on semi-autos,
+    auto-scope), remove the `TEMPLOG` shot line, and measure the cost: 28 traces at ~10 us is
+    ~280 us on a scan tick, over the 100 us tick budget, on top of the visibility traces.
+    The Key list offers 6 keys, but profiles accept any key code.
 - [ ] Autowall / penetration (`HANDLEBULLETPENETRATION_PATTERN`) and minimum damage, with an override key [R2, R6]
 - [ ] Hit chance (spread simulation from the weapon's inaccuracy)
 - [ ] Auto-stop (quick stop / full stop), auto-scope, auto-revolver-style cocking where it applies [R3]
@@ -351,7 +373,7 @@ before planning those. Signatures named below all still match the current build.
 - [ ] Fake lag / desync [research: how CS2 subtick validates angles and choked commands]
 
 ### Movement (Misc tab, or its own tab once the sidebar exists)
-- [x] Bhop (to be reworked by R3)
+- [x] Bhop (reworked by R3: usercmd buttons, landing-tick press)
 - [ ] Auto-strafe: legit (mouse-driven) and directional (WASD-driven) [R3]
 - [ ] Edge jump, long jump, mini jump [R3]
 - [ ] Quick stop (counter-strafe on key release) and slow walk [R3]
@@ -598,12 +620,14 @@ CreateMove.
     instead of growing memory. `Shutdown` writes everything still queued.
   - Lua's `print` (Phase 6) uses the same path.
 - [ ] **O12. Input syscalls.** About 6 `GetAsyncKeyState` calls per frame and 2 per tick
-  (each one is a syscall). They go away with R6.
+  (each one is a syscall). R6 did not remove them: `Input::Down` still calls
+  `GetAsyncKeyState` on every check (for the polling fallback and mouse buttons). Only
+  poll when `Fallback()` is true or the key is a mouse button.
 
 ### Robustness
 - [x] SEH-guarded reads and writes
 - [x] Offsets and field offsets re-resolved at injection (Phase 1)
-- [ ] Clean unload [R7]
+- [x] Clean unload [R7]
 - [ ] **Render-target state.** Present binds our RTV before ImGui renders, then unbinds
   everything (`OMSetRenderTargets(0, nullptr, nullptr)`) instead of restoring what the game
   had bound. Save it with `OMGetRenderTargets` and put it back after `RenderDrawData`.
