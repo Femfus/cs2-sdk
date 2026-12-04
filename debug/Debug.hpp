@@ -144,8 +144,11 @@ namespace Debug {
                   AntiAim::g_sentPitch, AntiAim::g_sentYaw, (long)AntiAim::g_restores, (long)AntiAim::g_staleFixes,
                   g_cfg.aimbot_enabled ? "on" : "off", g_cfg.aimbot_silent ? " (silent)" : "",
                   (long)Aimbot::g_aimTicks, Aimbot::g_target);
+        float awAvg = 0.f, awMax = 0.f; long awN = 0;
+        Autowall::TakeCost(awAvg, awMax, awN);
         if (g_cfg.rage_enabled)
-            Log::Info("ragebot target=%d hitbox=%s point=%d traces=%d (max %d) reused=%d hc=%d%% held=%ld scans=%ld shots=%ld scopes=%ld punch=(%.2f %.2f) rcs=%s stop=%s speed=%.0f thr=%.0f stopticks=%ld",
+            Log::Info("ragebot target=%d hitbox=%s point=%d traces=%d (max %d) reused=%d hc=%d%% held=%ld scans=%ld shots=%ld scopes=%ld punch=(%.2f %.2f) rcs=%s stop=%s speed=%.0f thr=%.0f stopticks=%ld"
+                      "  autowall=%s mindmg=%d dmg=%.1f%s last=%.1f walls=%d calls=%ld (scan %d) us avg=%.1f max=%.1f n=%ld",
                       Ragebot::g_target,
                       Ragebot::g_hitbox >= 0 && Ragebot::g_hitbox < Ragebot::HbCount ? Ragebot::kHitboxNames[Ragebot::g_hitbox] : "-",
                       Ragebot::g_point, Ragebot::g_traces, Ragebot::g_maxTraces, Ragebot::g_reused,
@@ -154,7 +157,10 @@ namespace Debug {
                       Ragebot::g_punch.x, Ragebot::g_punch.y,
                       !g_cfg.rage_rcs ? "off" : (AimPunch::Ok() ? "on" : "UNAVAILABLE"),
                       Ragebot::g_stopState >= 0 && Ragebot::g_stopState < 3 ? Ragebot::kStopStateNames[Ragebot::g_stopState] : "-",
-                      Ragebot::g_speed2D, Ragebot::g_stopThr, (long)Ragebot::g_stopTicks);
+                      Ragebot::g_speed2D, Ragebot::g_stopThr, (long)Ragebot::g_stopTicks,
+                      !g_cfg.rage_autowall ? "off" : (Autowall::Ok() ? "on" : "UNAVAILABLE"), g_cfg.rage_mindmg,
+                      Ragebot::g_dmg, Ragebot::g_wall ? " (wall)" : "", Autowall::LastDamage(), Autowall::LastWalls(),
+                      Autowall::Calls(), Ragebot::g_awCalls, awAvg, awMax, awN);
         Ragebot::g_maxTraces = 0;
         Log::Info("input: %s  focused=%s  lmb=%s (msg presses %u)  delete presses %u",
                   Input::Fallback() ? "polling (no messages yet)" : "messages",

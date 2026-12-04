@@ -60,6 +60,11 @@
 //                  bot_stop bots.
 //   unknown        none of the above (e.g. centre line on the target, no spread: the server
 //                  disagreed about the target's pose or the punch on the shot tick).
+//   wall           (shots the ragebot fired through a wall, Ragebot::ShotInfo::wall) the
+//                  autowall predicted damage but no hit registered. Such shots are never
+//                  "occlusion" (hidden was the point). Kept as RUnknown + Shot::wallMiss so
+//                  the reason table stays the size tests/OverlayDraw.hpp mirrors; use
+//                  ReasonName() for the text.
 namespace ShotLog {
 
     enum Reason : int { RNone = 0, ROcclusion, RMoved, RRecoil, RSpread, RResolver, RUnknown, RCount };
@@ -98,7 +103,14 @@ namespace ShotLog {
         int     reason;        // Reason (misses)
         int     latency;       // ticks from the press to the hit
         int     tag;           // caller's label (test case index), g_tag at the press
+        bool    wallMiss;      // a wall shot (in.wall) with predicted damage > 0 that missed: reason "wall"
     };
+
+    // Miss reason text of a shot ("wall" for wallbang misses, see the top).
+    inline const char* ReasonName(const Shot& s) {
+        if (s.wallMiss) return "wall";
+        return s.reason >= 0 && s.reason < RCount ? kReasonNames[s.reason] : "?";
+    }
 
     inline bool      g_enabled = false;
     inline int       g_tag     = 0;
@@ -168,6 +180,18 @@ namespace ShotLog {
         (void)client_base;
         float speed = s.tVel.Length();
         bool moved = speed > kTeleport || s.tDev > kPathDev || (speed > 10.f && s.centreEff && !s.centreLag);
+        if (s.in.wall) {
+            // fired through a wall on purpose: not occlusion
+            s.wallMiss = s.in.dmg > 0.f;
+            s.reason   = RUnknown;
+            if (!s.wallMiss) {
+                if (moved)                                         s.reason = RMoved;
+                else if (!s.centreEff && s.punchLen > 0.05f)       s.reason = RRecoil;
+                else if (s.centreEff && s.spread + s.inacc > 1e-4f) s.reason = RSpread;
+                else if (dyaw > 15.f)                              s.reason = RResolver;
+            }
+            return;
+        }
         if (!s.visible)                                            s.reason = ROcclusion;
         else if (moved)                                            s.reason = RMoved;
         else if (!s.centreEff && s.punchLen > 0.05f)               s.reason = RRecoil;

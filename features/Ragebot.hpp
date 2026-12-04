@@ -21,6 +21,7 @@
 #include "AimPunch.hpp"         // recoil compensation
 #include "../engine/Trace.hpp"
 #include "../engine/Visibility.hpp"
+#include "../engine/Autowall.hpp"
 
 // Ragebot core (ROADMAP Phase 3, Rage tab): hitscan + multipoint, target selection,
 // autofire and auto-scope. Runs in hkCreateMove after the original, before anti-aim, and
@@ -86,7 +87,20 @@
 //      (target found, on the ground, no jump; the early stop before the weapon is ready
 //      works the same way).
 //
-// Hook points: PointDamageOk (autowall / minimum damage, not written yet) and
+//   5. Autowall + minimum damage (rage_autowall, rage_mindmg; engine/Autowall.hpp). Off:
+//      visible points only, no damage check (exactly as before). On (and Autowall::Ok()):
+//      every point must predict at least min(rage_mindmg, target health) damage. A visible
+//      point uses the open-air formula (range falloff + hitgroup / armor scaling, no engine
+//      call). A hidden point gets one autowall call (the game's own bullet chain), which
+//      counts as kAwCost traces against kTraceBudget, at most kAwPerTick per tick. Visible
+//      wins: the first wallbang point of the pass is kept, the pass goes on looking for a
+//      visible one within the budget, and only when none turns up this tick is the wallbang
+//      point used (the cursor stays, so later ticks keep looking for visible points; the
+//      sticky point is re-checked first, with one more autowall call if it is hidden).
+//      Worst case per tick: kTraceBudget trace units (e.g. 2 traces + 2 autowall calls)
+//      + the sticky point (1 trace + 1 autowall call).
+//
+// Hook points: VisibleDamageOk / WallDamageOk (minimum damage, autowall) and
 // HitChanceOk (spread simulation against the target's hitbox capsules, below).
 namespace Ragebot {
 
@@ -199,6 +213,8 @@ namespace Ragebot {
         if (why) Log::Warn("[ragebot] auto-stop off: %s", why);
         else     Log::Ok("[ragebot] auto-stop: CCSWeaponBaseVData::m_flMaxSpeed = 0x%X (GetMaxSpeed checked on the first weapon)",
                          (unsigned)m_flMaxSpeed);
+
+        Autowall::Resolve();   // fails closed: the ragebot stays visible-only
     }
 
     // ---- debug (read by Debug::Tick / the debug draw) ----
@@ -235,13 +251,20 @@ namespace Ragebot {
         bool      rcs;       // recoil compensation was applied
         int       hc;        // hit chance % (-1 off / unavailable)
         float     spread, inacc;
+        bool      wall;      // the point was hidden: shot through a wall (autowall)
+        float     dmg;       // predicted damage (-1 = not computed: autowall off)
+        int       walls;     // penetration records before the target (wall shots)
     };
     inline ShotInfo      g_shot{};
     inline volatile LONG g_shotSeq = 0;
 
-    inline bool PointDamageOk(uintptr_t /*pawn*/, const Vector3& /*point*/, int /*hitbox*/) {
-        return true;   // autowall / minimum damage go here
-    }
+    // ---- autowall / minimum damage ----
+    constexpr int kAwCost    = 2;     // an autowall call counts as this many traces against kTraceBudget
+    constexpr int kAwPerTick = 2;     // autowall calls per tick in the pass (the sticky point may add one)
+    inline bool  g_awTick  = false;   // this tick: autowall on and working, weapon read (min damage applies)
+    inline int   g_awCalls = 0;       // autowall calls on the last scan
+    inline float g_dmg     = -1.f;    // predicted damage of the last chosen point (-1 = autowall off)
+    inline bool  g_wall    = false;   // the last chosen point was behind a wall
 
     // ---- weapons ----
     inline bool IsGunDef(int d) {
@@ -290,7 +313,8 @@ namespace Ragebot {
     }
 
     // visPart: the Visibility::Part whose traced point this is (-1 for any other point).
-    struct Point { Vector3 pos; int8_t hitbox; int8_t index; int8_t visPart; };
+    // group: the capsule's hitgroup (1 head, 2 chest, 3 stomach, 4-5 arms, 6-7 legs, 8 neck).
+    struct Point { Vector3 pos; int8_t hitbox; int8_t index; int8_t visPart; int8_t group; };
 
     inline bool CentreOk(const Vector3& c) { return !c.IsZero() && std::isfinite(c.x) && std::isfinite(c.z); }
 
@@ -324,7 +348,7 @@ namespace Ragebot {
                 if (!surface) {
                     int part = Visibility::PartOfGroup(c.group);
                     int8_t vp = (part >= 0 && visCap[part] == i) ? (int8_t)part : (int8_t)-1;
-                    out[np++] = { centre, (int8_t)hb, (int8_t)ci++, vp };
+                    out[np++] = { centre, (int8_t)hb, (int8_t)ci++, vp, (int8_t)c.group };
                     continue;
                 }
                 float scale = (hb == HbHead ? g_cfg.rage_head_scale : g_cfg.rage_body_scale) / 100.f;
@@ -338,11 +362,11 @@ namespace Ragebot {
                 if (hb == HbHead && np < cap) {
                     // top of the head: the capsule end that is higher, pushed up by r
                     Vector3 top = c.a.z > c.b.z ? c.a : c.b;
-                    out[np++] = { top + Vector3(0.f, 0.f, r), (int8_t)hb, (int8_t)si++, -1 };
+                    out[np++] = { top + Vector3(0.f, 0.f, r), (int8_t)hb, (int8_t)si++, -1, (int8_t)c.group };
                 }
                 if (!side.IsZero()) {
-                    if (np < cap) out[np++] = { centre + side * r, (int8_t)hb, (int8_t)si++, -1 };
-                    if (np < cap) out[np++] = { centre - side * r, (int8_t)hb, (int8_t)si++, -1 };
+                    if (np < cap) out[np++] = { centre + side * r, (int8_t)hb, (int8_t)si++, -1, (int8_t)c.group };
+                    if (np < cap) out[np++] = { centre - side * r, (int8_t)hb, (int8_t)si++, -1, (int8_t)c.group };
                 }
             }
         }
@@ -854,7 +878,10 @@ namespace Ragebot {
     }
 
     // ---- the scan ----
-    struct Result { bool found; int slot; uintptr_t pawn; Vector3 point; int hitbox; int index; };
+    // wall: the point is hidden and autowall said it is shootable; dmg: predicted damage
+    // (-1 = not computed, autowall off); walls: penetration records before the target.
+    struct Result { bool found; int slot; uintptr_t pawn; Vector3 point; int hitbox; int index;
+                    bool wall; float dmg; int walls; };
 
     // Where the next tick's pass carries on (phase 0 centres / 1 surface points, candidate
     // index in the order of that tick, point index), and the point used last (sticky).
@@ -880,8 +907,35 @@ namespace Ragebot {
         return Visibility::PointVisible(local, eye, p.pos, pawn);
     }
 
+    // Damage a shot must predict: the minimum damage, or what the target has left (so a
+    // low target can be finished).
+    inline float NeedDamage(uintptr_t pawn) {
+        float need = (float)g_cfg.rage_mindmg;
+        int hp = Read<int32_t>(pawn + EO::m_iHealth);
+        if (hp > 0 && (float)hp < need) need = (float)hp;
+        return need;
+    }
+
+    // A visible point: enough damage? Always yes without autowall (visible-only, as before).
+    inline bool VisibleDamageOk(uintptr_t pawn, const Vector3& eye, const Point& p, float& dmg) {
+        dmg = -1.f;
+        if (!g_awTick) return true;
+        dmg = Autowall::OpenDamage(eye, p.pos, pawn, p.group);
+        return dmg >= NeedDamage(pawn);
+    }
+
+    // A hidden point: one autowall call (the caller counts kAwCost traces). Enough damage?
+    inline bool WallDamageOk(uintptr_t pawn, const Vector3& eye, const Point& p, float& dmg, int& walls) {
+        int hg = 0;
+        ++g_awCalls;
+        dmg = Autowall::Damage(eye, p.pos, pawn, hg, walls);
+        if (!Autowall::Ok()) g_awTick = false;   // faulted and switched itself off: visible-only from here
+        return dmg > 0.f && dmg >= NeedDamage(pawn);
+    }
+
     inline Result Scan(uintptr_t local, const Vector3& eye, const Vector3& view, int& traces, int& reused) {
         Result r{};
+        g_awCalls = 0;
         Cand cands[64];
         int nc = Candidates(local, eye, view, cands);
         if (!nc) { g_cur = {}; g_sticky = {}; return r; }
@@ -890,7 +944,10 @@ namespace Ragebot {
         Cursor c = g_cur;
         if (c.phase >= phases || c.cand >= nc || c.point < 0) c = {};
 
-        // the pass, from the cursor, until a visible point, the budget, or the end of the pass
+        // The pass, from the cursor, until a visible point, the budget, or the end of the
+        // pass. With autowall, the first hidden point that is shootable through a wall is
+        // kept (wallBest) and the pass goes on for a visible one (no more autowall calls).
+        Result wallBest{};
         bool budgetOut = false;
         for (;;) {
             const Cand& cd = cands[c.cand];
@@ -906,11 +963,22 @@ namespace Ragebot {
                     vis = TracePoint(local, eye, p, cd.pawn, traces) ? 1 : 0;
                     if (!Trace::Ok()) { g_cur = {}; return r; }
                 }
-                if (!vis || !PointDamageOk(cd.pawn, p.pos, p.hitbox)) continue;
-                r = { true, cd.slot, cd.pawn, p.pos, p.hitbox, p.index };
-                g_sticky = { cd.slot, cd.pawn, p.hitbox, p.index };
-                g_cur = {};   // next tick starts from the top again: better points come first
-                return r;
+                if (vis) {
+                    float dmg = -1.f;
+                    if (!VisibleDamageOk(cd.pawn, eye, p, dmg)) continue;
+                    r = { true, cd.slot, cd.pawn, p.pos, p.hitbox, p.index, false, dmg, 0 };
+                    g_sticky = { cd.slot, cd.pawn, p.hitbox, p.index };
+                    g_cur = {};   // next tick starts from the top again: better points come first
+                    return r;
+                }
+                if (!g_awTick || wallBest.found) continue;
+                if (g_awCalls >= kAwPerTick || traces + kAwCost > kTraceBudget) {
+                    c.point = k; budgetOut = true; break;   // this point again next tick
+                }
+                traces += kAwCost;
+                float dmg = 0.f; int walls = 0;
+                if (WallDamageOk(cd.pawn, eye, p, dmg, walls))
+                    wallBest = { true, cd.slot, cd.pawn, p.pos, p.hitbox, p.index, true, dmg, walls };
             }
             if (budgetOut) break;
             c.point = 0;
@@ -919,28 +987,47 @@ namespace Ragebot {
                 if (++c.phase >= phases) { c = {}; break; }   // pass done, nothing visible
             }
         }
+        // a wallbang this tick doesn't reset the cursor: the next ticks go on looking for a
+        // visible point (and start over once the pass is done)
         g_cur = c;
 
-        // Nothing found this tick (budget out mid-pass, or the rest of the pass hidden):
-        // re-trace the point used last, if its player is still a candidate.
+        // Nothing visible this tick (budget out mid-pass, or the rest of the pass hidden):
+        // re-check the point used last, if its player is still a candidate (it was the best
+        // point then), unless it is this tick's wallbang point anyway.
         if (g_sticky.pawn) {
             Sticky s = g_sticky;
             g_sticky = {};
-            for (int ci = 0; ci < nc; ++ci) {
+            bool same = wallBest.found && s.slot == wallBest.slot && s.pawn == wallBest.pawn &&
+                        s.hitbox == wallBest.hitbox && s.index == wallBest.index;
+            for (int ci = 0; ci < nc && !same; ++ci) {
                 if (cands[ci].slot != s.slot || cands[ci].pawn != s.pawn) continue;
                 int np = BuildPoints(s.pawn, eye, s.index >= kSurface, pts, kMaxPoints);
                 for (int k = 0; k < np; ++k) {
                     if (pts[k].hitbox != s.hitbox || pts[k].index != s.index) continue;
                     bool vis = TracePoint(local, eye, pts[k], s.pawn, traces);
                     if (!Trace::Ok()) return r;
-                    if (vis && PointDamageOk(s.pawn, pts[k].pos, pts[k].hitbox)) {
-                        r = { true, s.slot, s.pawn, pts[k].pos, pts[k].hitbox, pts[k].index };
+                    float dmg = -1.f; int walls = 0;
+                    if (vis && VisibleDamageOk(s.pawn, eye, pts[k], dmg)) {
+                        r = { true, s.slot, s.pawn, pts[k].pos, pts[k].hitbox, pts[k].index, false, dmg, 0 };
                         g_sticky = s;
+                        return r;
+                    }
+                    if (!vis && g_awTick) {
+                        traces += kAwCost;
+                        if (WallDamageOk(s.pawn, eye, pts[k], dmg, walls)) {
+                            r = { true, s.slot, s.pawn, pts[k].pos, pts[k].hitbox, pts[k].index, true, dmg, walls };
+                            g_sticky = s;
+                            return r;
+                        }
                     }
                     break;
                 }
                 break;
             }
+        }
+        if (wallBest.found) {
+            r = wallBest;
+            g_sticky = { r.slot, r.pawn, r.hitbox, r.index };
         }
         return r;
     }
@@ -962,7 +1049,7 @@ namespace Ragebot {
     inline void Reset() {
         g_tick = -1; g_pressNow = g_pressPrev = g_scopeNow = g_scopePrev = false;
         g_aimNow = false; g_target = 0; g_scopeWait = 0;
-        g_cur = {}; g_sticky = {};
+        g_cur = {}; g_sticky = {}; g_awTick = false;
         StopEnd();
     }
 
@@ -1002,6 +1089,8 @@ namespace Ragebot {
                 const Vector3& eye  = ctx.eye;
                 const Vector3& view = ctx.view;
                 int traces = 0, reused = 0;
+                // autowall + minimum damage this tick (off, broken or weapon unreadable: visible-only)
+                g_awTick = g_cfg.rage_autowall && Autowall::Ok() && Autowall::Begin(local, weapon);
                 Result r = Scan(local, eye, view, traces, reused);
                 InterlockedIncrement(&g_scans);
                 g_traces = traces; g_reused = reused;
@@ -1017,6 +1106,7 @@ namespace Ragebot {
                     if (rcs) { ang.x -= punch.x; ang.y -= punch.y; }
                     if (Aimbot::Clamp(ang)) {
                         g_target = r.slot; g_hitbox = r.hitbox; g_point = r.index;
+                        g_dmg = r.dmg; g_wall = r.wall;
                         g_aimPoint = r.point; g_aimWhen = GetTickCount64();
                         g_aimAng = ang;
                         bool scoped = !m_bIsScoped || Read<bool>(local + m_bIsScoped);
@@ -1042,7 +1132,7 @@ namespace Ragebot {
                                 g_lastShotSlot = r.slot;
                                 InterlockedIncrement(&g_shots);
                                 g_shot = { tick, def, r.slot, r.pawn, r.hitbox, r.index, eye, r.point, ang, punch,
-                                           rcs, g_hc, g_hcSpread, g_hcInacc };
+                                           rcs, g_hc, g_hcSpread, g_hcInacc, r.wall, r.dmg, r.walls };
                                 InterlockedIncrement(&g_shotSeq);
                             } else {
                                 InterlockedIncrement(&g_hcHeld);
