@@ -957,25 +957,42 @@ namespace Tests {
     //   the engagement ends at its press or after 64 ticks. Per press: ticks from the target
     //   being found to the press, speed at the press (the speed the ragebot judged), on the
     //   ground. Cases: off (auto-stop off), quick, full, deagle (quick), quick_aa (quick with
-    //   anti-aim Backward: the keys go through the rotated path).
+    //   anti-aim Backward: the keys go through the rotated path); with hit chance 0: hc0_off,
+    //   hc0_quick, hc0_full, ssg_hc0 (the early stop after the SSG's bolt, MoveCase::bolt).
     // rage_moving: the player stands, the bot walks (bot_stop 0): the ragebot fires N shots;
     //   hit rate, miss reasons (lagcomp/moved), the bot's speed at the press.
-    struct MoveCase { RageCase rc; int stop; bool aa; bool botMoves; };
+    // bolt: after the engagement's first press the ragebot stays on through the weapon's
+    //   cooldown; the key is let go, then the other one held again from 30 ticks before the
+    //   weapon is ready, so the player runs when the early stop (kStopEarly) may start; the
+    //   engagement ends at the second press.
+    struct MoveCase { RageCase rc; int stop; bool aa; bool botMoves; bool bolt; };
     static_assert(std::is_standard_layout_v<MoveCase>, "MoveCase: its RageCase is reached through st->cases");
     inline const MoveCase kMoveCases[] = {
-        { { "off",         "weapon_ak47",   7, 800.f, 6,  0.1f,   50.f }, 0, false, false },
-        { { "quick",       "weapon_ak47",   7, 800.f, 10, 0.1f,   50.f }, 1, false, false },
-        { { "full",        "weapon_ak47",   7, 800.f, 10, 0.1f,   50.f }, 2, false, false },
-        { { "deagle",      "weapon_deagle", 1, 800.f, 8,  0.225f, 50.f }, 1, false, false },
-        { { "quick_aa",    "weapon_ak47",   7, 800.f, 8,  0.1f,   50.f }, 1, true,  false },
-        { { "walk_ak",     "weapon_ak47",   7, 800.f, 20, 0.1f,   50.f }, 1, false, true  },
-        { { "walk_deagle", "weapon_deagle", 1, 800.f, 10, 0.225f, 50.f }, 1, false, true  },
+        { { "off",         "weapon_ak47",   7, 800.f, 6,  0.1f,   50.f }, 0, false, false, false },
+        { { "quick",       "weapon_ak47",   7, 800.f, 10, 0.1f,   50.f }, 1, false, false, false },
+        { { "full",        "weapon_ak47",   7, 800.f, 10, 0.1f,   50.f }, 2, false, false, false },
+        { { "deagle",      "weapon_deagle", 1, 800.f, 8,  0.225f, 50.f }, 1, false, false, false },
+        { { "quick_aa",    "weapon_ak47",   7, 800.f, 8,  0.1f,   50.f }, 1, true,  false, false },
+        // hit chance 0: auto-stop alone holds the shot until under the line (off: fires running)
+        { { "hc0_off",     "weapon_ak47",   7, 800.f, 6,  0.1f,   0.f  }, 0, false, false, false },
+        { { "hc0_quick",   "weapon_ak47",   7, 800.f, 10, 0.1f,   0.f  }, 1, false, false, false },
+        { { "hc0_full",    "weapon_ak47",   7, 800.f, 10, 0.1f,   0.f  }, 2, false, false, false },
+        { { "ssg_hc0",     "weapon_ssg08",  40, 800.f, 4, 1.25f,  0.f  }, 1, false, false, true  },
+        { { "walk_ak",     "weapon_ak47",   7, 800.f, 20, 0.1f,   50.f }, 1, false, true,  false },
+        { { "walk_deagle", "weapon_deagle", 1, 800.f, 10, 0.225f, 50.f }, 1, false, true,  false },
     };
     // Floors for the moving bot (rage_moving), hit % of fired shots, set under what was
     // measured 2026-12-04 over 5 runs (hc 50, rcs on, spread on): walk_ak 50-75 %,
     // walk_deagle 40-60 % (10 shots: one miss is 10 %).
     struct MovingFloor { const char* name; float hit; };
     inline const MovingFloor kMovingFloors[] = { { "walk_ak", 30.f }, { "walk_deagle", 20.f } };
+    // hc 0 with auto-stop (hc0_quick / hc0_full): target found -> press at most this many
+    // ticks (measured 4 every time: the stop from full speed to under the line), and the hit
+    // floor: measured 2026-12-04 134/140 = 96 % (AK at 800, Quick and Full alike; 95 % lower
+    // bound 91 %). 60 % = 6/10: P(a false fail) 0.003 % per case at 96 %, 0.11 % at 91 %.
+    // Firing while running (hc0_off) hits 0-17 %.
+    inline constexpr int kMoveHc0FoundMax = 8;
+    inline constexpr int kMoveHc0FloorPct = 60;
 
     inline const MoveCase& CaseOf(const RageState& st) { return *reinterpret_cast<const MoveCase*>(st.cases[st.ci]); }
 
@@ -984,6 +1001,7 @@ namespace Tests {
         int eng = 0, phase = 0, key = 0;
         ULONGLONG phaseMs = 0;
         int engTick = 0, foundTick = -1;
+        LONG seq0 = 0; float spEnable = 0.f; bool airEnable = false;   // at the tick the ragebot went on
         bool needAfter = false;
         float vmax = 0.f;
         LONG stopTicks0 = 0;
@@ -993,10 +1011,20 @@ namespace Tests {
         Vector3 botPrev{}; bool haveBot = false; float botSpeed = 0.f; int lostTicks = 0, replaced = 0, standTicks = 0;
         std::vector<std::pair<int, float>> botSpeedAt;   // (press tick, bot speed u/s)
         int lastSeq = 0;
+        // bolt cases: per engagement, the second press after the cooldown (ticks: -1 = none)
+        struct Bolt { int ci, first, keyBack, stopStart, ready, press; float stopSpeed; };
+        Bolt bolt{};
+        std::vector<Bolt> bolts;
         struct CaseRes { int engagements, presses, held, fired, hits, nofire, misses, reasons[ShotLog::RCount], air, overThr, overThrPre,
-                         medFound, maxFound; float maxSpeedRatio, botSpeedAvg, distAvg; int botMovingShots; LONG stopTicks; };
+                         medFound, maxFound; float maxSpeedRatio, botSpeedAvg, distAvg; int botMovingShots; LONG stopTicks; float hc; };
         std::vector<CaseRes> res;
     };
+
+    // Ticks until the active weapon may fire (next attack tick - tick base; <= 0 = ready, 1000 = unknown).
+    inline int ReadyIn(const Run& r) {
+        if (!r.ctx || !r.ctx->weapon || !r.ctx->controller || !Ragebot::m_nNextPrimaryAttackTick || !Ragebot::m_nTickBase) return 1000;
+        return Read<int32_t>(r.ctx->weapon + Ragebot::m_nNextPrimaryAttackTick) - (int)Read<uint32_t>(r.ctx->controller + Ragebot::m_nTickBase);
+    }
 
     inline void OverlayMoveCase(const Run& r, const RageState& st) {
         const MoveCase& mc = CaseOf(st);
@@ -1012,7 +1040,7 @@ namespace Tests {
         auto st = std::make_shared<RageState>();
         auto ms = std::make_shared<MoveState>();
         st->onCase = OverlayMoveCase;
-        const char* list = r.Param("cases", moving ? "walk_ak,walk_deagle" : "off,quick,full,deagle,quick_aa");
+        const char* list = r.Param("cases", moving ? "walk_ak,walk_deagle" : "off,quick,full,deagle,quick_aa,hc0_off,hc0_quick,hc0_full,ssg_hc0");
         for (const char* p = list; *p; ) {
             const char* e = strchr(p, ',');
             size_t n = e ? (size_t)(e - p) : strlen(p);
@@ -1043,6 +1071,8 @@ namespace Tests {
                 g_cfg.aa_pitch = AntiAim::PitchDown; g_cfg.aa_yaw = AntiAim::YawBackward;
                 g_cfg.aa_yaw_offset = 0.f; g_cfg.aa_jitter = 0.f; g_cfg.aa_spin_speed = 0.f;
                 g_cfg.rage_enabled = false;
+                g_cfg.rage_autoscope = r.ParamI("autoscope", 1) != 0;
+                if (mc.bolt) r.Cmd("ent_fire player sethealth 500");   // two sniper hits per engagement: the bot must not die
                 float v = 0.f;
                 if (!r.ctx || !Ragebot::MaxSpeed(r.ctx->weapon, v)) return r.Failf("GetMaxSpeed of the weapon unavailable");
                 ms->vmax = v;
@@ -1105,21 +1135,53 @@ namespace Tests {
             }
             float sp = Speed2D(Velocity(r.local));
             if (ms->phase == 0) {
+                if (!ms->key && mc.bolt) {
+                    // bolt: every engagement from the spot (its long run would drift into cover), the
+                    // weapon ready (deploy / cooldown), then to the side with more room (left)
+                    Vector3 o = GetAbsOrigin(r.local);
+                    if (now - ms->phaseMs < 300) return Wait;
+                    if (Dist2D(o, Vector3(st->spot.x, st->spot.y, 0.f)) > 8.f) {
+                        r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", st->spot.x, st->spot.y, st->spot.z, st->spot.yaw);
+                        ms->phaseMs = now;
+                        return Wait;
+                    }
+                    if (ReadyIn(r) > 0) return Wait;
+                }
                 if (!ms->key) {
-                    ms->key = ms->eng % 2 == 0 ? (int)UserCmd::IN_MOVELEFT : (int)UserCmd::IN_MOVERIGHT;
+                    ms->key = ms->eng % 2 == 0 || mc.bolt ? (int)UserCmd::IN_MOVELEFT : (int)UserCmd::IN_MOVERIGHT;
                     Hold((uint64_t)ms->key, true, 0.f, ms->key == (int)UserCmd::IN_MOVELEFT ? 1.f : -1.f);
                     ms->phaseMs = now;
                     return Wait;
                 }
                 bool full = sp >= 0.9f * ms->vmax && Grounded(r.local);
                 if ((now - ms->phaseMs < 400 || !full) && now - ms->phaseMs < 2000) return Wait;
-                g_cfg.rage_enabled = true;               // from the next tick's ragebot on
+                // on from this tick's later CreateMove calls: the ragebot makes the tick's decision
+                // there (measured: an hc 0 shot with auto-stop off is pressed on this tick, after this
+                // step ran), so a press is also told by the shot counter (phase 1)
+                g_cfg.rage_enabled = true;
                 ms->phase = 1; ms->engTick = r.tick; ms->foundTick = -1;
+                ms->seq0 = Ragebot::g_shotSeq; ms->spEnable = sp; ms->airEnable = !Grounded(r.local);
                 return Wait;
             }
             if (ms->phase == 1) {
                 if (Ragebot::g_target && ms->foundTick < 0) ms->foundTick = r.tick;
+                if (r.ParamI("trace", 0))
+                    r.Out("  tr eng %d t%d rem %d speed %.1f target %d scoped %d stopNow %d pressNow %d scopeNow %d", ms->eng, r.tick - ms->engTick,
+                          ReadyIn(r), sp, Ragebot::g_target, Ragebot::m_bIsScoped ? (int)Read<bool>(r.local + Ragebot::m_bIsScoped) : -1,
+                          Ragebot::g_stopNow ? 1 : 0, Ragebot::g_pressNow ? 1 : 0, Ragebot::g_scopeNow ? 1 : 0);
                 bool press = Ragebot::g_pressNow;
+                // pressed on the enabling tick (after the step): found and pressed there, judged at the
+                // speed read on it, and this tick's read is the speed the shot left with
+                bool late = !press && Ragebot::g_shotSeq != ms->seq0 && ShotLog::g_count > st->logStart;
+                if (late) {
+                    MovePress p{ (int)st->ci, ShotLog::g_shots[ShotLog::g_count - 1].in.tick, 0, ms->spEnable, sp,
+                                 Ragebot::kAccurate * ms->vmax, ms->airEnable, false, true };
+                    ms->presses.push_back(p);
+                    ms->needAfter = false;
+                    ms->phase = 2; ms->phaseMs = now;
+                    if (mc.bolt) { ms->phase = 3; ms->bolt = { (int)st->ci, p.tick, -1, -1, -1, -1, 0.f }; Hold(0); }
+                    return Wait;
+                }
                 if (press || r.tick - ms->engTick > (mc.stop ? 64 : 40)) {   // off: shorter (less running into walls)
                     MovePress p{ (int)st->ci, r.tick, press && ms->foundTick >= 0 ? r.tick - ms->foundTick : -1, sp, -1.f,
                                  Ragebot::kAccurate * ms->vmax, !Grounded(r.local), Ragebot::g_stopNow, press };
@@ -1129,6 +1191,41 @@ namespace Tests {
                     // command, and the ragebot's off path would release attack and end the stop
                     // on it (nofire). Off from the next tick (phase 2).
                     if (!press) g_cfg.rage_enabled = false;
+                    ms->phase = 2; ms->phaseMs = now;
+                    if (press && mc.bolt) {
+                        // the ragebot stays on through the cooldown; keys let go from the next command
+                        ms->phase = 3;
+                        ms->bolt = { (int)st->ci, r.tick, -1, -1, -1, -1, 0.f };
+                        Hold(0);
+                    }
+                }
+                return Wait;
+            }
+            if (ms->phase == 3) {
+                // bolt: the weapon's cooldown after the first press, then the second press
+                if (ms->needAfter) { ms->presses.back().after = sp; ms->needAfter = false; }
+                MoveState::Bolt& b = ms->bolt;
+                int rem = ReadyIn(r);
+                if (b.keyBack < 0 && rem <= 30 && r.tick - b.first > 2) {
+                    // run again (the other way: back toward the spot) so the player is at full speed
+                    // when the early stop may start (kStopEarly ticks before the weapon is ready)
+                    ms->key = ms->key == (int)UserCmd::IN_MOVELEFT ? (int)UserCmd::IN_MOVERIGHT : (int)UserCmd::IN_MOVELEFT;
+                    Hold((uint64_t)ms->key, true, 0.f, ms->key == (int)UserCmd::IN_MOVELEFT ? 1.f : -1.f);
+                    b.keyBack = r.tick;
+                }
+                if (r.ParamI("trace", 0))
+                    r.Out("  tr +%d rem %d speed %.1f target %d scoped %d stopNow %d pressNow %d scopeNow %d en %d", r.tick - b.first, rem, sp,
+                          Ragebot::g_target, Ragebot::m_bIsScoped ? (int)Read<bool>(r.local + Ragebot::m_bIsScoped) : -1, Ragebot::g_stopNow ? 1 : 0,
+                          Ragebot::g_pressNow ? 1 : 0, Ragebot::g_scopeNow ? 1 : 0, g_cfg.rage_enabled ? 1 : 0);
+                if (b.keyBack >= 0 && b.stopStart < 0 && Ragebot::g_stopNow) { b.stopStart = r.tick; b.stopSpeed = sp; }
+                if (b.ready < 0 && rem <= 0 && r.tick - b.first > 2) b.ready = r.tick;
+                bool press = Ragebot::g_pressNow;
+                if (press || r.tick - b.first > 200) {
+                    MovePress p{ (int)st->ci, r.tick, -1, sp, -1.f, Ragebot::kAccurate * ms->vmax, !Grounded(r.local), Ragebot::g_stopNow, press };
+                    ms->presses.push_back(p);
+                    ms->needAfter = press;
+                    if (press) b.press = r.tick; else g_cfg.rage_enabled = false;
+                    ms->bolts.push_back(b);
                     ms->phase = 2; ms->phaseMs = now;
                 }
                 return Wait;
@@ -1152,6 +1249,7 @@ namespace Tests {
             MoveState::CaseRes x{};
             x.engagements = mc.botMoves ? 0 : ms->eng;
             x.stopTicks = Ragebot::g_stopTicks - ms->stopTicks0;
+            x.hc = g_cfg.rage_hitchance;
             std::vector<int> found;
             for (const MovePress& p : ms->presses) {
                 if (p.ci != (int)st->ci) continue;
@@ -1197,8 +1295,15 @@ namespace Tests {
                     if (p.pressed)
                         r.Out("  press tick %d: found->press %d t, speed judged %.1f, shot %.1f, thr %.1f%s%s, %s %s",
                               p.tick, p.found, p.speed, p.after, p.thr, p.air ? " AIR" : "", p.stopping ? " stopping" : "", res, why);
-                    else r.Out("  held: no press within %d ticks, speed %.1f", mc.stop ? 64 : 40, p.speed);
+                    else r.Out("  held: no press in time (%d ticks; bolt cases: 200 for the second press), speed %.1f", mc.stop ? 64 : 40, p.speed);
                 }
+                if (r.ParamI("trace", 0))
+                    for (int i = st->logStart; i < ShotLog::g_count; ++i)
+                        r.Out("  tr shot tick %d: %s (fired tick %d)", ShotLog::g_shots[i].in.tick, kState[ShotLog::g_shots[i].state], ShotLog::g_shots[i].fireTick);
+                for (const MoveState::Bolt& b : ms->bolts)
+                    if (b.ci == (int)st->ci)
+                        r.Out("  bolt: first press tick %d, run again %+d, stop start %+d at %.1f u/s, ready %+d, second press %+d (ticks from the first)",
+                              b.first, b.keyBack - b.first, b.stopStart - b.first, b.stopSpeed, b.ready - b.first, b.press - b.first);
                 if (mc.botMoves)
                     for (int i = st->logStart; i < ShotLog::g_count; ++i) {
                         const ShotLog::Shot& s = ShotLog::g_shots[i];
@@ -1254,15 +1359,59 @@ namespace Tests {
                     r.AddCheck(hit >= need, "%s: hit rate %.0f%% at the walking bot (>= %.0f%%)", mc.rc.name, hit, need);
                     continue;
                 }
-                if (mc.stop == 0) {
+                bool hc0 = !(x.hc > 0.f);
+                if (mc.stop == 0 && !hc0) {
                     r.AddCheck(x.overThr == 0 && x.overThrPre == 0, "%s: no press while running (%d presses in %d engagements, %d/%d at or over 0.34 x max: hc %.0f holds the moving gun)",
-                               mc.rc.name, x.presses, x.engagements, x.overThr, x.overThrPre, g_cfg.rage_hitchance);
+                               mc.rc.name, x.presses, x.engagements, x.overThr, x.overThrPre, x.hc);
+                    continue;
+                }
+                if (mc.stop == 0) {
+                    // hit chance 0, auto-stop off: nothing holds the shot, it fires running
+                    r.AddCheck(x.presses * 4 >= x.engagements * 3, "%s: %d presses in %d engagements (>= 75%%: hc 0 without auto-stop fires running)",
+                               mc.rc.name, x.presses, x.engagements);
+                    r.AddCheck(x.presses > 0 && x.overThrPre == x.presses, "%s: every press judged at or over 0.34 x max speed (%d/%d: not held, not stopped)",
+                               mc.rc.name, x.overThrPre, x.presses);
+                    r.AddCheck(x.stopTicks == 0, "%s: no auto-stop tick (%ld)", mc.rc.name, (long)x.stopTicks);
                     continue;
                 }
                 r.AddCheck(x.presses * 4 >= x.engagements * 3, "%s: %d presses in %d engagements (>= 75%%: the stop lets it fire)", mc.rc.name, x.presses, x.engagements);
                 r.AddCheck(x.overThr == 0, "%s: every shot under the accuracy line (%d at or over 0.34 x max speed, highest %.2f x max; judged over it: %d)",
                            mc.rc.name, x.overThr, x.maxSpeedRatio, x.overThrPre);
-                r.AddCheck(x.medFound >= 0 && x.medFound <= 8, "%s: target found -> press median %d ticks (<= 8), max %d", mc.rc.name, x.medFound, x.maxFound);
+                if (hc0) {
+                    // nothing but auto-stop holds an hc 0 shot: the speed it judged must be under the line too
+                    r.AddCheck(x.overThrPre == 0, "%s: hc 0: every press judged under the accuracy line (%d at or over 0.34 x max)", mc.rc.name, x.overThrPre);
+                    r.AddCheck(x.maxFound >= 0 && x.maxFound <= kMoveHc0FoundMax, "%s: hc 0: target found -> press %d ticks at most (<= %d), median %d",
+                               mc.rc.name, x.maxFound, kMoveHc0FoundMax, x.medFound);
+                } else
+                    r.AddCheck(x.medFound >= 0 && x.medFound <= 8, "%s: target found -> press median %d ticks (<= 8), max %d", mc.rc.name, x.medFound, x.maxFound);
+                if (mc.bolt) {
+                    // the early stop: it starts before the weapon is ready (up to kStopEarly ticks), so
+                    // the second press comes as soon as the weapon is. Judged over the engagements
+                    // whose stop started while running (one that lost the bot or met a wall is not)
+                    int n = 0, valid = 0, early = 0, prompt = 0; int lo = 999, hi = -999, plo = 999, phi = -999;
+                    for (const MoveState::Bolt& b : ms->bolts) {
+                        if (b.ci != (int)k) continue;
+                        ++n;
+                        if (b.stopStart < 0 || b.stopSpeed < Ragebot::kAccurate * ms->vmax || b.ready < 0 || b.press < 0) continue;
+                        ++valid;
+                        int d = b.ready - b.stopStart, pd = b.press - b.ready;
+                        lo = d < lo ? d : lo; hi = d > hi ? d : hi; plo = pd < plo ? pd : plo; phi = pd > phi ? pd : phi;
+                        if (d >= 1 && d <= Ragebot::kStopEarly + 1) ++early;
+                        if (pd <= 3) ++prompt;   // a stop started at the ready tick presses 5 later
+                    }
+                    r.AddCheck(valid * 2 >= x.engagements && valid > 0, "%s: %d/%d engagements ran into the cooldown's stop (>= half; %d reached the cooldown)",
+                               mc.rc.name, valid, x.engagements, n);
+                    r.AddCheck(valid > 0 && early == valid, "%s: early stop: started 1-%d ticks before the weapon was ready in %d/%d (ready - start %d..%d)",
+                               mc.rc.name, Ragebot::kStopEarly + 1, early, valid, lo, hi);
+                    r.AddCheck(valid > 0 && prompt == valid, "%s: second press <= 3 ticks after the weapon is ready in %d/%d (%d..%d; a stop from the ready tick: 5)",
+                               mc.rc.name, prompt, valid, plo, phi);
+                    continue;   // no hit floor: 6-8 shots are too few for a useful one (measured 4/6 - 6/6)
+                }
+                if (hc0) {
+                    const int need = mc.rc.def == 1 ? 0 : (x.fired * kMoveHc0FloorPct + 99) / 100;
+                    r.AddCheck(x.hits >= need, "%s: hc 0: %d/%d hits (>= %d, binomial floor %d%%)", mc.rc.name, x.hits, x.fired, need, kMoveHc0FloorPct);
+                    continue;
+                }
                 r.AddCheck(hit >= floor, "%s: hit rate %.0f%% (>= %.0f%%, the standing %s floor)", mc.rc.name, hit, floor, fl);
             }
             return Next;
@@ -1512,6 +1661,16 @@ namespace Tests {
                 // this tick's decision (the ragebot ran before the step)
                 if (!ss->done) {
                 ++x.ticks;
+                if (r.ParamI("trace", 0) && r.ctx && r.ctx->weapon) {
+                    // per tick: the scope / fire state (diagnostic: the SSG's first press after scoping)
+                    uintptr_t w = r.ctx->weapon;
+                    int next = Ragebot::m_nNextPrimaryAttackTick ? Read<int32_t>(w + Ragebot::m_nNextPrimaryAttackTick) : 0;
+                    int base = Ragebot::m_nTickBase && r.ctx->controller ? (int)Read<uint32_t>(r.ctx->controller + Ragebot::m_nTickBase) : 0;
+                    r.Out("  tr t%3d tick %d target %d scoped %d mode %d scopeNow %d pressNow %d canFire %d next-base %d shots %ld",
+                          x.ticks, r.tick, Ragebot::g_target, Ragebot::m_bIsScoped ? (int)Read<bool>(r.local + Ragebot::m_bIsScoped) : -1,
+                          Ragebot::m_weaponMode ? Read<int32_t>(w + Ragebot::m_weaponMode) : -1, Ragebot::g_scopeNow ? 1 : 0,
+                          Ragebot::g_pressNow ? 1 : 0, Ragebot::CanFire(r.ctx->controller, w) ? 1 : 0, next - base, Ragebot::g_shots);
+                }
                 if (r.ParamI("verbose", 0) && (x.ticks % 8) == 1) {
                     uintptr_t bp = 0; int bs = EnemySlot(r.local, bp);
                     Vector3 bo = bp ? GetAbsOrigin(bp) : Vector3{};
@@ -1555,10 +1714,18 @@ namespace Tests {
                 if (!ss->done) ss->done = GetTickCount64() - ss->winMs >= (ULONGLONG)c.ms ||
                                           (c.rc.shots > 0 && (int)(Ragebot::g_shots - ss->shots0) >= c.rc.shots);
                 if (!ss->done) return Wait;
-                g_cfg.rage_enabled = false;
+                // not off on a press tick: the game's later CreateMove calls of the tick rebuild the
+                // command and the ragebot's off path would release attack on it (measured: the SSG's
+                // window-ending second press never fired). Off from the next tick.
+                g_cfg.rage_enabled = Ragebot::g_pressNow;
                 if (pending && GetTickCount64() - ss->winMs < (ULONGLONG)c.ms + 1000) return Wait;   // let them resolve
                 x.presses = (int)(Ragebot::g_shots - ss->shots0);
                 x.scopes = (int)(Ragebot::g_scopes - ss->scopes0);
+                if (r.ParamI("trace", 0)) {
+                    static const char* kState[] = { "pending", "HIT", "miss", "nofire" };
+                    for (int i = st->logStart; i < ShotLog::g_count; ++i)
+                        r.Out("  tr shot tick %d: %s", ShotLog::g_shots[i].in.tick, kState[ShotLog::g_shots[i].state]);
+                }
                 int lastSlot = 0;
                 for (int i = st->logStart; i < ShotLog::g_count; ++i) {
                     const ShotLog::Shot& s = ShotLog::g_shots[i];

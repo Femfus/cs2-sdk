@@ -117,7 +117,7 @@ step); other scenarios get the step / progress / checks part only. Drawing is in
 | `rage_quick` | ~4 s | `rage` with the AK at 800 units, 15 shots |
 | `rage` | ~37 s | The ragebot against one standing bot; cases below |
 | `rage_settings` | ~40 s | Every ragebot setting against standing bots: hit chance, hitboxes, recoil compensation, FOV, auto-fire, multipoint + head scale, auto-scope, target modes (below) |
-| `rage_move` | ~45 s | Shooting while strafing: auto-stop off / Quick / Full, a Deagle, Quick with anti-aim (below) |
+| `rage_move` | ~77 s | Shooting while strafing: auto-stop off / Quick / Full, a Deagle, Quick with anti-aim, the same with hit chance 0, an SSG's early stop after its bolt (below) |
 | `rage_moving` | ~12 s | The ragebot against a walking bot (AK, Deagle): hit rate and miss reasons (below) |
 | `stop_phys` | ~5 s | Auto-stop physics without a bot: speed per tick for off / Quick / Full (below) |
 | `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot) |
@@ -229,7 +229,10 @@ Setup as `rage` (de_nuke spot, one bot `dist` in front, test damage scales). Eac
 (head only, no multipoint, head / body scale 70 / 60, auto-fire, auto-scope, FOV 180, rcs on, hc 0), sets its own
 `rage_*` fields, gives the bot 500 health (`ent_fire player sethealth 500`: a bot that dies mid-case respawns out of
 sight) and runs the ragebot for a time window or N presses. `cases=a,b,...` picks some; `verbose=1` prints the
-ragebot state every 8 ticks. Every case checks that every aim point is in the selected hitboxes.
+ragebot state every 8 ticks, `trace=1` the scope / fire state every tick (scoped, scope / attack press, `CanFire`,
+next attack tick - tick base) and each shot's result. The ragebot stays on through the tick of the case's last press
+(off from the next one: switched off on the press tick, the game's later CreateMove calls of that tick would release
+attack and the shot would not fire). Every case checks that every aim point is in the selected hitboxes.
 
 | Cases | Setting | Checks |
 |---|---|---|
@@ -245,7 +248,9 @@ ragebot state every 8 ticks. Every case checks that every aim point is in the se
 Auto-stop (`rage_autostop` 0 / 1 / 2) is `rage_move`'s. Floors (nospread rates measured 98-100 %, rcs off ~10 %,
 hc 90 ~90 %): P(a false fail) under 0.2 % per check. Measured 2026-12-04 (3 runs): hc 0/30/60/90 presses 13 / 16 / 14 / 6,
 hc 90 hits 17/18; nospread head 7/7 and body 7/7 in their group; rcs on 9/9, off 2/9 (7 recoil misses); cover at 71 units
-sideways; SSG: the first press after scoping does not fire (2 presses, 1 shot).
+sideways. SSG (`trace=1`): scope pressed, scoped the next tick, the first press 6-7 ticks later (hc 60 waits for the
+scoped accuracy) fires (next attack +80 ticks, unscoped by the shot); the game scopes in again by itself the tick the
+bolt is done. The "2 presses, 1 shot" measured before was the case's last press, switched off on its own tick (above).
 
 ### `stop_phys`
 
@@ -264,14 +269,34 @@ Setup as `rage` (de_nuke spot, one bot 800 units in front, test damage scales), 
 
 `rage_move`: per engagement the player strafes (A, then D) to full speed with the ragebot off, then the ragebot goes on
 with the key still held; the engagement ends at the press (or 64 ticks, 40 with auto-stop off). Cases (`cases=`):
-`off` (6), `quick` (10), `full` (10), `deagle` (Quick, 8), `quick_aa` (Quick with anti-aim Backward: the rotated key path, 8).
+`off` (6), `quick` (10), `full` (10), `deagle` (Quick, 8), `quick_aa` (Quick with anti-aim Backward: the rotated key path, 8),
+and with hit chance 0: `hc0_off` (6), `hc0_quick` (10), `hc0_full` (10), `ssg_hc0` (SSG 08, Quick, 4, below).
+The ragebot goes on from the step, so its first decision is made in a later CreateMove call of that same tick: a
+press there (hc 0 with auto-stop off fires at once) is told by the shot counter and judged at that tick's speed.
 Per press: ticks from target found to the press, the speed the ragebot judged and the speed the shot left with (after
 the press command's own move: the next tick's read), on the ground. Checks: off never presses while running;
 with auto-stop >= 75 % of engagements press, every shot under 0.34 x max speed, found -> press median <= 8 ticks,
 hit rate >= the standing floor (ak800 35 %, deagle800 20 %), no press in the air, <= 25 % presses that did not fire.
+Hit chance 0: `hc0_off` >= 75 % of engagements press, every press judged at or over the line, no stop tick (nothing
+holds the shot); `hc0_quick` / `hc0_full` as Quick / Full, plus every press *judged* under the line too (only auto-stop
+holds an hc 0 shot), found -> press <= 8 ticks for every press, hits >= 60 % of fired (measured 134/140 = 96 %, 95 % lower
+bound 91 %: P(a false fail) 0.003 % per case at 96 %, 0.11 % at 91 %; running fire `hc0_off` hits 0-17 %).
+`ssg_hc0` (the bolt early stop): every engagement starts on the spot with the weapon ready and strafes left; after the
+first press the keys are let go and the ragebot stays on through the cooldown; 30 ticks before the weapon is ready the
+player runs right again, so it is at full speed when the early stop may start (`kStopEarly` = 5 ticks before ready);
+the engagement ends at the second press (or 200 ticks). Judged over the engagements whose stop started while running
+(>= half of them: one that loses the bot is not): the stop started 1-6 ticks before the weapon was ready, and the second
+press <= 3 ticks after it (a stop that starts at the ready tick presses 5 later). No hit floor (6-8 shots).
+`autoscope=0` turns auto-scope off (default on, as `TestConfig`); `trace=1` prints every tick of the engagements.
 Measured 2026-12-04: off 0 presses in 6; Quick AK 10/10 hits, shot at 45.6 u/s; Full 8-10/10, shot at 27 u/s;
 Deagle 4-5/8; Quick + anti-aim 6-8/8; found -> press 4 ticks (Deagle 3-4). The first Deagle press of a run is judged
-at 82.8 u/s (over its 78.2 line) and leaves at 56.4.
+at 82.8 u/s (over its 78.2 line) and leaves at 56.4. Hit chance 0 (4 runs): `hc0_off` 6/6 presses, judged 194-211 u/s,
+0-1/6 hits; `hc0_quick` 9-10/10 hits, judged 52.1, shot at 45.6; `hc0_full` 9-10/10, judged 52.1, shot at 27.2; found
+-> press 4 (once 6). `ssg_hc0` (SSG max 230, line 78.2): the first engagement of the case finds no press in 64 ticks
+in every run (the bot is lost on the way left), 2-3 of 3 others are judged. With auto-scope on (the default) the
+stop starts 5 ticks before the bolt is ready (211.8 u/s) and the second press comes on the ready tick (3/3 runs).
+Before the fix the auto-scope branch pressed scope during the cooldown and the stop only began at the ready tick.
+`autoscope=0`: stop 2-5 ticks before ready, second press 0-3 ticks after it.
 
 `rage_moving`: the player stands, the bot walks its route (`bot_ignore_players 1; bot_stop 0`; with `bot_stop 0`
 alone it stands aiming at us), put back in front when it is out of sight for 40 ticks or stands 3 s; the ragebot
