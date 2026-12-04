@@ -70,7 +70,17 @@ namespace Aimbot {
         return true;
     }
 
-    inline Vector3 AimPoint(uintptr_t pawn) {
+    // The head, unless the visibility check says the head is hidden and another part is
+    // visible: then that part (chest, stomach, legs, arms in that order, the same hitbox
+    // centres the check traced to). Without a fresh visibility result: the head.
+    inline Vector3 AimPoint(uintptr_t pawn, int slot) {
+        int mask = Visibility::Mask(slot, pawn);
+        if (mask > 0 && !(mask & Visibility::Bit(Visibility::Head))) {
+            Vector3 pts[Visibility::PartCount];
+            uint8_t have = Visibility::PartPoints(pawn, pts);
+            for (int k = 0; k < Visibility::PartCount; ++k)
+                if (mask & have & Visibility::Bit(k)) return pts[k];
+        }
         Vector3 head;
         if (Skeleton::BonePos(pawn, Skeleton::Head, head)) return head;
         Vector3 origin = GetAbsOrigin(pawn);
@@ -109,7 +119,7 @@ namespace Aimbot {
             if (g_cfg.aimbot_vis_only &&
                 Visibility::Get(i, pawn) == Visibility::State::Hidden) continue;
 
-            Vector3 p = AimPoint(pawn);
+            Vector3 p = AimPoint(pawn, i);
             if (p.IsZero()) continue;
             Vector3 ang = CalcAngle(cam, p);
             float   fov = FOVDist(view, ang);
