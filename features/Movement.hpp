@@ -173,6 +173,18 @@ namespace Movement {
     inline float g_when = 0.f;
     inline bool  g_airPressed = false;   // last tick pressed in the air for a predicted landing
 
+    // True if the game's own command has a jump press step (a fresh key press this tick).
+    inline bool HasJumpPress(CBaseUserCmdPB* base) {
+        auto& f = base->subtick_moves;
+        int n = f.current_size;
+        if (!f.rep || n <= 0 || n > 64) return false;
+        for (int i = 0; i < n; ++i) {
+            CSubtickMoveStep* st = f.rep->elements[i];
+            if (st && st->button == IN_JUMP && st->pressed) return true;
+        }
+        return false;
+    }
+
     // Writes the jump decision into the finished command. Returns true if it edited it.
     inline bool ApplySeh(void* cmd, uintptr_t pawn) {
         __try {
@@ -180,8 +192,21 @@ namespace Movement {
             auto* base = *reinterpret_cast<CBaseUserCmdPB**>(c + kCmdBase);
             if (!base) return false;
             if (base->client_tick != g_tick) {
+                // First tick after bhop was idle (menu just closed, window refocused) with the
+                // key already held: the last command was the game's own and held jump, so a
+                // press step is no new press. Measured before this: closing the menu with
+                // space held left the player standing (a press step every tick, no jump)
+                // until the key was let go. A release + press step at the same time did not
+                // help reliably either (one of three tries stayed on the ground), so jump is
+                // let go for this one tick and pressed on the next (measured: 4 of 4 menu
+                // closes jumped 2 ticks later).
+                bool heldBefore = g_tick < 0 &&
+                    (*reinterpret_cast<uint64_t*>(c + kCmdButtonValue) & IN_JUMP) && !HasJumpPress(base);
                 g_tick = base->client_tick;
-                if (OnGround(pawn)) {
+                if (heldBefore) {
+                    g_mode = Release;
+                    g_airPressed = false;
+                } else if (OnGround(pawn)) {
                     g_mode = g_airPressed ? Repress : PressGround;
                     g_airPressed = false;
                 } else {
