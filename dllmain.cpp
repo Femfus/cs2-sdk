@@ -38,10 +38,12 @@ DWORD WINAPI MainThread(LPVOID) {
         return 1;
     }
     Log::Ok("hooks installed, waiting for first frame");
+    Tests::Init();                        // logs the test keys (F6 / F7) and the run.txt trigger
 
-    // keep alive until unload (INSERT = eject)
-    while (!insert.Pressed(VK_INSERT))
+    // keep alive until unload (INSERT = eject, or "eject" in tests/run.txt)
+    while (!insert.Pressed(VK_INSERT) && !Tests::EjectRequested())
         Sleep(50);
+    Tests::Shutdown();
 
     Log::Info("ejecting");
     // waits for render-thread teardown and for every hook call to return (R7)

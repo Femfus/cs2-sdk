@@ -1,0 +1,343 @@
+#pragma once
+#include "../debug/Log.hpp"
+
+// In-game test harness (tests/README.md). Compiled in only with SDK_TESTS, which
+// follows the debug console by default: a release build (SDK_DEBUG_CONSOLE 0) carries
+// none of it, and the hooks call empty stubs.
+#ifndef SDK_TESTS
+#define SDK_TESTS SDK_DEBUG_CONSOLE
+#endif
+
+#if SDK_TESTS
+#include <Windows.h>
+#include <cstdio>
+#include <cstdarg>
+#include <string>
+#include <vector>
+#include <functional>
+#include <memory>
+#include "../Config.hpp"
+#include "../input/Input.hpp"
+#include "../features/EntityList.hpp"
+#include "../features/EntityCache.hpp"
+#include "../features/ShotLog.hpp"
+#include "../engine/Console.hpp"
+
+// Runner. A scenario is a named list of steps; each step is a function called once per
+// game tick (from hkCreateMove, after the ragebot) until it returns Next (go on), Fail
+// (stop the run) or keeps returning Wait past its timeout (= Fail). Nothing ever blocks
+// a hook: waiting is "return Wait and look again next tick". Steps run on the game
+// thread, so they may send console commands and call the engine trace.
+//
+// Triggers (all end up in Request(), picked up by the next game tick):
+//   F6  run the default scenario ("rage"), F7 abort the running one
+//   %APPDATA%\MollySDK\tests\run.txt: one line "<scenario> [key=value ...]", or "abort",
+//       or "eject" (unload the SDK like INSERT). Polled from Present every 250 ms and
+//       deleted once read, so an agent can drive tests from a shell (tests/run.py).
+// Output: every line goes to the debug console and log.txt; each run also writes
+// %APPDATA%\MollySDK\tests\results\<scenario>-<yyyymmdd-hhmmss>.txt, and the last log
+// line of a run is always "DONE <scenario> pass=N fail=M result=<path>".
+// While a run is active the SDK config is a copy set by the scenario (the player's own
+// config is put back at the end, in memory only: autoload.json on disk is never
+// touched), and the game's per-tick features run even when CS2 is not focused.
+namespace Tests {
+
+    enum Res { Next, Wait, Fail };
+
+    struct Run;
+    struct Step {
+        const char* name;
+        std::function<Res(Run&)> fn;
+        DWORD timeoutMs;          // 0 = no timeout
+    };
+    struct Check { bool pass; std::string text; };
+
+    struct Run {
+        std::string scenario;
+        std::vector<std::pair<std::string, std::string>> params;
+        std::vector<Step> steps;
+        std::vector<std::string> cleanup;    // console lines sent at the end (pass or fail)
+        size_t      i = 0;
+        ULONGLONG   runStart = 0, stepStart = 0;
+        bool        stepEntered = false;     // false on the first call of a step
+        std::vector<Check> checks;
+        std::string out;                     // result file text
+        std::string failMsg;
+        // per-tick context (set before every step call)
+        int         tick = -1;
+        uintptr_t   client = 0, local = 0;
+
+        ULONGLONG StepMs() const { return GetTickCount64() - stepStart; }
+        bool First() const { return !stepEntered; }
+
+        void Out(const char* fmt, ...) {
+            char buf[1024];
+            va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+            Log::Info("[test] %s", buf);
+            out += buf; out += "\r\n";
+        }
+        void AddCheck(bool pass, const char* fmt, ...) {
+            char buf[512];
+            va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+            checks.push_back({ pass, buf });
+            if (pass) Log::Ok("[test] \x1b[32m[PASS]\x1b[0m %s", buf);
+            else      Log::Error("[test] \x1b[31m[FAIL]\x1b[0m %s", buf);
+            out += pass ? "[PASS] " : "[FAIL] "; out += buf; out += "\r\n";
+        }
+        Res Failf(const char* fmt, ...) {
+            char buf[512];
+            va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+            failMsg = buf;
+            return Fail;
+        }
+        bool Cmd(const char* fmt, ...) {
+            char buf[512];
+            va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+            Log::Info("[test] > %s", buf);
+            return Console::Exec(buf);
+        }
+        const char* Param(const char* key, const char* def) const {
+            for (auto& p : params) if (p.first == key) return p.second.c_str();
+            return def;
+        }
+        int   ParamI(const char* key, int def) const   { const char* v = Param(key, nullptr); return v ? atoi(v) : def; }
+        float ParamF(const char* key, float def) const { const char* v = Param(key, nullptr); return v ? (float)atof(v) : def; }
+        bool        jumped = false;          // the step called Goto this tick
+        void Goto(size_t step) { i = step; stepStart = GetTickCount64(); stepEntered = false; jumped = true; }
+    };
+
+    // Fills r.steps for a scenario name; false if unknown (tests/Scenarios.hpp).
+    inline bool BuildScenario(Run& r);
+    inline const char* ScenarioList();
+
+    // ---- state ----
+    inline SRWLOCK      g_reqLock = SRWLOCK_INIT;
+    inline std::string  g_request;           // pending "<scenario> k=v ..." / "abort"
+    inline std::unique_ptr<Run> g_run;       // game thread only
+    inline volatile bool g_active = false;   // a run is going (read by the hooks)
+    inline volatile bool g_eject  = false;   // "eject" requested through run.txt
+    inline volatile ULONGLONG g_lastTickMs = 0;
+    inline Config       g_savedCfg;
+    // ragebot cost while a run is active (hkCreateMove)
+    inline int64_t      g_rageQpc = 0, g_rageMaxQpc = 0;
+    inline int          g_rageCalls = 0;
+    // weapon to select through the command (entity index): "slot1" / "use" go through the
+    // game's input and do nothing while CS2 is not focused. ApplyCmd puts it in
+    // base.weaponselect (has bit 0x400) of each command until the step clears it.
+    inline int          g_weaponSelect = 0;
+
+    inline bool Active() { return g_active; }
+    inline bool EjectRequested() { return g_eject; }
+
+    inline void Request(const std::string& line) {
+        AcquireSRWLockExclusive(&g_reqLock);
+        g_request = line;
+        ReleaseSRWLockExclusive(&g_reqLock);
+    }
+
+    inline std::string Dir(const char* sub = nullptr) {
+        char base[MAX_PATH];
+        DWORD n = GetEnvironmentVariableA("APPDATA", base, MAX_PATH);
+        if (!n || n >= MAX_PATH - 64) return {};
+        std::string d = std::string(base) + "\\MollySDK\\tests";
+        CreateDirectoryA((std::string(base) + "\\MollySDK").c_str(), nullptr);
+        CreateDirectoryA(d.c_str(), nullptr);
+        if (sub) { d += "\\"; d += sub; CreateDirectoryA(d.c_str(), nullptr); }
+        return d;
+    }
+
+    // loaded.txt tells tests/run.py that this build is injected (and which one).
+    inline void Init() {
+        std::string d = Dir();
+        if (d.empty()) return;
+        if (FILE* f = fopen((d + "\\loaded.txt").c_str(), "w")) {
+            fprintf(f, "pid=%lu\nbuild=%s %s\n", GetCurrentProcessId(), __DATE__, __TIME__);
+            fclose(f);
+        }
+        DeleteFileA((d + "\\run.txt").c_str());   // a stale request from before injection
+        Log::Info("[test] tests: F6 = run \"rage\", F7 = abort, or write \"<scenario> [k=v ...]\" to %s\\run.txt (scenarios: %s)",
+                  d.c_str(), ScenarioList());
+    }
+    inline void Shutdown() {
+        std::string d = Dir();
+        if (!d.empty()) DeleteFileA((d + "\\loaded.txt").c_str());
+    }
+
+    // ---- run lifecycle (game thread, except Finish from the render thread on a stall) ----
+    inline void Finish(bool aborted, const char* why, bool canSendCmds) {
+        Run& r = *g_run;
+        g_cfg = g_savedCfg;                      // the player's config back
+        g_weaponSelect = 0;
+        ShotLog::g_enabled = false;
+        if (canSendCmds) for (auto& c : r.cleanup) r.Cmd("%s", c.c_str());
+        int pass = 0, fail = 0;
+        for (auto& c : r.checks) (c.pass ? pass : fail)++;
+        if (aborted || !r.failMsg.empty()) {
+            ++fail;
+            char buf[600];
+            snprintf(buf, sizeof(buf), "%s at step %zu/%zu \"%s\": %s", aborted ? "ABORTED" : "FAILED",
+                     r.i + 1, r.steps.size(), r.i < r.steps.size() ? r.steps[r.i].name : "-",
+                     why ? why : r.failMsg.c_str());
+            Log::Error("[test] \x1b[31m[FAIL]\x1b[0m %s", buf);
+            r.out += "[FAIL] "; r.out += buf; r.out += "\r\n";
+        }
+        double secs = (GetTickCount64() - r.runStart) / 1000.0;
+        char tail[256];
+        snprintf(tail, sizeof(tail), "%s: %d passed, %d failed in %.1f s", r.scenario.c_str(), pass, fail, secs);
+        r.out += tail; r.out += "\r\n";
+
+        // result file
+        std::string path;
+        std::string d = Dir("results");
+        if (!d.empty()) {
+            SYSTEMTIME t; GetLocalTime(&t);
+            char name[128];
+            snprintf(name, sizeof(name), "\\%s-%04d%02d%02d-%02d%02d%02d.txt", r.scenario.c_str(),
+                     t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+            path = d + name;
+            if (FILE* f = fopen(path.c_str(), "wb")) { fwrite(r.out.data(), 1, r.out.size(), f); fclose(f); }
+            else path.clear();
+        }
+        (fail ? Log::Error : Log::Ok)("[test] %s", tail);
+        Log::Info("DONE %s pass=%d fail=%d result=%s", r.scenario.c_str(), pass, fail, path.empty() ? "-" : path.c_str());
+        g_active = false;
+        g_run.reset();
+    }
+
+    inline void Start(const std::string& line, uintptr_t client, uintptr_t local) {
+        auto r = std::make_unique<Run>();
+        // "<scenario> k=v k=v"
+        size_t p = 0;
+        auto next = [&](std::string& tok) {
+            while (p < line.size() && isspace((unsigned char)line[p])) ++p;
+            size_t s = p;
+            while (p < line.size() && !isspace((unsigned char)line[p])) ++p;
+            tok = line.substr(s, p - s);
+            return !tok.empty();
+        };
+        std::string tok;
+        if (!next(r->scenario)) return;
+        while (next(tok)) {
+            size_t eq = tok.find('=');
+            if (eq == std::string::npos) r->params.push_back({ tok, "1" });
+            else r->params.push_back({ tok.substr(0, eq), tok.substr(eq + 1) });
+        }
+        r->runStart = r->stepStart = GetTickCount64();
+        r->client = client; r->local = local;
+        g_savedCfg = g_cfg;
+        g_run = std::move(r);
+        g_active = true;
+        g_rageQpc = g_rageMaxQpc = 0; g_rageCalls = 0;
+        Run& run = *g_run;
+        run.Out("==== test \"%s\" (%s) ====", run.scenario.c_str(), line.c_str());
+        if (!BuildScenario(run)) {
+            run.failMsg = std::string("unknown scenario; known: ") + ScenarioList();
+            Finish(false, nullptr, false);
+        }
+    }
+
+    // hkCreateMove, after the ragebot. `tick` = the command's client_tick.
+    inline void OnCreateMove(int tick) {
+        g_lastTickMs = GetTickCount64();
+        uintptr_t client = Offsets::ClientBase();
+        uintptr_t local  = GetLocalPawn(client);
+        ShotLog::Tick(tick, client, local);
+
+        std::string req;
+        AcquireSRWLockExclusive(&g_reqLock);
+        req.swap(g_request);
+        ReleaseSRWLockExclusive(&g_reqLock);
+        if (!req.empty()) {
+            if (req == "abort") { if (g_run) Finish(true, "abort requested", true); }
+            else if (g_run) Log::Warn("[test] \"%s\" ignored: \"%s\" is still running (F7 / \"abort\" stops it)", req.c_str(), g_run->scenario.c_str());
+            else Start(req, client, local);
+        }
+        if (!g_run) return;
+        Run& r = *g_run;
+        if (tick == r.tick) return;              // once per tick (CreateMove also runs per frame)
+        r.tick = tick; r.client = client; r.local = local;
+        if (r.i >= r.steps.size()) { Finish(false, nullptr, true); return; }
+        Step& s = r.steps[r.i];
+        r.jumped = false;
+        Res res = s.fn(r);
+        if (!r.jumped) r.stepEntered = true;
+        if (res == Fail) { Finish(false, nullptr, true); return; }
+        if (res == Wait) {
+            if (!r.jumped && s.timeoutMs && r.StepMs() > s.timeoutMs) {
+                char why[160]; snprintf(why, sizeof(why), "timed out after %lu ms", (unsigned long)s.timeoutMs);
+                r.failMsg = r.failMsg.empty() ? why : r.failMsg + " (" + why + ")";
+                Finish(false, nullptr, true);
+            }
+            return;
+        }
+        if (!r.jumped) r.Goto(r.i + 1);          // Next (a step may also have jumped with Goto)
+        if (r.i >= r.steps.size()) Finish(false, nullptr, true);
+    }
+
+    // Present: keys, the request file, and a run whose game ticks stopped.
+    inline void OnFrame() {
+        static Input::Edge f6, f7;
+        if (f6.Pressed(VK_F6)) Request("rage");
+        if (f7.Pressed(VK_F7)) Request("abort");
+        static ULONGLONG lastPoll = 0;
+        ULONGLONG now = GetTickCount64();
+        if (now - lastPoll >= 250) {
+            lastPoll = now;
+            static std::string path;
+            if (path.empty()) { std::string d = Dir(); if (!d.empty()) path = d + "\\run.txt"; }
+            if (!path.empty() && GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                char line[512] = {};
+                if (FILE* f = fopen(path.c_str(), "rb")) {
+                    size_t n = fread(line, 1, sizeof(line) - 1, f);
+                    fclose(f);
+                    line[n] = 0;
+                    for (char* c = line; *c; ++c) if (*c == '\r' || *c == '\n') { *c = 0; break; }
+                    DeleteFileA(path.c_str());
+                    if (!strcmp(line, "eject")) { Log::Info("[test] eject requested through run.txt"); g_eject = true; }
+                    else if (line[0]) { Log::Info("[test] request from run.txt: %s", line); Request(line); }
+                }
+            }
+        }
+        // a run but no game tick for 30 s (map load failed, main menu): stop it here
+        if (g_active && g_lastTickMs && now - g_lastTickMs > 30000 && g_run)
+            Finish(true, "no game ticks for 30 s (not in a map?)", false);
+    }
+
+    inline void AddRageCost(int64_t qpc) {
+        g_rageQpc += qpc; ++g_rageCalls;
+        if (qpc > g_rageMaxQpc) g_rageMaxQpc = qpc;
+    }
+
+    // Weapon switch through the command: see ApplyCmd
+    inline bool SelectWeaponSeh(void* cmd, int index) {
+        __try {
+            auto* base = *reinterpret_cast<CBaseUserCmdPB**>(reinterpret_cast<uintptr_t>(cmd) + AntiAim::kCmdBase);
+            if (!base) return false;
+            base->weaponselect = index;
+            base->has_bits |= CBASEUSERCMDPB_BITS_WEAPONSELECT;
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    inline void ApplyCmd(void* input, void* cmd) {
+        if (!g_active || !g_weaponSelect || !input || !cmd) return;
+        if (SelectWeaponSeh(cmd, g_weaponSelect)) AntiAim::RefreshCrc(input, cmd);
+    }
+}
+
+#include "Scenarios.hpp"
+
+#else   // !SDK_TESTS: what the hooks call compiles to nothing
+namespace Tests {
+    inline bool Active() { return false; }
+    inline bool EjectRequested() { return false; }
+    inline void Init() {}
+    inline void Shutdown() {}
+    inline void OnCreateMove(int) {}
+    inline void ApplyCmd(void*, void*) {}
+    inline void OnFrame() {}
+    inline void AddRageCost(long long) {}
+}
+#endif

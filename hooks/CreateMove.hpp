@@ -12,6 +12,7 @@
 #include "../features/Aimbot.hpp"
 #include "../features/Ragebot.hpp"
 #include "../engine/Visibility.hpp"
+#include "../tests/Tests.hpp"
 #include "InFlight.hpp"
 
 // CCSGOInput::CreateMove (client.dll, verified on the 2026-11 build):
@@ -65,11 +66,20 @@ namespace CreateMove {
         // Aimbot before anti-aim: anti-aim skips ticks where attack is pressed, so shots keep the aim.
         // g_active (menu closed + focused) is refreshed by Present, which may stop while the
         // game keeps ticking (minimized): check focus here too
-        bool active = Movement::g_active && Input::Focused();
+        // A test run (tests/) drives the game from a shell: it runs unfocused too.
+        bool active = (Movement::g_active && Input::Focused()) || Tests::Active();
         { Profile::Scope z(pzBhop); Movement::OnCreateMove(input, cmd, active); }
         bool silentAimed = false;
         // Ragebot (when enabled) instead of the legit aimbot: Aimbot::Allowed is false then.
-        { Profile::Scope z(pzRage); silentAimed = Ragebot::OnCreateMove(input, cmd, active); }
+        {
+            Profile::Scope z(pzRage);
+            int64_t r0 = Tests::Active() ? Profile::Now() : 0;
+            silentAimed = Ragebot::OnCreateMove(input, cmd, active);
+            if (r0) Tests::AddRageCost(Profile::Now() - r0);
+        }
+        // tests: shot log + the running scenario's step (after the ragebot decided)
+        Tests::OnCreateMove(AntiAim::CmdTickSeh(cmd));
+        Tests::ApplyCmd(input, cmd);
         if (!g_cfg.rage_enabled)
         { Profile::Scope z(pzAim); silentAimed = Aimbot::OnCreateMove(input, cmd, active) && g_cfg.aimbot_silent; }
         {

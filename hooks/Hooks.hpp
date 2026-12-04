@@ -30,6 +30,7 @@
 #include "../engine/Console.hpp"
 #include "../features/AimPunch.hpp"
 #include "../features/ShotLog.hpp"
+#include "../tests/Tests.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -322,6 +323,7 @@ namespace Hooks {
         glowScope.End();
 
         ClanTag::Tick();
+        Tests::OnFrame();                            // test keys (F6 / F7) and tests/run.txt
 
         // ---- ImGui frame ----
         ImGui_ImplDX11_NewFrame();
