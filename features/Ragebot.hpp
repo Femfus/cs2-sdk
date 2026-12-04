@@ -1020,12 +1020,16 @@ namespace Ragebot {
                         g_aimPoint = r.point; g_aimWhen = GetTickCount64();
                         g_aimAng = ang;
                         bool scoped = !m_bIsScoped || Read<bool>(local + m_bIsScoped);
-                        if (g_cfg.rage_autoscope && IsSniperDef(def) && !scoped) {
+                        bool canFire = CanFire(ctx.controller, weapon);
+                        // auto-scope only once the weapon can fire: a bolt sniper is unscoped for its
+                        // whole cooldown and the game scopes it back in at the ready tick, so a press
+                        // before that does nothing and would keep the early stop below from running
+                        if (g_cfg.rage_autoscope && IsSniperDef(def) && !scoped && canFire) {
                             if (!g_scopeWait && !g_scopePrev) {
                                 g_scopeNow = true; g_scopeWait = 24;
                                 InterlockedIncrement(&g_scopes);
                             }
-                        } else if (g_cfg.rage_autofire && !g_pressPrev && CanFire(ctx.controller, weapon)) {
+                        } else if (g_cfg.rage_autofire && !g_pressPrev && canFire) {
                             Vector3 bullet = ang + punch;   // where the bullet really goes (before spread)
                             bool hcOk = HitChanceOk(weapon, r.pawn, eye, bullet);
                             if (hcOk && stopOn && StopAbove(weapon)) {
