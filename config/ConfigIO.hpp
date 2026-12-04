@@ -8,6 +8,8 @@
 #include <map>
 #include <algorithm>
 #include <charconv>
+#include <cmath>
+#include <climits>
 #include "../Config.hpp"
 #include "../debug/Log.hpp"
 
@@ -108,6 +110,7 @@ namespace ConfigIO {
                 char* e = nullptr;
                 v = strtod(p, &e);
                 if (e == p || e > end) return false;
+                if (!std::isfinite(v)) return false;   // strtod also reads "inf", "nan" and 1e999
                 p = e; return true;
             }
             bool Lit(const char* w) {
@@ -148,16 +151,19 @@ namespace ConfigIO {
         inline void Get(const Object& o, const char* k, bool& v) {
             auto it = o.find(k); if (it != o.end() && it->second.type == Value::Bool) v = it->second.b;
         }
+        // clamped before the cast: an out-of-range double -> int/float cast is undefined
+        inline int   ToInt(double d)   { return d < -2147483648.0 ? INT_MIN : d > 2147483647.0 ? INT_MAX : (int)d; }
+        inline float ToFloat(double d) { return d < -3.4e38 ? -3.4e38f : d > 3.4e38 ? 3.4e38f : (float)d; }
         inline void Get(const Object& o, const char* k, int& v) {
-            auto it = o.find(k); if (it != o.end() && it->second.type == Value::Number) v = (int)it->second.num;
+            auto it = o.find(k); if (it != o.end() && it->second.type == Value::Number) v = ToInt(it->second.num);
         }
         inline void Get(const Object& o, const char* k, float& v) {
-            auto it = o.find(k); if (it != o.end() && it->second.type == Value::Number) v = (float)it->second.num;
+            auto it = o.find(k); if (it != o.end() && it->second.type == Value::Number) v = ToFloat(it->second.num);
         }
         inline void Get(const Object& o, const char* k, float (&v)[4]) {
             auto it = o.find(k);
             if (it == o.end() || it->second.type != Value::Array || it->second.arr.size() != 4) return;
-            for (int i = 0; i < 4; ++i) v[i] = (float)it->second.arr[i];
+            for (int i = 0; i < 4; ++i) v[i] = ToFloat(it->second.arr[i]);
         }
         template<size_t N> inline void Get(const Object& o, const char* k, char (&v)[N]) {
             auto it = o.find(k);
@@ -222,6 +228,35 @@ namespace ConfigIO {
         return o;
     }
 
+    // Puts every field back into the range its menu control allows (menu/Menu.hpp), so a
+    // hand-edited or corrupt file can't feed features values they never see from the menu
+    // (an enum index past its name list, a 0 smooth factor, a key code past 255).
+    inline void Sanitize(Config& c) {
+        const Config def{};
+        auto clampF = [](float& v, float lo, float hi) { if (!(v >= lo)) v = lo; if (v > hi) v = hi; };
+        auto clampI = [](int& v, int lo, int hi) { if (v < lo) v = lo; if (v > hi) v = hi; };
+        auto col    = [&](float (&v)[4]) { for (float& x : v) clampF(x, 0.f, 1.f); };
+        auto key    = [](int& v, int d) { if (v < 1 || v > 255) v = d; };
+        clampI(c.esp_box_style, 0, 1);
+        clampF(c.esp_box_corner, 0.05f, 0.5f);
+        col(c.esp_col_enemy); col(c.esp_col_team); col(c.esp_col_hidden);
+        col(c.glow_col_enemy); col(c.glow_col_team); col(c.aimbot_fov_col);
+        clampI(c.glow_range, 50, 1000);
+        clampF(c.aimbot_fov, 1.f, 45.f);
+        clampF(c.aimbot_smooth, 1.f, 20.f);
+        key(c.aimbot_key, def.aimbot_key);
+        key(c.bhop_key, def.bhop_key);
+        key(c.thirdperson_key, def.thirdperson_key);
+        clampF(c.thirdperson_dist, 50.f, 300.f);
+        clampI(c.aa_pitch, 0, 3);                 // AntiAim::PitchCount - 1
+        clampI(c.aa_yaw, 0, 3);                   // AntiAim::YawCount - 1
+        clampF(c.aa_yaw_offset, -180.f, 180.f);
+        clampF(c.aa_jitter, 0.f, 180.f);
+        clampF(c.aa_spin_speed, 1.f, 60.f);
+        clampI(c.clantag_anim, 0, 4);             // ClanTag::Count - 1
+        clampF(c.clantag_speed, 0.5f, 10.f);
+    }
+
     // Parses into `out` (starting from defaults). False, with err set, if the text isn't a
     // JSON object; `out` is then unspecified.
     inline bool Deserialize(const std::string& text, Config& out, std::string& err) {
@@ -232,6 +267,7 @@ namespace ConfigIO {
 #define CFG_GET(f) detail::Get(obj, #f, out.f);
         CFG_FIELDS(CFG_GET)
 #undef CFG_GET
+        Sanitize(out);
         return true;
     }
 
