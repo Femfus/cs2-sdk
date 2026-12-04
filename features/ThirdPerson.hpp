@@ -303,7 +303,9 @@ namespace ThirdPerson {
         if (!g_ready) return;
 
         static Input::Edge s_key;
-        if (s_key.Pressed(g_cfg.thirdperson_key) && !menuOpen && g_cfg.thirdperson_enabled) {
+        // not while typing: a 'v' in the console or chat used to flip the camera
+        if (s_key.Pressed(g_cfg.thirdperson_key) && !menuOpen && g_cfg.thirdperson_enabled &&
+            !Input::GameCursorShown()) {
             DWORD pid = 0;
             GetWindowThreadProcessId(GetForegroundWindow(), &pid);
             if (pid == GetCurrentProcessId()) g_toggled = !g_toggled;

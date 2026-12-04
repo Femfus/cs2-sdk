@@ -58,6 +58,14 @@ namespace Input {
         return (msg || (IsMouse(vk) && async)) && Focused();
     }
 
+    // The game is showing its own cursor: console, chat, pause menu or buy menu is open and
+    // keys are text or menu input, not hotkeys. In play CS2 hides the cursor and clips it
+    // to a 1x1 rect (checked: hidden in play; shown with the console, chat and the esc menu).
+    inline bool GameCursorShown() {
+        CURSORINFO ci{ sizeof(ci) };
+        return GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING);
+    }
+
     inline uint32_t Presses(int vk) {
         return (vk > 0 && vk <= 255) ? g_presses[vk].load(std::memory_order_relaxed) : 0;
     }
