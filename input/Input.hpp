@@ -20,17 +20,24 @@ namespace Input {
     inline std::atomic<uint8_t>  g_down[256]    = {};
     inline std::atomic<uint32_t> g_presses[256] = {};
     inline HWND                  g_hwnd         = nullptr;   // CS2 window, set when WndProc is hooked
-    inline std::atomic<bool>     g_seenMessage{ false };     // at least one key/button event recorded
+    inline std::atomic<bool>     g_seenMessage{ false };     // the WndProc hook delivered a key/button message
 
+    // CS2 is the foreground window. Before the WndProc hook knows the window (first
+    // Present), any foreground window of this process counts, so INSERT typed into another
+    // app can't eject during injection.
     inline bool Focused() {
-        return g_hwnd && GetForegroundWindow() == g_hwnd;
+        HWND fg = GetForegroundWindow();
+        if (!fg) return false;
+        if (g_hwnd) return fg == g_hwnd;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(fg, &pid);
+        return pid == GetCurrentProcessId();
     }
 
     inline void Set(int vk, bool down) {
         if (vk <= 0 || vk > 255) return;
         uint8_t was = g_down[vk].exchange(down ? 1 : 0, std::memory_order_relaxed);
         if (down && !was) g_presses[vk].fetch_add(1, std::memory_order_relaxed);
-        g_seenMessage.store(true, std::memory_order_relaxed);
     }
 
     // Focus lost: drop everything so no key stays "held" while the game is in the background.
@@ -39,7 +46,9 @@ namespace Input {
     }
 
     // Before the WndProc hook exists (or if it never sees a message) fall back to polling,
-    // so input never goes dead.
+    // so input never goes dead. Only window messages end the fallback: raw mouse input
+    // arrives before the WndProc hook exists, and ending polling on it left the keyboard
+    // (INSERT included) dead until the first Present.
     inline bool Fallback() { return !g_seenMessage.load(std::memory_order_relaxed); }
 
     // Mouse buttons are also polled. CS2 (SDL3) reads the mouse through raw input, and an
@@ -53,7 +62,7 @@ namespace Input {
     inline bool Down(int vk) {
         if (vk <= 0 || vk > 255) return false;
         bool async = (GetAsyncKeyState(vk) & 0x8000) != 0;
-        if (Fallback()) return async && (!g_hwnd || Focused());
+        if (Fallback()) return async && Focused();
         bool msg = g_down[vk].load(std::memory_order_relaxed) != 0;
         return (msg || (IsMouse(vk) && async)) && Focused();
     }
@@ -94,6 +103,8 @@ namespace Input {
 
     // From hkWndProc, before anything can swallow the message.
     inline void OnWndProc(UINT msg, WPARAM wp, LPARAM lp) {
+        if ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST))
+            g_seenMessage.store(true, std::memory_order_relaxed);
         switch (msg) {
         case WM_KEYDOWN: case WM_SYSKEYDOWN: {
             int vk = (int)wp;
