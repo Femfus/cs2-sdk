@@ -218,8 +218,45 @@ Each item says what's wrong with the current way and what replaces it.
   its signature matches). If Phase 0 shows glow doesn't stick, skip it and invest in
   chams (Phase 3) instead.
 
-### R5. Visibility with the hit entity `[ ]`
-- **Now:** "visible" means nothing was hit more than 24 units before the target point.
+### R5. Visibility with the hit entity `[x]`
+- **Done (2026-12-04):** tested in game (Nuke, offline with bots).
+  - **Hit entity at trace + 0x08** (fraction at +0xAC). Found from another TraceShape
+    caller (client+0x82211B, build 2000951, mask 0xC3011) that right after the call does
+    `movss xmm0,[rbp+0x7C]` (fraction), compares it to 1.0, then `mov rcx,[rbp-0x28]`,
+    null-checks it and makes a virtual call on it: same rbp base, so entity = 0xAC - (0x7C
+    + 0x28) = 0x08. Two more callers (client+0x99C8B0, +0x9C6C1D) read
+    `[trace+8]->[+0x10]->[+0x10]` (entity -> identity -> handle). `Trace::Resolve` finds
+    that call site by pattern, checks it calls the same TraceShape, and derives the offset
+    from the two displacements; if anything fails it logs a warning and visibility falls
+    back to the 24-unit rule. Log: `[trace] ... fraction@+0xAC hit_entity@+0x8`.
+  - **Checked in game:** traces at a bot return the bot's own pawn pointer (fraction
+    ~0.99: the bullet mask stops on player hitboxes, a few units before the centre);
+    at a wall the world entity (non-null, the same pointer for every wall); at a bot
+    behind another bot, the front bot's pawn.
+  - **Rule:** a point is visible when the trace stops on the target pawn or hits nothing.
+    Points: the centre of the thickest hitbox capsule per body part (R2 hitbox groups:
+    head_0, spine_1, pelvis, leg_upper, arm_upper), traced in the order head, chest,
+    stomach, legs, arms; the first visible part ends it. `Visibility::Mask(slot, pawn)`
+    gives Bit(part) of that part, 0 if all hidden, -1 if no fresh result; `Get()` is
+    Visible / Hidden / Unknown as before. Debug line: `vis parts (slot:part) 17:01 18:00`.
+  - **Cost bound:** 1 trace for a player whose head is visible, up to 7 for a hidden one.
+    Each player is re-traced at most every 30 ms and one CreateMove call starts no new
+    player after 6 traces (round robin, carries on next call). Profiler "visibility":
+    10 enemies, 8 visible: avg 20 us / call, max 100-250 (one 341); 10 enemies all hidden:
+    avg 25 us, max 56-212 (~1,650 traces/s). Before (2 points every other call): avg ~12 us
+    with 1-2 enemies.
+  - **Aimbot:** `AimPoint` aims at the head unless the head is hidden and another part is
+    visible, then at that part's hitbox centre. Fully hidden players are skipped (vis only).
+  - **Scenarios:** open: head part; behind a pillar/wall: hidden (world hit); head over
+    the edge of a box, body behind it: head only; on a container with a lamp post in
+    front: head/chest/stomach hidden, left leg visible -> aimbot aimed at leg_l and hit
+    (100 -> 36 hp); bot behind a bot: back one hidden (front pawn hit); fully hidden in
+    the FOV: aimed_ticks stayed 0; moving bots: parts change as they walk behind cover
+    (01 -> 10 -> 00 -> 01 -> 02). ESP colour follows (hidden colour vs enemy colour).
+  - **Limits:** smoke does not block (a smoke check is separate); chain-link fences
+    block (the bullet trace stops on them: no penetration, see autowall); parts after the
+    first visible one are not traced, so the mask is "best part", not every part.
+- **Before:** "visible" meant nothing was hit more than 24 units before the target point.
   That's a guess that covers both possible mask behaviours.
 - **Better:** read the hit entity from the trace result (find its offset the same way the
   fraction was found, from the game's own code) and compare it to the target pawn. Trace
@@ -512,8 +549,10 @@ CreateMove.
   - Skip teammates unless a consumer wants them.
   - Skip players outside the aimbot FOV when only the aimbot asks.
   - Round-robin half the players per tick (results are valid for 250 ms anyway).
-  - Done: teammates are skipped unless the aimbot needs them, and each player is traced
-    every other tick (alternating halves). Not done: the aimbot-FOV filter. Not yet run in game.
+  - Done: teammates are skipped unless the aimbot needs them. Since R5 each player is
+    re-traced at most every 30 ms with a 6-trace budget per call (round robin) and the
+    trace stops at the first visible part; measured in game (see R5). Not done: the
+    aimbot-FOV filter.
   - Should cut traces by 3–6x.
 - [ ] **O3. One per-tick context.** Movement, anti-aim and visibility each call
   `GetModuleHandleA("client.dll")` and `GetLocalPawn()` (controller → handle → entity,
