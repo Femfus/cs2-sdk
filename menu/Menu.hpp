@@ -210,6 +210,9 @@ namespace Menu {
         ImGui::SliderFloat("Hit chance", &g_cfg.rage_hitchance, 0.f, 100.f, "%.0f%%");
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Autofire waits until this share of the weapon's spread hits the target. 0 = off.");
+        ImGui::Checkbox("Exact seed hit chance", &g_cfg.rage_seedhc);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Hit chance from the shot's own spread seed: whether this exact bullet hits, instead of the share of all bullets.");
         ImGui::SetNextItemWidth(160.f);
         ImGui::Combo("Auto-stop", &g_cfg.rage_autostop, Ragebot::kStopNames);
         if (ImGui::IsItemHovered())

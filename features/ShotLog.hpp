@@ -12,6 +12,8 @@
 #include "Ragebot.hpp"
 #include "../engine/Visibility.hpp"
 #include "../engine/TickContext.hpp"
+#include "../engine/ServerLog.hpp"
+#include "../engine/Seed.hpp"
 
 // Shot log: every ragebot attack press, resolved to hit / miss, with a best-effort miss
 // reason. Used by the in-game tests (tests/), reusable for hit markers / "body aim after
@@ -65,11 +67,36 @@
 //                  "occlusion" (hidden was the point). Kept as RUnknown + Shot::wallMiss so
 //                  the reason table stays the size tests/OverlayDraw.hpp mirrors; use
 //                  ReasonName() for the text.
+//
+// Server truth (engine/ServerLog.hpp live, tests/Script.hpp "truth on"): each press gets the
+// server's own record of the bullet (FireBullets line: seed, inaccuracy, spread, speed; the
+// lag-comp head check; shoot-position error; lag-comp fallback), paired in order: a record
+// goes to the oldest press of the last kFireWindow ticks that has none. Then:
+//   - a press is predicted at the press tick: the exact bullet (engine/Seed.hpp: the seed of
+//     the sent angles + the tick, the spread draws, the shot-tick inaccuracy; 0 / 0 when the
+//     script set weapon_accuracy_nospread 1, g_noSpread) against the target's capsules ->
+//     predHit. "agree" = predHit equals the server's verdict.
+//   - a shot resolves kTruthTicks ticks after its record arrived (not kResolveTicks); a hit
+//     counter rise that finds no pending shot turns the newest such early miss (<= kLateTicks
+//     old) into a hit (lateHit), so an early resolve never loses a hit.
+//   - every miss gets a truth class (TClass, first match): nofire (no record: the server did
+//     not fire), seed (server seed != predicted), accuracy (inaccuracy / spread off by more
+//     than max(5e-4, 5 %)), eye (shoot position mismatch line), lagcomp_time (the server fell
+//     back to target time / clamped), pose_angle (head check abs angle diff > 1 deg: the
+//     resolver class), pose_position (abs origin diff > 0.25 u), pose_anim (head diff > 0.5 u
+//     with origin + angles equal), predicted (the prediction said miss: spread, expected),
+//     hitbox (none of these: capsule model / occlusion). seed / accuracy are skipped with
+//     no spread. Without truth the old reason above stays the only one.
 namespace ShotLog {
 
     enum Reason : int { RNone = 0, ROcclusion, RMoved, RRecoil, RSpread, RResolver, RUnknown, RCount };
     inline const char* kReasonNames[RCount] = { "-", "occlusion", "lagcomp/moved", "recoil", "spread", "resolver", "unknown" };
     enum State : int { Pending = 0, Hit, Miss, NoFire };
+    // truth classes of a miss (server truth on), see the top
+    enum TClass : int { TNone = 0, TNoFire, TSeed, TAccuracy, TEye, TLagTime, TPoseAngle, TPosePos, TPoseAnim,
+                        TPredicted, THitbox, TCount };
+    inline const char* kTClassNames[TCount] = { "-", "nofire", "seed", "accuracy", "eye", "lagcomp_time", "pose_angle",
+                                                "pose_position", "pose_anim", "predicted", "hitbox" };
 
     constexpr int kFireTicks    = 4;    // a press must fire within this many ticks
     constexpr int kResolveTicks = 16;   // no hit by then (250 ms): miss
@@ -78,6 +105,12 @@ namespace ShotLog {
     constexpr float kPathDev    = 2.f;  // units off the press velocity's line: "moved"
     constexpr float kLagFrac    = 0.5f; // the centre line must hit the target shifted by this much of a tick's movement
     constexpr float kTeleport   = 400.f;// u/s: faster is a teleport, not movement
+    constexpr int kTruthTicks   = 2;    // truth: a shot resolves this many ticks after its server record
+    constexpr int kTruthWait    = 8;    // truth: fired with no record this many ticks after: nofire
+    constexpr int kFireWindow   = 16;   // a record pairs with a press at most this many ticks old
+    constexpr int kLateTicks    = 8;    // a late hit may still turn a truth-resolved miss this old
+    constexpr float kTpJump     = 64.f; // units in one tick: the target teleported (tpPress)
+    constexpr int kTpTicks      = 3;
     constexpr int kMax          = 1024;
 
     struct Shot {
@@ -104,6 +137,27 @@ namespace ShotLog {
         int     latency;       // ticks from the press to the hit
         int     tag;           // caller's label (test case index), g_tag at the press
         bool    wallMiss;      // a wall shot (in.wall) with predicted damage > 0 that missed: reason "wall"
+        // prediction at the press (exact seed)
+        bool    havePred;      // predHit / seedPred computed
+        bool    noSpread;      // g_noSpread at the press
+        bool    predHit;       // the predicted bullet hits a capsule
+        int32_t seedPred;      // predicted seed
+        float   predInacc, predSpread;
+        bool    tpPress;       // pressed within kTpTicks ticks of the target jumping > kTpJump / appearing
+        // server truth (engine/ServerLog.hpp)
+        bool    truth;         // a server record is attached
+        int     truthTick;     // tick it was attached
+        int32_t svSeed;
+        float   svInacc, svSpread, svVel;
+        int     svMode;
+        bool    lc;            // a head-check line (any difference)
+        float   lcHead, lcPos, lcAng;
+        bool    shootErr;
+        float   shootDiff;
+        int     lcMode;        // ServerLog::LcMode
+        int     tclass;        // TClass (misses)
+        int     resolveTick;
+        bool    lateHit;       // resolved as a miss early, then the hit counter came
     };
 
     // Miss reason text of a shot ("wall" for wallbang misses, see the top).
@@ -113,6 +167,10 @@ namespace ShotLog {
     }
 
     inline bool      g_enabled = false;
+    inline bool      g_noSpread = false;       // the script set weapon_accuracy_nospread 1 (prediction: no spread)
+    inline int       g_truthExtra = 0;         // server records no press took (other shooters, late)
+    inline int       g_lateHits = 0;
+    inline int       g_seedLogs = 0;           // seed mismatch diagnostics printed
     inline int       g_tag     = 0;
     inline Shot      g_shots[kMax];
     inline int       g_count   = 0;
@@ -165,8 +223,12 @@ namespace ShotLog {
     inline uintptr_t g_hpPawn[65] = {};
     inline Vector3   g_pos[65] = {};
 
+    inline int       g_jumpTick[65] = {};
+
     inline void Reset() {
         g_count = 0; g_hitsBySignal[0] = g_hitsBySignal[1] = 0;
+        g_truthExtra = g_lateHits = g_seedLogs = 0;
+        memset(g_jumpTick, 0, sizeof(g_jumpTick));
         g_lastTick = -1; g_lastSeq = Ragebot::g_shotSeq; g_lastHits = -1; g_lastWeapon = 0;
         memset(g_hp, 0, sizeof(g_hp)); memset(g_hpPawn, 0, sizeof(g_hpPawn));
     }
@@ -200,11 +262,78 @@ namespace ShotLog {
         else                                                       s.reason = RUnknown;
     }
 
+    inline bool AccOff(float sv, float pred) {
+        float d = fabsf(sv - pred), tol = 0.05f * fabsf(sv);
+        return d > (tol > 5e-4f ? tol : 5e-4f);
+    }
+    // TClass of a resolved miss (truth on), first match (see the top).
+    inline int Classify(const Shot& s) {
+        if (!s.truth) return TNoFire;
+        if (!s.noSpread && s.havePred && s.svSeed != s.seedPred) return TSeed;
+        if (!s.noSpread && s.havePred && (AccOff(s.svInacc, s.predInacc) || AccOff(s.svSpread, s.predSpread))) return TAccuracy;
+        if (s.shootErr) return TEye;
+        if (s.lcMode == ServerLog::LcTarget || s.lcMode == ServerLog::LcClamped) return TLagTime;
+        if (s.lcAng > 1.f) return TPoseAngle;
+        if (s.lcPos > 0.25f) return TPosePos;
+        if (s.lcHead > 0.5f) return TPoseAnim;
+        if (s.havePred && !s.predHit) return TPredicted;
+        return THitbox;
+    }
+
+    // Seed mismatch: which inputs would have given the server's seed (OPEN-7: attack tick,
+    // angles with / without punch, digest word, byte order, CS:GO's & 0xFF (+1)). Logged for
+    // the first few mismatches of a run.
+    inline void SeedDiag(const Shot& s) {
+        if (g_seedLogs >= 6) return;
+        ++g_seedLogs;
+        const Vector3 angs[2] = { s.in.ang, s.in.ang + s.in.punch };
+        for (int a = 0; a < 2; ++a)
+            for (int dt = -3; dt <= 3; ++dt)
+                for (int w = 0; w < 5; ++w)
+                    for (int be = 0; be < 2; ++be) {
+                        int32_t v = Seed::Compute(angs[a].x, angs[a].y, s.in.tick + dt, { w, be != 0 });
+                        if (v == s.svSeed || (v & 0xFF) == s.svSeed || (v & 0xFF) + 1 == s.svSeed) {
+                            Log::Warn("[shotlog] seed mismatch (server %d, predicted %d): matches angles %s, tick %+d, digest word %d %s%s",
+                                      s.svSeed, s.seedPred, a ? "sent+punch" : "sent", dt, w, be ? "big-endian" : "little-endian",
+                                      v == s.svSeed ? "" : ((v & 0xFF) == s.svSeed ? " (& 0xFF)" : " ((& 0xFF) + 1)"));
+                            return;
+                        }
+                    }
+        Log::Warn("[shotlog] seed mismatch (server %d, predicted %d, tick %d, ang %.3f %.3f): no tried variant matches",
+                  s.svSeed, s.seedPred, s.in.tick, s.in.ang.x, s.in.ang.y);
+    }
+
+    // A server record: to the oldest press of the last kFireWindow ticks without one that
+    // the client saw fire; else the oldest unfired / nofire one (the client missed it).
+    inline void Attach(const ServerLog::Rec& r, int tick) {
+        Shot* best = nullptr;
+        Shot* other = nullptr;
+        for (int i = g_count - 1; i >= 0; --i) {
+            Shot& s = g_shots[i];
+            if (tick - s.in.tick > kFireWindow) break;
+            if (s.truth || s.in.tick > r.tick) continue;
+            if (s.state == Pending && s.fired) best = &s;             // keep going: the oldest wins
+            else if (s.state == Pending || s.state == NoFire) other = &s;
+        }
+        if (!best) best = other;
+        if (!best) { ++g_truthExtra; return; }
+        Shot& s = *best;
+        s.truth = true; s.truthTick = tick;
+        if (s.state == NoFire) s.state = Pending;                     // the client missed seeing it fire
+        if (!s.fired) { s.fired = true; s.fireTick = tick; }
+        s.svSeed = r.seed; s.svInacc = r.inacc; s.svSpread = r.spread; s.svVel = r.vel; s.svMode = r.mode;
+        s.lc = r.lc; s.lcHead = r.lcHead; s.lcPos = r.lcPos; s.lcAng = r.lcAng;
+        s.shootErr = r.shootErr; s.shootDiff = r.shootDiff; s.lcMode = r.lcMode;
+        if (s.havePred && !s.noSpread && s.svSeed != s.seedPred) SeedDiag(s);
+    }
+
     // Once per tick, after Ragebot::OnCreateMove.
     inline void Tick(const TickContext& ctx) {
         int tick = ctx.tick;
         uintptr_t client_base = ctx.client, local = ctx.pawn;
+        ServerLog::Pump(tick);   // server truth lines (nothing when off)
         if (!g_enabled || tick == g_lastTick || !local) return;
+        bool firstTick = g_lastTick < 0;
         int dt = g_lastTick >= 0 ? tick - g_lastTick : 1;
         if (dt <= 0 || dt > 64) dt = 1;
         g_lastTick = tick;
@@ -220,7 +349,8 @@ namespace ShotLog {
             if (g_hpPawn[i] == pawn) {
                 if (hp < g_hp[i]) drop[i] = g_hp[i] - hp;
                 vel[i] = (o - g_pos[i]) * (64.f / (float)dt);
-            }
+                if ((o - g_pos[i]).Length() > kTpJump) g_jumpTick[i] = tick;
+            } else if (!firstTick) g_jumpTick[i] = tick;   // (re)appeared: spawn / respawn / back from dormant
             g_hpPawn[i] = pawn; g_hp[i] = hp; g_pos[i] = o;
         }
 
@@ -258,7 +388,24 @@ namespace ShotLog {
                 }
                 Ragebot::g_hc = hcSave;
                 s.spread = Ragebot::g_hcSpread; s.inacc = Ragebot::g_hcInacc;
+                s.tpPress = slot && g_jumpTick[slot] && s.in.tick - g_jumpTick[slot] >= 0 && s.in.tick - g_jumpTick[slot] <= kTpTicks;
+                // the exact bullet of this press (seed of the sent angles + tick)
+                s.noSpread = g_noSpread;
+                s.predInacc = g_noSpread ? 0.f : s.inacc;
+                s.predSpread = g_noSpread ? 0.f : s.spread;
+                if (w && s.in.pawn && s.hc >= 0) {
+                    s.predHit = Ragebot::SeedHits(w, s.in.pawn, s.in.eye, s.in.ang, s.in.punch, s.in.tick,
+                                                  s.predSpread, s.predInacc, &s.seedPred);
+                    s.havePred = true;
+                }
             }
+        }
+
+        // server records of fired bullets (truth on)
+        bool truthLive = ServerLog::IsLive();
+        if (truthLive) {
+            ServerLog::Rec rec;
+            while (ServerLog::Pop(tick, rec)) Attach(rec, tick);
         }
 
         // the target's path right after the press, against the press velocity's straight line
@@ -299,9 +446,13 @@ namespace ShotLog {
                 if (s.state == Pending && s.fired && s.in.slot >= 1 && s.in.slot <= 64 && drop[s.in.slot]) { k = 1; src = 1; }
             }
         }
+        for (int pass = 0; pass < 2 && k > 0; ++pass)
         for (int i = g_count - 1; i >= 0 && k > 0; --i) {
             Shot& s = g_shots[i];
-            if (s.state != Pending || !s.fired || s.in.tick >= tick) continue;
+            if (pass == 0 && (s.state != Pending || !s.fired || s.in.tick >= tick)) continue;
+            // pass 1: nothing pending took it: a miss resolved early on server truth
+            if (pass == 1 && (s.state != Miss || !s.truth || tick - s.resolveTick > kLateTicks || s.in.tick >= tick)) continue;
+            if (pass == 1) { s.lateHit = true; s.reason = RNone; s.tclass = TNone; s.wallMiss = false; ++g_lateHits; }
             s.state = Hit; --k;
             s.latency = tick - s.in.tick;
             int slot = s.in.slot >= 1 && s.in.slot <= 64 ? s.in.slot : 0;
@@ -316,8 +467,15 @@ namespace ShotLog {
         for (int i = 0; i < g_count; ++i) {
             Shot& s = g_shots[i];
             if (s.state != Pending) continue;
-            if (!s.fired && tick - s.in.tick > kFireTicks) s.state = NoFire;
-            else if (s.fired && tick - s.in.tick > kResolveTicks) ResolveMiss(s, client_base);
+            bool miss = false;
+            if (!s.fired && !s.truth && tick - s.in.tick > kFireTicks) { s.state = NoFire; continue; }
+            if (truthLive && s.truth) miss = tick - s.truthTick >= kTruthTicks;
+            else if (truthLive && s.fired) miss = tick - s.fireTick > kTruthWait;
+            else miss = s.fired && tick - s.in.tick > kResolveTicks;
+            if (!miss) continue;
+            ResolveMiss(s, client_base);
+            s.resolveTick = tick;
+            s.tclass = truthLive ? Classify(s) : TNone;
         }
     }
 

@@ -24,7 +24,7 @@ namespace Tests { namespace Script {
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
         VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint,
-        VWallSpot, VAim, VSetFrom, VMark, VCount
+        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -35,7 +35,7 @@ namespace Tests { namespace Script {
         { "set",          "set <cfg field> <value>" },
         { "bots",         "bots <n 1..10>" },
         { "botmove",      "botmove on|off" },
-        { "place",        "place bot <dist>|wall [side]" },
+        { "place",        "place bot <dist>|wall [side] [now] (now: on to the next line once there, not settled)" },
         { "weapon",       "weapon <name> (ak47, deagle, awp, ssg08, ...)" },
         { "hold",         "hold <keys> <seconds>" },
         { "move",         "move <keys>|off [seconds]" },
@@ -56,6 +56,9 @@ namespace Tests { namespace Script {
         { "aim",          "aim bot head|chest | sky | down | wall" },
         { "set_from",     "set_from <cfg field> <metric> [offset]" },
         { "mark",         "mark (the case's per-tick samples start again: ticks, speed, air, duck, bot, visuals)" },
+        { "truth",        "truth on|off (server truth: logging cvars + listener, engine/ServerLog.hpp)" },
+        { "mimic",        "mimic on <yaw offset> | mimic off (the bot copies our commands: bot_mimic)" },
+        { "expect_agree", "expect_agree <max disagreeing shots> (predicted hit/miss == the server's, per shot)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -122,6 +125,13 @@ namespace Tests { namespace Script {
         "hitfx_spawned", "hitfx_extra", "pen_vs_aw_chest", "hitfx_merged", "hitfx_dmg", "hitfx_multi", "hitfx_dmg_diff", "pen_state", "pen_dmg",
         "pen_walls", "pen_runs", "pen_hidden_ticks", "pen_red_ticks", "pen_yellow_ticks", "pen_green_ticks",
         "tp_zoom", "tp_zoom_min", "tp_zoom_max", "tp_leaving", "tp_leaving_ticks",
+        // exact prediction + server truth (features/ShotLog.hpp, engine/ServerLog.hpp)
+        "agree", "disagree", "predicted", "predicted_hits", "truth_ok", "truth_lines", "truth_missing", "truth_extra",
+        "late_hits", "seed_match", "seed_n", "inacc_err_max", "spread_err_max", "lc_checked", "lc_head_max", "lc_head_p95",
+        "lc_pos", "lc_pos_max", "lc_pos_p95", "lc_ang", "lc_ang_max", "lc_ang_p95", "shootpos_err_n", "lc_fallback_n",
+        "tp_held", "tp_presses", "seed_held", "self_tp_waits",
+        "misses.nofire", "misses.seed", "misses.accuracy", "misses.eye", "misses.lagcomp_time", "misses.pose_angle",
+        "misses.pose_position", "misses.pose_anim", "misses.predicted", "misses.hitbox",
     };
     inline bool KnownMetric(const std::string& m) { for (auto* k : kMetrics) if (m == k) return true; return false; }
     inline bool KnownOp(const std::string& o) { return o == "<" || o == "<=" || o == ">" || o == ">=" || o == "==" || o == "!="; }
@@ -281,10 +291,11 @@ namespace Tests { namespace Script {
                 case VBots:    return n == 1 && Int(a[1], iv, 1, 10) ? true : usage();
                 case VBotMove: case VCrouch: case VWalk: case VBhop: return n == 1 && onoff(1) ? true : usage();
                 case VPlace: {
-                    if (n >= 2 && n <= 3 && a[1] == "bot" && a[2] == "wall") return n == 2 || Num(a[3], d) ? true : usage();
-                    if (n < 2 || n > 3 || a[1] != "bot" || !Num(a[2], d) || d < 0.f || d > 4000.f) return usage();
+                    size_t m = n > 0 && a[n] == "now" ? n - 1 : n;   // arguments before "now"
+                    if (m >= 2 && m <= 3 && a[1] == "bot" && a[2] == "wall") return m == 2 || Num(a[3], d) ? true : usage();
+                    if (m < 2 || m > 3 || a[1] != "bot" || !Num(a[2], d) || d < 0.f || d > 4000.f) return usage();
                     double side = 0.0;
-                    if (n == 3 && !Num(a[3], side)) return usage();
+                    if (m == 3 && !Num(a[3], side)) return usage();
                     float reach = (float)sqrt(d * d + side * side);
                     if (reach > out.need) out.need = reach;
                     return true;
@@ -356,6 +367,11 @@ namespace Tests { namespace Script {
                     if (check && !check(a[1], "1", e)) return Fail(in.line, e);
                     return true;
                 }
+                case VTruth:   return n == 1 && onoff(1) ? true : usage();
+                case VMimic:
+                    if (n == 1 && a[1] == "off") return true;
+                    return n == 2 && a[1] == "on" && Num(a[2], d) && d >= -180.0 && d <= 180.0 ? true : usage();
+                case VExpectAgree: return n == 1 && Int(a[1], iv, 0, 10000) ? true : usage();
                 default: return usage();
                 }
             }

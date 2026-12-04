@@ -14,6 +14,13 @@
 // "circle" facing the bot and "leash" (player back on the spot). Movement conditions
 // (crouch, walk, bhop, jump, move, strafe, circle) are Tests::g_cond* and are applied by
 // ApplyMove to every command, so they keep going while "fire" runs.
+//
+// Server truth ("truth on", engine/ServerLog.hpp): the server's per-shot lines are paired
+// with the presses (features/ShotLog.hpp), each press is predicted exactly from its seed,
+// and the metrics agree / seed_match / lc_* / misses.<truth class> check them per shot.
+// Speed: "bots N" keeps bots that are already right (no kick), "spot nuke" kicks only when
+// the line of sight is blocked, "setup" keeps the bots, a placed standing bot counts as
+// settled after kSettleTicks still ticks (not 600 / 500 ms).
 #include <deque>
 #include <algorithm>
 #include "ScriptParse.hpp"
@@ -60,13 +67,17 @@ namespace Tests { namespace Script {
         float tpMin = 1e9f, tpMax = -1.f; int tpLeaving = 0;
         // slow walk: speed on ticks with the plan on for 10+ ticks in a row
         int slowStreak = 0, slowSpTicks = 0; float slowSpMax = 0.f;
+        LONG tpHeld0 = 0, seedHeld0 = 0;    // Ragebot counters at the case start
+        long selfTp0 = 0;                   // Ragebot::g_selfTpWaits at the case start
     };
     inline void Baseline(CaseRun& c) {
         c.held0 = Ragebot::g_tickHeld; c.airHeld0 = Ragebot::g_airHeld; c.fb0 = Ragebot::g_fallbacks;
         c.airStop0 = Ragebot::g_airStopTicks; c.slow0 = Ragebot::g_slowTicks;
         c.hfx0 = HitFx::g_spawned.load(); c.hfxMerged0 = HitFx::g_merged.load(); c.hfxLast = c.hfx0;
         c.penRuns0 = PenCrosshair::g_runs.load();
+        c.selfTp0 = Ragebot::g_selfTpWaits;
     }
+    constexpr int kSettleTicks = 2;         // a standing bot at its place this many ticks: settled
 
     struct State {
         Program prog;
@@ -75,6 +86,9 @@ namespace Tests { namespace Script {
         std::vector<int> caseWant;          // shots of the fire lines per case (overlay)
         RageState rs;                       // spot, bot slot, target, place bookkeeping (Scenarios.hpp)
         bool haveSpot = false, placed = false, botMoves = false, mapTried = false, setupDone = false, botMoveClean = false;
+        bool spotKicked = false, truthClean = false, mimicClean = false, mimic = false;
+        int  settleFrom = -1;               // tick the placed bot was first seen at settlePos (-1 = not)
+        Vector3 settlePos{};
         ULONGLONG mapAt = 0;
         float leash = 300.f;
         ULONGLONG lastLeash = 0;
@@ -108,7 +122,20 @@ namespace Tests { namespace Script {
         // shots (ShotLog)
         int airShots = 0, airHits = 0, wallShots = 0, wallHits = 0, wallMisses = 0;
         int awN = 0, awLe1 = 0; float awErrMax = 0.f; double awErrSum = 0.0, awSigned = 0.0;
+        // exact prediction + server truth (resolved shots)
+        int predN = 0, agree = 0, predHits = 0, truthN = 0, truthMissing = 0, seedN = 0, seedMatch = 0;
+        int lcChecked = 0, shootErrN = 0, lcFallbackN = 0, lateHits = 0, tpPresses = 0;
+        int tclass[ShotLog::TCount] = {};
+        float inaccErrMax = 0.f, spreadErrMax = 0.f;
+        float lcHeadMax = 0.f, lcHeadP95 = 0.f, lcPosMax = 0.f, lcPosP95 = 0.f, lcAngMax = 0.f, lcAngP95 = 0.f;
     };
+    // value at the 95th percentile (nearest rank) of v (sorted here), 0 for none
+    inline float P95(std::vector<float>& v) {
+        if (v.empty()) return 0.f;
+        std::sort(v.begin(), v.end());
+        size_t k = (size_t)ceil(0.95 * (double)v.size());
+        return v[k ? k - 1 : 0];
+    }
     inline Stats Compute(const State& S) {
         Stats x;
         int count = ShotLog::g_count, start = S.cur.logStart <= count ? S.cur.logStart : count;
@@ -127,6 +154,7 @@ namespace Tests { namespace Script {
                     ++x.shots; ++x.misses;
                     if (s.wallMiss) ++x.wallMisses;
                     else if (s.reason >= 0 && s.reason < ShotLog::RCount) ++x.reasons[s.reason];
+                    if (s.tclass > 0 && s.tclass < ShotLog::TCount) ++x.tclass[s.tclass];
                     break;
             }
             bool shot = s.state != ShotLog::Pending && s.state != ShotLog::NoFire;
@@ -139,6 +167,35 @@ namespace Tests { namespace Script {
                 x.awErrMax = fmaxf(x.awErrMax, fabsf(e));
                 if (fabsf(e) <= 1.f) ++x.awLe1;
             }
+            if (s.tpPress) ++x.tpPresses;
+            if (s.state != ShotLog::Hit && s.state != ShotLog::Miss) continue;
+            if (s.lateHit) ++x.lateHits;
+            if (s.havePred) {
+                ++x.predN;
+                if (s.predHit) ++x.predHits;
+                if (s.predHit == (s.state == ShotLog::Hit)) ++x.agree;
+            }
+            if (!s.truth) { ++x.truthMissing; continue; }
+            ++x.truthN;
+            if (s.havePred) {
+                ++x.seedN;
+                if (s.svSeed == s.seedPred) ++x.seedMatch;
+                x.inaccErrMax  = fmaxf(x.inaccErrMax, fabsf(s.svInacc - s.inacc));
+                x.spreadErrMax = fmaxf(x.spreadErrMax, fabsf(s.svSpread - s.spread));
+            }
+            if (s.lc) ++x.lcChecked;
+            if (s.shootErr) ++x.shootErrN;
+            if (s.lcMode == ServerLog::LcTarget || s.lcMode == ServerLog::LcClamped) ++x.lcFallbackN;
+        }
+        {   // lag-comp head check: a shot with no line agreed exactly (0)
+            std::vector<float> h, p, a;
+            for (int i = start; i < count; ++i) {
+                const ShotLog::Shot& s = ShotLog::g_shots[i];
+                if (!s.truth || (s.state != ShotLog::Hit && s.state != ShotLog::Miss)) continue;
+                h.push_back(s.lcHead); p.push_back(s.lcPos); a.push_back(s.lcAng);
+                x.lcHeadMax = fmaxf(x.lcHeadMax, s.lcHead); x.lcPosMax = fmaxf(x.lcPosMax, s.lcPos); x.lcAngMax = fmaxf(x.lcAngMax, s.lcAng);
+            }
+            x.lcHeadP95 = P95(h); x.lcPosP95 = P95(p); x.lcAngP95 = P95(a);
         }
         std::vector<int> ttp;
         for (const Press& p : S.cur.presses) {
@@ -312,6 +369,8 @@ namespace Tests { namespace Script {
         if (m == "misses.wall") { v = x.wallMisses; return true; }
         if (m.compare(0, 7, "misses.") == 0) {
             for (int k = 1; k < ShotLog::RCount; ++k) if (m.compare(7, std::string::npos, kReason[k]) == 0) { v = x.reasons[k]; return true; }
+            for (int k = 1; k < ShotLog::TCount; ++k)
+                if (m.compare(7, std::string::npos, ShotLog::kTClassNames[k]) == 0) { v = x.tclass[k]; return true; }
             return false;
         }
         if (m == "presses") v = x.presses;          else if (m == "shots") v = x.shots;
@@ -342,6 +401,25 @@ namespace Tests { namespace Script {
         else if (m == "trace_ok") v = Trace::Ok() ? 1.0 : 0.0;
         else if (m == "aimpunch_ok") { Vector3 p{}; v = r.local && AimPunch::Get(r.local, p) ? 1.0 : 0.0; }
         else if (m == "hitcounter") v = ShotLog::HitCounter(r.local);
+        else if (m == "agree") v = x.agree;          else if (m == "disagree") v = x.predN - x.agree;
+        else if (m == "predicted") v = x.predN;      else if (m == "predicted_hits") v = x.predHits;
+        else if (m == "truth_ok") v = ServerLog::IsLive() ? 1.0 : 0.0;
+        else if (m == "truth_lines") v = x.truthN;   else if (m == "truth_missing") v = x.truthMissing;
+        else if (m == "truth_extra") v = ShotLog::g_truthExtra;
+        else if (m == "late_hits") v = x.lateHits;
+        else if (m == "seed_match") v = x.seedMatch; else if (m == "seed_n") v = x.seedN;
+        else if (m == "inacc_err_max") v = x.inaccErrMax;
+        else if (m == "spread_err_max") v = x.spreadErrMax;
+        else if (m == "lc_checked") v = x.lcChecked;
+        else if (m == "lc_head_max") v = x.lcHeadMax; else if (m == "lc_head_p95") v = x.lcHeadP95;
+        else if (m == "lc_pos" || m == "lc_pos_max") v = x.lcPosMax; else if (m == "lc_pos_p95") v = x.lcPosP95;
+        else if (m == "lc_ang" || m == "lc_ang_max") v = x.lcAngMax; else if (m == "lc_ang_p95") v = x.lcAngP95;
+        else if (m == "shootpos_err_n") v = x.shootErrN;
+        else if (m == "lc_fallback_n") v = x.lcFallbackN;
+        else if (m == "tp_held") v = (double)(Ragebot::g_tpHeld - S.cur.tpHeld0);
+        else if (m == "tp_presses") v = x.tpPresses;
+        else if (m == "seed_held") v = (double)(Ragebot::g_seedHeld - S.cur.seedHeld0);
+        else if (m == "self_tp_waits") v = (double)(Ragebot::g_selfTpWaits - S.cur.selfTp0);
         else return false;
         return true;
     }
@@ -375,8 +453,23 @@ namespace Tests { namespace Script {
         if (g_condStrafe) add("strafe " + std::to_string(g_condStrafe) + "t");
         if (g_condCircle) add("circle");
         if (S.botMoves)   add("bot walks");
+        if (S.mimic)      add("bot mimics");
         if (o.empty()) o = "standing";
         return o;
+    }
+
+    // The case's prediction / server truth line ("" when nothing was predicted).
+    inline std::string TruthSummary(const State& S) {
+        Stats x = Compute(S);
+        if (!x.predN && !x.truthN) return {};
+        char b[400];
+        int o = snprintf(b, sizeof(b), "  %-13s agree %d/%d  truth %d (missing %d)  seed %d/%d  inacc_err %.4f  lc head %.2f/%.2f pos %.2f ang %.2f  shootpos %d  fallback %d  tp %d/%d  miss:",
+                         "", x.agree, x.predN, x.truthN, x.truthMissing, x.seedMatch, x.seedN, x.inaccErrMax,
+                         x.lcHeadMax, x.lcHeadP95, x.lcPosMax, x.lcAngMax, x.shootErrN, x.lcFallbackN,
+                         (int)(Ragebot::g_tpHeld - S.cur.tpHeld0), x.tpPresses);
+        for (int k = 1; k < ShotLog::TCount && o > 0 && o < (int)sizeof(b) - 24; ++k)
+            if (x.tclass[k]) o += snprintf(b + o, sizeof(b) - o, " %s %d", ShotLog::kTClassNames[k], x.tclass[k]);
+        return b;
     }
 
     inline void CloseCase(Run& r, State& S) {
@@ -403,6 +496,8 @@ namespace Tests { namespace Script {
         std::string line = Summary(S);
         S.table.push_back(line);
         r.Out("%s", line.c_str());
+        std::string t = TruthSummary(S);
+        if (!t.empty()) { S.table.push_back(t); r.Out("%s", t.c_str()); }
     }
     inline void StartCase(Run& r, State& S, const std::string& name, const std::string& desc) {
         CloseCase(r, S);
@@ -411,6 +506,7 @@ namespace Tests { namespace Script {
         S.cur.name = name; S.cur.desc = desc;
         S.cur.idx = S.nextCase++;
         S.cur.logStart = ShotLog::g_count;
+        S.cur.tpHeld0 = Ragebot::g_tpHeld; S.cur.seedHeld0 = Ragebot::g_seedHeld;
         S.foundTick = -1; S.needAfter = false;
         ShotLog::g_tag = S.cur.idx;
         int want = S.cur.idx < (int)S.caseWant.size() ? S.caseWant[S.cur.idx] : 0;
@@ -529,7 +625,8 @@ namespace Tests { namespace Script {
         Baseline(S.cur);
         S.cur.logStart = ShotLog::g_count;
         S.nextCase = 0; S.table.clear();
-        S.placed = S.botMoves = false;
+        S.placed = S.botMoves = S.mimic = S.spotKicked = false;
+        S.settleFrom = -1;
         S.lastTick = S.foundTick = -1; S.needAfter = false;
         S.lastSeq = Ragebot::g_shotSeq;
         CondReset();
@@ -626,6 +723,18 @@ namespace Tests { namespace Script {
                        a[1].c_str(), lo, hi, o.x, o.y, o.z, tried);
     }
 
+    // A standing bot (bot_stop 1) is still the tick after setpos_player: settled once its
+    // origin has stayed within 0.5 u for kSettleTicks ticks (steps run once per tick).
+    inline bool Settled(Run& r, State& S, uintptr_t pawn) {
+        Vector3 o = GetAbsOrigin(pawn);
+        if (S.settleFrom < 0 || r.tick < S.settleFrom || (o - S.settlePos).Length() > 0.5f) {
+            S.settleFrom = r.tick; S.settlePos = o;
+            return false;
+        }
+        S.settlePos = o;
+        return r.tick - S.settleFrom >= kSettleTicks;
+    }
+
     // ---- the verbs ----
     inline Res Exec(Run& r, State& S, const Instr& in) {
         const auto& a = in.a;
@@ -654,7 +763,7 @@ namespace Tests { namespace Script {
                 if (a[1] == "nuke") sp = kNukeSpot;
                 else { double v[4]; for (int k = 0; k < 4; ++k) Num(a[k + 1], v[k]); sp = { (float)v[0], (float)v[1], (float)v[2], (float)v[3] }; }
                 S.haveSpot = true;
-                r.Cmd("bot_kick; bot_quota 0");          // bots out first: the line of sight must not stop on one
+                S.spotKicked = false;                    // bots stay unless they block the line of sight (below)
                 r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw);
                 return Wait;
             }
@@ -684,6 +793,13 @@ namespace Tests { namespace Script {
                 r.Out("spot (%.0f %.0f %.0f) yaw %.0f: clear for %.0f units", o.x, o.y, o.z, sp.yaw, free);
                 return Next;
             }
+            if (at && !S.spotKicked) {
+                // blocked: a bot may stand in the way; kick them and look again
+                S.spotKicked = true;
+                r.Cmd("bot_kick; bot_quota 0");
+                r.Out("spot: line of sight %.0f / %.0f of %.0f units: bots kicked, checking again", free, freeLow, need);
+                return Wait;
+            }
             if (r.StepMs() < 2000) return Wait;
             if (!S.mapTried) {
                 S.mapTried = true;
@@ -699,15 +815,16 @@ namespace Tests { namespace Script {
             if (!Console::Ok()) return r.Failf("console commands unavailable (see the [console] line at injection)");
             if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first (offline with bots)");
             if (!Trace::Ok()) return r.Failf("engine trace unavailable");
-            // the rage scenarios' server (PushRageSetup): no damage that kills, endless warmup, still bots
-            r.Cmd("bot_kick; bot_quota 0");
+            // the rage scenarios' server (PushRageSetup): no damage that kills, endless warmup, still bots.
+            // Bots already there stay ("bots N" kicks only a wrong count / team).
             r.Cmd("sv_cheats 1; engine_no_focus_sleep 0; mp_ignore_round_win_conditions 1; mp_respawn_on_death_t 1; "
                   "mp_respawn_on_death_ct 1; mp_autoteambalance 0; mp_limitteams 0; bot_dont_shoot 1; bot_stop 1; "
-                  "sv_infinite_ammo 1; mp_freezetime 0");
+                  "sv_infinite_ammo 1; mp_freezetime 0; mp_respawn_immunitytime 0");
             r.Cmd("mp_warmup_pausetimer 1; mp_warmup_start");
             r.Cmd("mp_damage_scale_ct_head 0.05; mp_damage_scale_t_head 0.05; mp_damage_scale_ct_body 0.02; mp_damage_scale_t_body 0.02");
             ShotLog::Reset();
             ShotLog::g_enabled = true;
+            ShotLog::g_noSpread = false;
             S.cur.logStart = 0;
             if (!S.setupDone) {
                 S.setupDone = true;
@@ -718,9 +835,17 @@ namespace Tests { namespace Script {
             r.Out("setup: aimpunch %s, hit counter %s", AimPunch::Ok() ? "ok" : "OFF", ShotLog::HitCounter(r.local) >= 0 ? "ok" : "OFF (health fallback)");
             return Next;
 
-        case VCmd:
+        case VCmd: {
             r.Cmd("%s", in.tail1.c_str());
+            // the exact prediction needs to know about no-spread (ShotLog::g_noSpread)
+            size_t p = in.tail1.find("weapon_accuracy_nospread");
+            if (p != std::string::npos) {
+                const char* q = in.tail1.c_str() + p + 24;
+                while (*q == ' ' || *q == '\t' || *q == '"') ++q;
+                ShotLog::g_noSpread = atoi(q) != 0;
+            }
             return Next;
+        }
 
         case VSet: {
             std::string err, v;
@@ -733,9 +858,23 @@ namespace Tests { namespace Script {
         case VBots: {
             Int(a[1], iv, 1, 10);
             if (!r.local) return r.Failf("no local player");
-            if (r.First()) { r.Cmd("bot_kick; bot_quota 0"); S.rs.lastAdd = 0; return Wait; }
-            if (r.StepMs() < 600) return Wait;
             int team = Read<uint8_t>(r.local + EO::m_iTeamNum), alive = 0;
+            if (r.First()) {
+                // already right (the exact count of enemies, no team mates): keep them, no kick
+                int enemies = 0, friends = 0;
+                for (int i = 1; i <= 64; ++i) {
+                    uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
+                    if (!p || p == r.local) continue;
+                    if (Read<uint8_t>(p + EO::m_iTeamNum) != team) ++enemies; else ++friends;
+                }
+                if (enemies == iv && !friends) {
+                    uintptr_t pawn = 0;
+                    S.rs.botSlot = EnemySlot(r.local, pawn);
+                    if (S.rs.botSlot) { r.Out("%d enemy bot(s) already there (kept), the first in slot %d", enemies, S.rs.botSlot); return Next; }
+                }
+                r.Cmd("bot_kick; bot_quota 0"); S.rs.lastAdd = 0; return Wait;
+            }
+            if (r.StepMs() < 600) return Wait;
             for (int i = 1; i <= 64; ++i) {
                 uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
                 if (p && p != r.local && Read<uint8_t>(p + EO::m_iTeamNum) != team && IsAlive(p)) ++alive;
@@ -772,13 +911,13 @@ namespace Tests { namespace Script {
                     if (!S.haveWall) return r.Failf("place bot wall: no wall found (\"wallspot thin|thick\" first)");
                     dist = S.wallBot;
                 } else Num(a[2], dist);
-                if (n == 3) Num(a[3], side);
+                if (n >= 3 && a[3] != "now") Num(a[3], side);
                 const float kDeg = 0.017453292f;
                 float c = cosf(st.spot.yaw * kDeg), s = sinf(st.spot.yaw * kDeg);
                 // forward (c, s), right (s, -c)
                 st.target = Vector3(st.spot.x + c * (float)dist + s * (float)side, st.spot.y + s * (float)dist - c * (float)side, 0.f);
                 r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", st.spot.x, st.spot.y, st.spot.z, st.spot.yaw);
-                st.placeTries = 0; st.stillSince = 0;
+                st.placeTries = 0; st.stillSince = 0; S.settleFrom = -1;
                 if (st.idxMode < 0) st.idxMode = 0;
                 uintptr_t pawn = 0;
                 int slot = EnemySlot(r.local, pawn);
@@ -800,7 +939,12 @@ namespace Tests { namespace Script {
                 return Wait;
             }
             if (!st.stillSince) st.stillSince = now;
-            if (now - st.stillSince < 600) return Wait;
+            if (a.back() == "now") { S.placed = true; return Next; }   // teleport tests: fire while it lands
+            if (S.botMoves) { if (now - st.stillSince < 600) return Wait; }
+            else {
+                // bot_stop 1: kSettleTicks ticks still at the place (was 600 ms)
+                if (!Settled(r, S, pawn)) return Wait;
+            }
             S.placed = true;
             return Next;
         }
@@ -915,6 +1059,11 @@ namespace Tests { namespace Script {
                 ShotLog::g_tag = S.cur.idx >= 0 ? S.cur.idx : 0;
                 S.fireStart = ShotLog::g_count;
                 st.stillSince = now - 1000;            // "place" waited for it already
+                {   // "place" waited for it already: settled where it stands now
+                    uintptr_t bp = 0;
+                    if (EnemySlot(r.local, bp)) { S.settlePos = GetAbsOrigin(bp); S.settleFrom = r.tick - kSettleTicks; }
+                    else S.settleFrom = -1;
+                }
                 S.lostTicks = S.standTicks = 0; S.haveBot = false;
                 RefreshCase(S);
                 g_cfg.rage_enabled = true;
@@ -957,12 +1106,12 @@ namespace Tests { namespace Script {
                 bool there = slot && Dist2D(GetAbsOrigin(pawn), st.target) < 32.f;
                 if (!there && more) {
                     if (!press) g_cfg.rage_enabled = false;
-                    st.stillSince = 0;
+                    st.stillSince = 0; S.settleFrom = -1;
                     if (slot && now - st.lastPlace > 700) PlaceBot(r, st, slot);
                     return Wait;
                 }
-                if (!st.stillSince) st.stillSince = now;
-                if (now - st.stillSince < 500 && more) { if (!press) g_cfg.rage_enabled = false; return Wait; }
+                // back at its place: kSettleTicks still ticks (was 500 ms)
+                if (!Settled(r, S, pawn) && more) { if (!press) g_cfg.rage_enabled = false; return Wait; }
                 g_cfg.rage_enabled = more || press;
             } else g_cfg.rage_enabled = more || press;
             if (fired < want || pending) return Wait;
@@ -1045,6 +1194,56 @@ namespace Tests { namespace Script {
             return Next;
         }
 
+        case VTruth:
+            if (a[1] == "off") {
+                ServerLog::Disable();
+                r.Cmd("weapon_accuracy_logging 0; sv_csgo_shoot_assert_lagcompensation_error 0; cl_lagcompensation_test_auto_target 0");
+                r.Out("truth off");
+                return Next;
+            }
+            if (r.First()) {
+                // the server's per-shot lines (resolver/NOTES.txt sec. 1a), then the listener + echo probe
+                r.Cmd("weapon_accuracy_logging 1; log_verbosity Shooting detailed; sv_csgo_shoot_assert_lagcompensation_error 1; "
+                      "sv_csgo_shoot_lagcompensation_max_error 0; cl_lagcompensation_test_auto_target 1; "
+                      "cl_lagcompensation_test_target -1; mp_respawn_immunitytime 0");
+                if (!S.truthClean) {
+                    S.truthClean = true;
+                    r.cleanup.push_back("weapon_accuracy_logging 0; sv_csgo_shoot_assert_lagcompensation_error 0; "
+                                        "sv_csgo_shoot_lagcompensation_max_error 1; cl_lagcompensation_test_auto_target 0; "
+                                        "log_verbosity Shooting default");
+                }
+                if (!ServerLog::Enable()) return r.Failf("server truth unavailable: %s", ServerLog::Why());
+                return Wait;
+            }
+            if (ServerLog::Get() == ServerLog::Failed) return r.Failf("server truth unavailable: %s", ServerLog::Why());
+            if (!ServerLog::IsLive()) return Wait;
+            r.Out("truth on: listener live (%ld lines so far, %ld dropped)", ServerLog::g_lines, ServerLog::Drops());
+            return Next;
+
+        case VMimic:
+            if (a[1] == "off") {
+                r.Cmd("bot_mimic 0; bot_mimic_yaw_offset 0");
+                S.mimic = false;
+                RefreshCase(S);
+                return Next;
+            }
+            // the bot copies our commands (angles + yaw offset, movement, buttons): knives only,
+            // so the copied attack does not shoot (resolver/NOTES.txt sec. 3b)
+            r.Cmd("bot_knives_only 1; bot_mimic 1; bot_mimic_yaw_offset %s", a[2].c_str());
+            if (!S.mimicClean) { S.mimicClean = true; r.cleanup.push_back("bot_mimic 0; bot_mimic_yaw_offset 0; bot_knives_only 0"); }
+            S.mimic = true;
+            RefreshCase(S);
+            return Next;
+
+        case VExpectAgree: {
+            Int(a[1], iv, 0, 10000);
+            Stats x = Compute(S);
+            int dis = x.predN - x.agree;
+            r.AddCheck(x.predN > 0 && dis <= iv, "%s: predicted == server on %d/%d shots (disagree %d <= %d) [line %d]",
+                       S.cur.name.c_str(), x.agree, x.predN, dis, iv, in.line);
+            return Next;
+        }
+
         default:
             return r.Failf("verb %d not implemented", (int)in.v);
         }
@@ -1058,6 +1257,7 @@ namespace Tests { namespace Script {
         switch (in.v) {
         case VMap: case VSpot: return 90000;
         case VSetup:  return 3000;
+        case VTruth:  return 5000;      // the probe: 64 ticks + console latency
         case VBots:   Int(in.a[1], iv, 1, 10); return 10000 + 3000 * iv;
         case VPlace:  return 8000;
         case VWallSpot: return 5000;

@@ -39,6 +39,7 @@ namespace ConfigIO {
     X(rage_enabled) X(rage_key) X(rage_target) X(rage_fov) X(rage_hitboxes) X(rage_multipoint)  \
     X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
     X(rage_hitchance) X(rage_rcs) X(rage_autostop) X(rage_autowall) X(rage_mindmg) X(rage_slowwalk) \
+    X(rage_seedhc) X(rage_seedwait)                                                             \
     X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
 
     constexpr int kVersion = 1;
@@ -273,6 +274,7 @@ namespace ConfigIO {
         clampF(c.rage_hitchance, 0.f, 100.f);
         clampI(c.rage_autostop, 0, 2);            // Ragebot::StopCount - 1
         clampI(c.rage_mindmg, 1, 120);
+        clampI(c.rage_seedwait, 0, 2);
         clampI(c.clantag_anim, 0, 4);             // ClanTag::Count - 1
         clampF(c.clantag_speed, 0.5f, 10.f);
     }

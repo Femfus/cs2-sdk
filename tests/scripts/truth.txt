@@ -1,0 +1,137 @@
+# Server truth + exact per-shot prediction (T18; resolver/NOTES.txt sec. 5).
+# The offline server prints every shot (weapon_accuracy_logging, the lag-comp head check,
+# shoot position, lag-comp fallback); engine/ServerLog.hpp reads those lines and
+# features/ShotLog.hpp pairs them with the ragebot's presses. Every press is predicted
+# exactly (seed of the sent angles + tick -> spread -> capsules), so a case checks
+# "predicted == actual" per shot (expect_agree) instead of a hit-rate floor, and every miss
+# gets a class from the server (misses.<class>).
+#   python tests/run.py truth.txt
+spot nuke
+setup
+truth on
+cmd bot_knives_only 1
+bots 1
+weapon ak47
+set rage_autostop 0
+set rage_hitchance 0
+set rage_seedhc 0
+cmd weapon_accuracy_nospread 0
+cleanup weapon_accuracy_nospread 0; bot_crouch 0; bot_strafe 0; bot_stop 1; bot_ignore_players 0
+
+case truth_plumb AK at 800, spread on, standing bot, 20 shots: every shot has its server line
+place bot 800
+fire 20
+expect truth_ok == 1
+expect truth_missing == 0
+expect seed_match >= 20
+expect inacc_err_max <= 0.0005
+expect lc_fallback_n == 0
+expect agree >= 19
+
+case still no spread, AK at 800, head, 30 shots: any miss is a bug
+cmd weapon_accuracy_nospread 1
+place bot 800
+fire 30
+expect hits >= 30
+expect lc_head_max <= 0.25
+expect truth_missing == 0
+
+case bot_strafe no spread, the bot strafes (bot_strafe), 30 shots
+place bot 800
+botmove on
+cmd bot_strafe 1
+fire 30 20
+cmd bot_strafe 0
+botmove off
+expect shots >= 20
+expect_agree 1
+expect lc_pos_p95 <= 0.5
+expect lc_head_p95 <= 1.0
+expect misses.pose_position == 0
+
+case bot_walk no spread, the bot walks its route, 30 shots
+place bot 800
+botmove on
+fire 30 20
+botmove off
+expect shots >= 20
+expect_agree 1
+expect lc_pos_p95 <= 0.5
+expect lc_head_p95 <= 1.0
+expect misses.pose_position == 0
+
+case bot_crouch no spread, the bot crouches (bot_crouch 1), 30 shots
+cmd bot_crouch 1
+place bot 800
+fire 30
+cmd bot_crouch 0
+expect_agree 1
+expect lc_pos_p95 <= 0.5
+expect lc_head_p95 <= 1.0
+expect misses.pose_position == 0
+
+# the bot copies our commands (bot_mimic, yaw + 180 = facing us): our anti-aim yaw becomes
+# its real body / eye yaw. 1 backward, 2 jitter, 3 spin.
+for aa 1 2 3
+  case aa_$aa no spread, the bot mimics our anti-aim yaw mode $aa, 30 shots
+  set aa_enabled 1
+  set aa_yaw $aa
+  mimic on 180
+  place bot 800
+  fire 30 20
+  mimic off
+  set aa_enabled 0
+  expect shots >= 20
+  expect_agree 1
+  expect lc_ang_max <= 1
+  expect misses.pose_angle == 0
+end
+
+case mimic_jump no spread, the bot copies our jumps (jump every 48 ticks), 30 shots
+mimic on 180
+place bot 800
+jump on 48
+fire 30 25
+jump off
+mimic off
+expect shots >= 20
+expect_agree 2
+expect shootpos_err_n == 0
+expect misses.pose_anim <= 1
+
+case teleport no spread, the bot is re-placed every 5 shots and shot while it lands
+repeat 3
+  place bot 800 0 now
+  fire 5
+  place bot 650 64 now
+  fire 5
+end
+expect tp_held >= 1
+expect tp_presses == 0
+expect misses.pose_position == 0
+expect hits >= 28
+
+case seed_ak AK at 800, spread on, hit chance 0 (raw spray), 30 shots: predicted == actual
+cmd weapon_accuracy_nospread 0
+place bot 800
+fire 30
+expect seed_match >= 30
+expect_agree 1
+
+case seed_ssg SSG 08 scoped at 1500, hit chance 50, 10 shots
+weapon ssg08
+set rage_hitchance 50
+place bot 1500
+fire 10
+expect seed_match >= 10
+expect_agree 0
+
+case seedhc_ssg SSG 08 at 1500, exact seed hit chance on (rage_seedhc): every press is a predicted hit
+set rage_seedhc 1
+set rage_hitchance 50
+fire 10
+set rage_seedhc 0
+expect seed_match >= 10
+expect predicted_hits >= 10
+expect hits >= 9
+expect_agree 1

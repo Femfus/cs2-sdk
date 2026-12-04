@@ -91,6 +91,8 @@ struct Config {
     bool  rage_autowall     = false;  // also shoot through walls (engine/Autowall.hpp)
     int   rage_mindmg       = 20;     // least predicted damage per shot (visible or through walls), 1-120
     bool  rage_slowwalk     = false;  // with a target: keep under 0.30 x max speed while moving, to shoot without stopping
+    bool  rage_seedhc       = false;  // hit chance from the shot's exact spread seed (engine/Seed.hpp) instead of 128 samples
+    int   rage_seedwait     = 0;      // with rage_seedhc: wait up to this many ticks (0-2) for a tick whose seed hits
 
     // ---- Clan tag ----
     bool  clantag_enabled   = false;
