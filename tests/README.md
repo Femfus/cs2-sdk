@@ -113,6 +113,9 @@ step); other scenarios get the step / progress / checks part only. Drawing is in
 | `antiaim` | ~8 s | W held through the command for 0.7 s with anti-aim off / Backward / Jitter 180 / Spin 45: walk distance and direction, sent yaw, camera |
 | `rage_quick` | ~4 s | `rage` with the AK at 800 units, 15 shots |
 | `rage` | ~35 s | The ragebot against one standing bot; cases below |
+| `rage_move` | ~45 s | Shooting while strafing: auto-stop off / Quick / Full, a Deagle, Quick with anti-aim (below) |
+| `rage_moving` | ~12 s | The ragebot against a walking bot (AK, Deagle): hit rate and miss reasons (below) |
+| `stop_phys` | ~5 s | Auto-stop physics without a bot: speed per tick for off / Quick / Full (below) |
 | `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot) |
 | `cmd` | < 1 s | Sends one console line: `cmd c=sv_cheats+1` (`+` = space) |
 
@@ -205,6 +208,39 @@ shot on the head (measured 100 %), so 90 % catches a broken punch read. With spr
 the floors are regression guards set well under the measured rates (ROADMAP "Testing");
 5 sniper shots make one miss 20 %, so those are loose. `rcs=0` runs report but do not
 check the hit rate.
+
+### `stop_phys`
+
+Stands where you are (a facing with 300 units clear to the left), takes the AK (`weapon=ak47|deagle|m4a1|awp|ssg08|glock`),
+then per case: still, A held to full speed, then off = A let go (friction), Quick / Full = A still held and the
+ragebot's auto-stop forced through `Tests::ApplyMove` (`g_forceStop`: the real `Ragebot::StopPre / StopDecide /
+StopApply`, as if a target held the shot back; the ragebot itself is off, no bot). Speed after k commands, k = 0..16.
+Checks: the first stopped command takes >= 30 u/s off (friction alone ~17: a write one tick late fails this), Quick
+under 0.34 x max speed in <= 6 ticks, Full under 5 u/s in <= 11 and stays there, off slower than Quick, never in the air.
+Measured 2026-12-04, AK (max 215, line 73.1): Quick / Full 213 178 145 114 87 61 (under the line after 5), Full 36 12 5 0
+(under 5 after 9); off 213 196 180 165 152 ... (under the line after 13).
+
+### `rage_move` / `rage_moving`
+
+Setup as `rage` (de_nuke spot, one bot 800 units in front, test damage scales), hit chance 50 (`hc=X`).
+
+`rage_move`: per engagement the player strafes (A, then D) to full speed with the ragebot off, then the ragebot goes on
+with the key still held; the engagement ends at the press (or 64 ticks, 40 with auto-stop off). Cases (`cases=`):
+`off` (6), `quick` (10), `full` (10), `deagle` (Quick, 8), `quick_aa` (Quick with anti-aim Backward: the rotated key path, 8).
+Per press: ticks from target found to the press, the speed the ragebot judged and the speed the shot left with (after
+the press command's own move: the next tick's read), on the ground. Checks: off never presses while running;
+with auto-stop >= 75 % of engagements press, every shot under 0.34 x max speed, found -> press median <= 8 ticks,
+hit rate >= the standing floor (ak800 35 %, deagle800 20 %), no press in the air, <= 25 % presses that did not fire.
+Measured 2026-12-04: off 0 presses in 6; Quick AK 10/10 hits, shot at 45.6 u/s; Full 8-10/10, shot at 27 u/s;
+Deagle 4-5/8; Quick + anti-aim 6-8/8; found -> press 4 ticks (Deagle 3-4). The first Deagle press of a run is judged
+at 82.8 u/s (over its 78.2 line) and leaves at 56.4.
+
+`rage_moving`: the player stands, the bot walks its route (`bot_ignore_players 1; bot_stop 0`; with `bot_stop 0`
+alone it stands aiming at us), put back in front when it is out of sight for 40 ticks or stands 3 s; the ragebot
+fires only while the bot walks (> 20 u/s). Cases `walk_ak` (20 shots), `walk_deagle` (10). Checks: all shots fired,
+the bot moving (> 10 u/s) at >= half of them, hit rate >= 30 % (AK) / 20 % (Deagle). Measured over 5 runs: AK
+50-75 %, Deagle 40-60 %; 47 of 49 misses were `lagcomp/moved`: a miss resolves 16 ticks after the press, by then a
+walking bot has always moved > 2 units, so that reason does not tell lag compensation from spread here.
 
 ### `bhop`
 

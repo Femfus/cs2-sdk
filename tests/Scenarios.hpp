@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <type_traits>
+#include <algorithm>
 #include "../features/Ragebot.hpp"
 #include "../features/AimPunch.hpp"
 #include "../features/AntiAim.hpp"
@@ -94,6 +95,7 @@ namespace Tests {
         g_cfg.rage_team_check = true;
         g_cfg.rage_hitchance = r.ParamF("hc", 0.f);
         g_cfg.rage_rcs = r.ParamI("rcs", 1) != 0;
+        g_cfg.rage_autostop = r.ParamI("autostop", 0);          // standing scenarios: no effect, but not the player's
     }
 
     // ---- scenario "rage" ----
@@ -150,6 +152,7 @@ namespace Tests {
                         float costAvg, costMax; float camMove; };
         Vector3    cam0{};             // camera at the start of the case (silent aim: must not move)
         std::vector<Result> results;
+        void (*onCase)(const Run&, const RageState&) = nullptr;   // overlay case text (default OverlayCase)
     };
 
     inline void PlaceBot(Run& r, RageState& st, int slot) {
@@ -158,6 +161,36 @@ namespace Tests {
         r.Cmd("setpos_player %d %.1f %.1f %.1f 256", idx, st.target.x, st.target.y, st.spot.z + 16.f);
         st.lastPlace = GetTickCount64();
         ++st.placeTries;
+    }
+
+    // The weapon `item` (def) out: selected through the user command if owned (works
+    // unfocused, unlike "use"), else another gun of its slot is removed and it is given.
+    // `gave`: the caller's state (0 on the step's first call). Next once it is out.
+    inline Res SelectWeapon(Run& r, const char* item, int wdef, int& gave) {
+        int def = GetWeaponDefIndex(GetActiveWeapon(r.client, r.local));
+        if (def == wdef) { g_weaponSelect = 0; return Next; }
+        int sel = OwnedWeaponIndex(r.client, r.local, wdef);
+        if (sel != g_weaponSelect) r.Out("select %s: entity %d (holding def %d)", item, sel, def);
+        g_weaponSelect = sel;
+        auto pistol = [](int d) { return d == 1 || d == 2 || d == 3 || d == 4 || d == 30 || d == 32 || d == 36 || d == 61 || d == 63 || d == 64; };
+        bool wantPistol = pistol(wdef);
+        if (r.First()) { gave = 0; return Wait; }
+        if (gave == 0 && !sel) {
+            // the slot holds another gun: "give" does not replace it, and "drop" (like
+            // "slot1") does nothing while CS2 is unfocused, so remove it on the server
+            // (ent_fire <classname> kill: every gun of that class, the ground's too)
+            std::string kill;
+            ForOwnedWeapons(r.client, r.local, [&](uintptr_t w, int d) {
+                if (d == wdef || !Ragebot::IsGunDef(d) || pistol(d) != wantPistol) return;
+                const char* cls = WeaponClass(w);
+                if (cls) kill += std::string("ent_fire ") + cls + " kill; ";
+            });
+            if (!kill.empty()) r.Cmd("%s", kill.c_str());
+            gave = 1;
+            return Wait;
+        }
+        if (gave == 1 && r.StepMs() > 250) { r.Cmd("give %s", item); gave = 2; }
+        return Wait;
     }
 
     // The case for the in-game overlay (tests/Overlay.hpp): name, weapon @ distance, params.
@@ -172,23 +205,10 @@ namespace Tests {
         TestOverlay::SetCase((int)st.ci, (int)st.cases.size(), c.name, desc, params, want, ShotLog::g_count);
     }
 
-    inline void BuildRage(Run& r, bool quick) {
-        auto st = std::make_shared<RageState>();
-        const char* list = r.Param("cases", quick ? "ak800" : "ak300,ak800,ak1500,deagle800,awp1500");
-        for (const char* p = list; *p; ) {
-            const char* e = strchr(p, ',');
-            size_t n = e ? (size_t)(e - p) : strlen(p);
-            for (const RageCase& c : kRageCases)
-                if (strlen(c.name) == n && !strncmp(c.name, p, n)) st->cases.push_back(&c);
-            p += n; if (*p == ',') ++p;
-        }
-        st->shots = r.ParamI("shots", quick ? 15 : 0);
-        float timescale = r.ParamF("timescale", 1.f);
-        int nospread = r.ParamI("nospread", 0);
-
-        r.cleanup = { "host_timescale 1", "weapon_accuracy_nospread 0",
-                      "mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1" };
-
+    // Steps 0-4 of the bot scenarios (rage, rage_move, rage_moving): setup, spot, one enemy
+    // bot, the case's weapon, the player on the spot and the bot `dist` in front, still.
+    // Step 5 is the scenario's own (r.steps[5]); its "next" step goes back with Goto(3).
+    inline void PushRageSetup(Run& r, std::shared_ptr<RageState> st, float timescale, int nospread) {
         // 0 setup
         r.steps.push_back({ "setup", [st, timescale, nospread](Run& r) -> Res {
             if (st->cases.empty()) return r.Failf("no known case in cases=%s", r.Param("cases", ""));
@@ -285,37 +305,12 @@ namespace Tests {
             return Next;
         }, 10000 });
 
-        // 3 weapon for the current case: remove another gun in its slot (give does not
-        //   replace one), give it, select it through the user command (g_weaponSelect)
+        // 3 weapon for the current case (SelectWeapon)
         r.steps.push_back({ "weapon", [st](Run& r) -> Res {
             const RageCase& c = *st->cases[st->ci];
-            if (r.First()) OverlayCase(r, *st);           // the overlay's case panel
+            if (r.First()) { if (st->onCase) st->onCase(r, *st); else OverlayCase(r, *st); }   // the overlay's case panel
             g_cfg.rage_enabled = false;
-            int def = GetWeaponDefIndex(GetActiveWeapon(r.client, r.local));
-            if (def == c.def) { g_weaponSelect = 0; return Next; }
-            // owned already: select it through the command (works unfocused, unlike "use")
-            int sel = OwnedWeaponIndex(r.client, r.local, c.def);
-            if (sel != g_weaponSelect) r.Out("select %s: entity %d (holding def %d)", c.item, sel, def);
-            g_weaponSelect = sel;
-            auto pistol = [](int d) { return d == 1 || d == 2 || d == 3 || d == 4 || d == 30 || d == 32 || d == 36 || d == 61 || d == 63 || d == 64; };
-            bool wantPistol = pistol(c.def);
-            if (r.First()) { st->gave = 0; return Wait; }
-            if (st->gave == 0 && !sel) {
-                // the slot holds another gun: "give" does not replace it, and "drop" (like
-                // "slot1") does nothing while CS2 is unfocused, so remove it on the server
-                // (ent_fire <classname> kill: every gun of that class, the ground's too)
-                std::string kill;
-                ForOwnedWeapons(r.client, r.local, [&](uintptr_t w, int d) {
-                    if (d == c.def || !Ragebot::IsGunDef(d) || pistol(d) != wantPistol) return;
-                    const char* cls = WeaponClass(w);
-                    if (cls) kill += std::string("ent_fire ") + cls + " kill; ";
-                });
-                if (!kill.empty()) r.Cmd("%s", kill.c_str());
-                st->gave = 1;
-                return Wait;
-            }
-            if (st->gave == 1 && r.StepMs() > 250) { r.Cmd("give %s", c.item); st->gave = 2; }
-            return Wait;
+            return SelectWeapon(r, c.item, c.def, st->gave);
         }, 4000 });
 
         // 4 place: the player on the spot, the bot `dist` in front, both still
@@ -352,6 +347,26 @@ namespace Tests {
             if (GetTickCount64() - st->stillSince < 600) return Wait;
             return Next;
         }, 8000 });
+    }
+
+    inline void BuildRage(Run& r, bool quick) {
+        auto st = std::make_shared<RageState>();
+        const char* list = r.Param("cases", quick ? "ak800" : "ak300,ak800,ak1500,deagle800,awp1500");
+        for (const char* p = list; *p; ) {
+            const char* e = strchr(p, ',');
+            size_t n = e ? (size_t)(e - p) : strlen(p);
+            for (const RageCase& c : kRageCases)
+                if (strlen(c.name) == n && !strncmp(c.name, p, n)) st->cases.push_back(&c);
+            p += n; if (*p == ',') ++p;
+        }
+        st->shots = r.ParamI("shots", quick ? 15 : 0);
+        float timescale = r.ParamF("timescale", 1.f);
+        int nospread = r.ParamI("nospread", 0);
+
+        r.cleanup = { "host_timescale 1", "weapon_accuracy_nospread 0",
+                      "mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1" };
+
+        PushRageSetup(r, st, timescale, nospread);
 
         // 5 fire N shots at it
         r.steps.push_back({ "fire", [st](Run& r) -> Res {
@@ -781,11 +796,474 @@ namespace Tests {
         }, 1000 });
     }
 
-    inline const char* ScenarioList() { return "rage, rage_quick, smoke, bhop, antiaim, probe, cmd"; }
+    // ---- scenario "stop_phys": the auto-stop's physics, no bot (~4 s) ----
+    // Stands where it is (a facing with 300 units clear to the left), takes the weapon
+    // (weapon=ak47 default), then per case: still, A held 0.45 s (full speed), then
+    //   off:   A let go (friction only),
+    //   quick / full: A still held and the ragebot's auto-stop path forced (Tests::ApplyMove,
+    //          g_forceStop: Ragebot::StopPre / StopDecide / StopApply as if a target held the
+    //          shot back; the ragebot itself is off, no bot needed).
+    // The horizontal speed is sampled once per tick; sp[0] is the speed on the tick the stop
+    // starts, sp[k] after k stopped commands. (The step runs on the first CreateMove call of
+    // a tick and the later calls rebuild the same command, so the command of that tick is
+    // already stopped: measured, the drop shows on the next tick's first call.)
+    // Checks: the first stopped command already takes >= 30 u/s off (friction alone ~17: a
+    // write one tick late shows as a friction-only first tick), Quick under 0.34 x max speed
+    // within 6 ticks, Full under 5 u/s within 11, and off (friction) slower than Quick.
+    struct StopPhysState {
+        Vector3 start{}; float yaw = 0.f;
+        int     gave = 0;
+        size_t  ci = 0;
+        ULONGLONG still = 0;
+        float   vmax = 0.f, thr = 0.f, pre = 0.f;
+        std::vector<float> sp;
+        int     air = 0;
+        struct Res { int mode; float pre; std::vector<float> sp; int toThr, toFive, air; std::string states; };
+        std::vector<Res> res;
+    };
+    inline const char* kStopModeNames[] = { "off", "quick", "full" };
+    struct WeaponName { const char* key; const char* item; int def; };
+    inline const WeaponName kTestWeapons[] = {
+        { "ak47", "weapon_ak47", 7 }, { "deagle", "weapon_deagle", 1 }, { "m4a1", "weapon_m4a1", 16 },
+        { "awp", "weapon_awp", 9 }, { "ssg08", "weapon_ssg08", 40 }, { "glock", "weapon_glock", 4 },
+    };
+    // first tick k with sp[k] < v (-1: never)
+    inline int FirstBelow(const std::vector<float>& sp, float v) {
+        for (size_t k = 0; k < sp.size(); ++k) if (sp[k] < v) return (int)k;
+        return -1;
+    }
+
+    inline void BuildStopPhys(Run& r) {
+        auto st = std::make_shared<StopPhysState>();
+        const WeaponName* wn = &kTestWeapons[0];
+        for (auto& w : kTestWeapons) if (!strcmp(w.key, r.Param("weapon", "ak47"))) wn = &w;
+        r.steps.push_back({ "setup", [st](Run& r) -> Res {
+            if (!Console::Ok()) return r.Failf("console commands unavailable");
+            if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first");
+            if (!Trace::Ok()) return r.Failf("engine trace unavailable");
+            if (Ragebot::g_stopFail) return r.Failf("auto-stop is off in this build (see the [ragebot] auto-stop line at injection)");
+            TestConfig(r);
+            r.Cmd("sv_cheats 1; engine_no_focus_sleep 0; host_timescale 1");
+            Vector3 o = GetAbsOrigin(r.local), eye = EyePos(r.local), low = o; low.z += 40.f;
+            float view = ViewAngles(r.client).y;
+            for (int k = 0; k < 8; ++k) {
+                float yaw = Aimbot::AngleDiff(view + k * 45.f, 0.f);
+                float left = Aimbot::AngleDiff(yaw + 90.f, 0.f);
+                if (FreeDist(r.local, eye, left, 300.f) >= 299.f && FreeDist(r.local, low, left, 300.f) >= 299.f) {
+                    st->start = o; st->yaw = yaw;
+                    r.Out("start (%.0f %.0f %.0f), facing yaw %.0f, strafing left (yaw %.0f)", o.x, o.y, o.z, yaw, left);
+                    return Next;
+                }
+            }
+            return r.Failf("no facing with 300 units clear to the left here: stand somewhere open");
+        }, 1000 });
+        r.steps.push_back({ "weapon", [st, wn](Run& r) -> Res { return SelectWeapon(r, wn->item, wn->def, st->gave); }, 4000 });
+        // 2 place: back to the start, still
+        r.steps.push_back({ "place", [st](Run& r) -> Res {
+            if (r.First()) {
+                Hold(0); g_forceStop = 0;
+                r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", st->start.x, st->start.y, st->start.z + 4.f, st->yaw);
+                st->still = 0;
+                return Wait;
+            }
+            Vector3 o = GetAbsOrigin(r.local);
+            bool ok = Dist2D(o, st->start) < 4.f && Speed2D(Velocity(r.local)) < 1.f && Grounded(r.local);
+            if (!ok && (r.tick % 64) == 0)
+                r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", st->start.x, st->start.y, st->start.z + 4.f, st->yaw);
+            if (!ok) { st->still = 0; return Wait; }
+            if (!st->still) st->still = GetTickCount64();
+            if (GetTickCount64() - st->still < 300) return Wait;
+            float v = 0.f;
+            if (!r.ctx || !Ragebot::MaxSpeed(r.ctx->weapon, v)) return r.Failf("GetMaxSpeed of the weapon unavailable (def %d)", r.ctx ? r.ctx->weaponDef : -1);
+            st->vmax = v; st->thr = Ragebot::kAccurate * v;
+            return Next;
+        }, 5000 });
+        // 3 accelerate: A held to full speed, then the case's stop
+        r.steps.push_back({ "accelerate", [st](Run& r) -> Res {
+            if (r.First()) { Hold(UserCmd::IN_MOVELEFT, true, 0.f, 1.f); return Wait; }
+            float sp = Speed2D(Velocity(r.local));
+            // full speed: within 1 % of the max (or 95 % after 0.9 s)
+            bool full = sp >= 0.99f * st->vmax || (r.StepMs() > 900 && sp >= 0.95f * st->vmax);
+            if (r.StepMs() < 450 || !full || !Grounded(r.local)) {
+                if (r.StepMs() > 1500) return r.Failf("did not reach full speed: %.1f of %.0f u/s (grounded %d)", sp, st->vmax, Grounded(r.local));
+                return Wait;
+            }
+            st->pre = sp; st->sp.clear(); st->sp.push_back(sp); st->air = 0;
+            int mode = (int)st->ci;
+            if (mode == 0) Hold(0);                  // off: let go, friction only
+            else { ForceStopReset(); g_forceStop = mode; }   // the key stays held: the stop overrides it
+            return Next;
+        }, 3000 });
+        // 4 sample 16 ticks
+        r.steps.push_back({ "stop", [st](Run& r) -> Res {
+            st->sp.push_back(Speed2D(Velocity(r.local)));
+            if (!Grounded(r.local)) ++st->air;
+            if (st->sp.size() < 17) return Wait;
+            StopPhysState::Res x{ (int)st->ci, st->pre, st->sp, FirstBelow(st->sp, st->thr), FirstBelow(st->sp, 5.f), st->air, "" };
+            for (int i = 0; i < g_fsN; ++i) x.states += g_fsStates[i] == Ragebot::StopCounter ? 'C' : g_fsStates[i] == Ragebot::StopHold ? 'H' : '-';
+            Hold(0); g_forceStop = 0;
+            std::string line;
+            char b[16];
+            for (float v : x.sp) { snprintf(b, sizeof(b), " %.0f", v); line += b; }
+            r.Out("%-5s speed after k commands (max %.0f, thr %.1f), k=0..16:%s | under thr at k=%d, under 5 at k=%d, states %s",
+                  kStopModeNames[x.mode], st->vmax, st->thr, line.c_str(), x.toThr, x.toFive, x.states.empty() ? "-" : x.states.c_str());
+            st->res.push_back(x);
+            if (++st->ci < 3) { r.Goto(2); return Wait; }
+            return Next;
+        }, 2000 });
+        r.steps.push_back({ "report", [st](Run& r) -> Res {
+            if (st->res.size() != 3) return r.Failf("missing results");
+            const auto& off = st->res[0]; const auto& q = st->res[1]; const auto& f = st->res[2];
+            r.AddCheck(off.pre >= 0.95f * st->vmax && q.pre >= 0.95f * st->vmax && f.pre >= 0.95f * st->vmax,
+                       "full speed before the stop: off %.0f / quick %.0f / full %.0f (>= 95%% of %.0f)", off.pre, q.pre, f.pre, st->vmax);
+            for (const auto* x : { &q, &f }) {
+                float d = x->sp[0] - x->sp[1];
+                r.AddCheck(d >= 30.f, "%s: first stopped tick took %.1f u/s off (%.0f -> %.0f, >= 30: friction alone ~%.0f)",
+                           kStopModeNames[x->mode], d, x->sp[0], x->sp[1], x->sp[0] * 5.2f / 64.f);
+            }
+            r.AddCheck(q.toThr >= 0 && q.toThr <= 6, "quick: under %.1f u/s (0.34 x %.0f) after %d ticks (<= 6)", st->thr, st->vmax, q.toThr);
+            r.AddCheck(f.toFive >= 0 && f.toFive <= 11, "full: under 5 u/s after %d ticks (<= 11)", f.toFive);
+            r.AddCheck(f.sp.back() < 5.f, "full: still %.1f u/s at the end (< 5: no overshoot back up)", f.sp.back());
+            float doff = off.sp[0] - off.sp[1];
+            r.AddCheck(doff < 25.f, "off: first tick after letting go took %.1f u/s off (< 25: friction only)", doff);
+            r.AddCheck(off.toThr < 0 || off.toThr > q.toThr, "off (friction) under thr after %d ticks, slower than quick (%d)", off.toThr, q.toThr);
+            r.AddCheck(!q.air && !f.air, "on the ground all the time (air ticks quick %d, full %d)", q.air, f.air);
+            return Next;
+        }, 0 });
+    }
+
+    // ---- scenarios "rage_move" / "rage_moving": shooting while moving / at moving bots ----
+    // Same setup as "rage" (de_nuke spot, one bot 800 units in front, test damage scales).
+    // rage_move: per engagement the player strafes (A, then D, alternating) 0.4 s to full
+    //   speed with the ragebot off, then the ragebot goes on (hc 50) with the key still held;
+    //   the engagement ends at its press or after 64 ticks. Per press: ticks from the target
+    //   being found to the press, speed at the press (the speed the ragebot judged), on the
+    //   ground. Cases: off (auto-stop off), quick, full, deagle (quick), quick_aa (quick with
+    //   anti-aim Backward: the keys go through the rotated path).
+    // rage_moving: the player stands, the bot walks (bot_stop 0): the ragebot fires N shots;
+    //   hit rate, miss reasons (lagcomp/moved), the bot's speed at the press.
+    struct MoveCase { RageCase rc; int stop; bool aa; bool botMoves; };
+    static_assert(std::is_standard_layout_v<MoveCase>, "MoveCase: its RageCase is reached through st->cases");
+    inline const MoveCase kMoveCases[] = {
+        { { "off",         "weapon_ak47",   7, 800.f, 6,  0.1f,   50.f }, 0, false, false },
+        { { "quick",       "weapon_ak47",   7, 800.f, 10, 0.1f,   50.f }, 1, false, false },
+        { { "full",        "weapon_ak47",   7, 800.f, 10, 0.1f,   50.f }, 2, false, false },
+        { { "deagle",      "weapon_deagle", 1, 800.f, 8,  0.225f, 50.f }, 1, false, false },
+        { { "quick_aa",    "weapon_ak47",   7, 800.f, 8,  0.1f,   50.f }, 1, true,  false },
+        { { "walk_ak",     "weapon_ak47",   7, 800.f, 20, 0.1f,   50.f }, 1, false, true  },
+        { { "walk_deagle", "weapon_deagle", 1, 800.f, 10, 0.225f, 50.f }, 1, false, true  },
+    };
+    // Floors for the moving bot (rage_moving), hit % of fired shots, set under what was
+    // measured 2026-12-04 over 5 runs (hc 50, rcs on, spread on): walk_ak 50-75 %,
+    // walk_deagle 40-60 % (10 shots: one miss is 10 %).
+    struct MovingFloor { const char* name; float hit; };
+    inline const MovingFloor kMovingFloors[] = { { "walk_ak", 30.f }, { "walk_deagle", 20.f } };
+
+    inline const MoveCase& CaseOf(const RageState& st) { return *reinterpret_cast<const MoveCase*>(st.cases[st.ci]); }
+
+    struct MovePress { int ci, tick, found; float speed, after, thr; bool air, stopping, pressed; };
+    struct MoveState {
+        int eng = 0, phase = 0, key = 0;
+        ULONGLONG phaseMs = 0;
+        int engTick = 0, foundTick = -1;
+        bool needAfter = false;
+        float vmax = 0.f;
+        LONG stopTicks0 = 0;
+        int aborted = 0;                             // engagements dropped (bot gone)
+        std::vector<MovePress> presses;
+        // moving bot
+        Vector3 botPrev{}; bool haveBot = false; float botSpeed = 0.f; int lostTicks = 0, replaced = 0, standTicks = 0;
+        std::vector<std::pair<int, float>> botSpeedAt;   // (press tick, bot speed u/s)
+        int lastSeq = 0;
+        struct CaseRes { int engagements, presses, held, fired, hits, nofire, misses, reasons[ShotLog::RCount], air, overThr, overThrPre,
+                         medFound, maxFound; float maxSpeedRatio, botSpeedAvg, distAvg; int botMovingShots; LONG stopTicks; };
+        std::vector<CaseRes> res;
+    };
+
+    inline void OverlayMoveCase(const Run& r, const RageState& st) {
+        const MoveCase& mc = CaseOf(st);
+        int want = st.shots > 0 ? st.shots : mc.rc.shots;
+        float hc = r.Param("hc", nullptr) ? r.ParamF("hc", 50.f) : mc.rc.hc;
+        char desc[64], params[80];
+        snprintf(desc, sizeof(desc), "%s @ %.0f u, %s", mc.rc.item + 7, mc.rc.dist, mc.botMoves ? "bot walking" : "strafing");
+        snprintf(params, sizeof(params), "auto-stop %s  \xC2\xB7  hc %.0f%s", kStopModeNames[mc.stop], hc, mc.aa ? "  \xC2\xB7  anti-aim" : "");
+        TestOverlay::SetCase((int)st.ci, (int)st.cases.size(), mc.rc.name, desc, params, want, ShotLog::g_count);
+    }
+
+    inline void BuildMove(Run& r, bool moving) {
+        auto st = std::make_shared<RageState>();
+        auto ms = std::make_shared<MoveState>();
+        st->onCase = OverlayMoveCase;
+        const char* list = r.Param("cases", moving ? "walk_ak,walk_deagle" : "off,quick,full,deagle,quick_aa");
+        for (const char* p = list; *p; ) {
+            const char* e = strchr(p, ',');
+            size_t n = e ? (size_t)(e - p) : strlen(p);
+            for (const MoveCase& c : kMoveCases)
+                if (strlen(c.rc.name) == n && !strncmp(c.rc.name, p, n)) st->cases.push_back(&c.rc);
+            p += n; if (*p == ',') ++p;
+        }
+        st->shots = r.ParamI("shots", 0);
+        r.cleanup = { "host_timescale 1", "weapon_accuracy_nospread 0", "bot_stop 1; bot_ignore_players 0",
+                      "mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1" };
+        PushRageSetup(r, st, 1.f, 0);
+
+        // 5 engage (strafe cases) / fire at the walking bot
+        r.steps.push_back({ "engage", [st, ms](Run& r) -> Res {
+            const MoveCase& mc = CaseOf(*st);
+            int want = st->shots > 0 ? st->shots : mc.rc.shots;
+            ULONGLONG now = GetTickCount64();
+            if (r.First()) {
+                ShotLog::g_tag = (int)st->ci;
+                st->logStart = ShotLog::g_count;
+                ms->eng = 0; ms->phase = 0; ms->phaseMs = now; ms->aborted = 0; ms->needAfter = false;
+                ms->stopTicks0 = Ragebot::g_stopTicks;
+                ms->haveBot = false; ms->botSpeedAt.clear(); ms->lastSeq = ShotLog::g_count; ms->replaced = 0; ms->standTicks = 0;
+                st->costQpc0 = g_rageQpc; st->costCalls0 = g_rageCalls; g_rageMaxQpc = 0;
+                g_cfg.rage_hitchance = r.Param("hc", nullptr) ? r.ParamF("hc", 50.f) : mc.rc.hc;
+                g_cfg.rage_autostop = mc.stop;
+                g_cfg.aa_enabled = mc.aa;
+                g_cfg.aa_pitch = AntiAim::PitchDown; g_cfg.aa_yaw = AntiAim::YawBackward;
+                g_cfg.aa_yaw_offset = 0.f; g_cfg.aa_jitter = 0.f; g_cfg.aa_spin_speed = 0.f;
+                g_cfg.rage_enabled = false;
+                float v = 0.f;
+                if (!r.ctx || !Ragebot::MaxSpeed(r.ctx->weapon, v)) return r.Failf("GetMaxSpeed of the weapon unavailable");
+                ms->vmax = v;
+                // bot_stop 0 alone: the bot sees us and stands aiming (measured: 0/30 shots at a
+                // moving bot). Ignoring players it walks its route; it is put back in front when
+                // it walks out of sight or too far.
+                if (mc.botMoves) { r.Cmd("bot_ignore_players 1; bot_stop 0"); ms->lostTicks = 0; }
+                else {
+                    Vector3 low = GetAbsOrigin(r.local); low.z += 40.f;
+                    r.Out("room to strafe: left %.0f, right %.0f units", FreeDist(r.local, low, st->spot.yaw + 90.f, 600.f),
+                          FreeDist(r.local, low, st->spot.yaw - 90.f, 600.f));
+                }
+                r.Out("%s: %s, hc %.0f, auto-stop %s%s, max speed %.0f (thr %.1f)", mc.rc.name, mc.rc.item, g_cfg.rage_hitchance,
+                      kStopModeNames[mc.stop], mc.aa ? ", anti-aim Backward" : "", v, Ragebot::kAccurate * v);
+                return Wait;
+            }
+            uintptr_t pawn = 0;
+            int slot = EnemySlot(r.local, pawn);
+
+            if (mc.botMoves) {
+                // the bot's speed from its origin per tick; the press's value
+                if (slot) {
+                    Vector3 o = GetAbsOrigin(pawn);
+                    if (ms->haveBot) ms->botSpeed = Dist2D(o, ms->botPrev) * 64.f;
+                    if (ms->botSpeed > 400.f) ms->botSpeed = -1.f;   // a teleport (put back), not walking
+                    ms->botPrev = o; ms->haveBot = true;
+                } else ms->haveBot = false;
+                if (Ragebot::g_pressNow) ms->botSpeedAt.push_back({ r.tick, slot ? ms->botSpeed : -1.f });
+                int fired = 0, pending = 0;
+                for (int i = st->logStart; i < ShotLog::g_count; ++i) {
+                    const ShotLog::Shot& s = ShotLog::g_shots[i];
+                    if (s.state == ShotLog::Pending) ++pending; else if (s.state != ShotLog::NoFire) ++fired;
+                }
+                ms->lostTicks = Ragebot::g_target ? 0 : ms->lostTicks + 1;
+                bool walking = slot && ms->botSpeed > 20.f;
+                ms->standTicks = walking ? 0 : ms->standTicks + 1;
+                if (slot && ms->standTicks > 192 && now - st->lastPlace > 1500) { PlaceBot(r, *st, slot); ++ms->replaced; ms->standTicks = 0; }
+                bool tooFar = slot && Dist2D(GetAbsOrigin(pawn), GetAbsOrigin(r.local)) > 1400.f;
+                if (slot && (ms->lostTicks > 40 || tooFar) && now - st->lastPlace > 1500) { PlaceBot(r, *st, slot); ++ms->replaced; ms->lostTicks = 0; }
+                // shoot only while it walks: the case measures moving targets (it stops now and then)
+                // (never off on a press tick: the later CreateMove calls of the tick would release it)
+                g_cfg.rage_enabled = (fired + pending < want && walking) || Ragebot::g_pressNow;
+                if (fired < want || pending) return Wait;
+                g_cfg.rage_enabled = false;
+                r.Out("%s: the bot was put back in front %d times", mc.rc.name, ms->replaced);
+                r.Cmd("bot_stop 1; bot_ignore_players 0");
+                return Next;
+            }
+
+            // strafe engagements
+            bool there = slot && Dist2D(GetAbsOrigin(pawn), st->target) < 48.f;
+            if (!there && ms->phase != 2) {
+                // the bot died or was pushed: drop this engagement, put it back
+                if (ms->phase == 1) ++ms->aborted;
+                g_cfg.rage_enabled = false; Hold(0);
+                ms->phase = 0; ms->phaseMs = now; ms->key = 0;
+                if (slot && now - st->lastPlace > 700) PlaceBot(r, *st, slot);
+                if (ms->aborted > want) return r.Failf("the bot keeps leaving its spot (%d engagements dropped)", ms->aborted);
+                return Wait;
+            }
+            float sp = Speed2D(Velocity(r.local));
+            if (ms->phase == 0) {
+                if (!ms->key) {
+                    ms->key = ms->eng % 2 == 0 ? (int)UserCmd::IN_MOVELEFT : (int)UserCmd::IN_MOVERIGHT;
+                    Hold((uint64_t)ms->key, true, 0.f, ms->key == (int)UserCmd::IN_MOVELEFT ? 1.f : -1.f);
+                    ms->phaseMs = now;
+                    return Wait;
+                }
+                bool full = sp >= 0.9f * ms->vmax && Grounded(r.local);
+                if ((now - ms->phaseMs < 400 || !full) && now - ms->phaseMs < 2000) return Wait;
+                g_cfg.rage_enabled = true;               // from the next tick's ragebot on
+                ms->phase = 1; ms->engTick = r.tick; ms->foundTick = -1;
+                return Wait;
+            }
+            if (ms->phase == 1) {
+                if (Ragebot::g_target && ms->foundTick < 0) ms->foundTick = r.tick;
+                bool press = Ragebot::g_pressNow;
+                if (press || r.tick - ms->engTick > (mc.stop ? 64 : 40)) {   // off: shorter (less running into walls)
+                    MovePress p{ (int)st->ci, r.tick, press && ms->foundTick >= 0 ? r.tick - ms->foundTick : -1, sp, -1.f,
+                                 Ragebot::kAccurate * ms->vmax, !Grounded(r.local), Ragebot::g_stopNow, press };
+                    ms->presses.push_back(p);
+                    ms->needAfter = press;
+                    // a press stays on: the game's later CreateMove calls of this tick rebuild the
+                    // command, and the ragebot's off path would release attack and end the stop
+                    // on it (nofire). Off from the next tick (phase 2).
+                    if (!press) g_cfg.rage_enabled = false;
+                    ms->phase = 2; ms->phaseMs = now;
+                }
+                return Wait;
+            }
+            // phase 2: the shot resolves, keys let go
+            g_cfg.rage_enabled = false;
+            if (ms->needAfter) { ms->presses.back().after = sp; ms->needAfter = false; }
+            Hold(0);
+            int pending = 0;
+            for (int i = st->logStart; i < ShotLog::g_count; ++i) if (ShotLog::g_shots[i].state == ShotLog::Pending) ++pending;
+            if (pending || now - ms->phaseMs < 150) return Wait;
+            ms->key = 0; ms->phase = 0; ms->phaseMs = now;
+            if (++ms->eng < want) return Wait;
+            g_cfg.aa_enabled = false;
+            return Next;
+        }, 0 });
+
+        // 6 results of the case, then the next one
+        r.steps.push_back({ "next", [st, ms](Run& r) -> Res {
+            const MoveCase& mc = CaseOf(*st);
+            MoveState::CaseRes x{};
+            x.engagements = mc.botMoves ? 0 : ms->eng;
+            x.stopTicks = Ragebot::g_stopTicks - ms->stopTicks0;
+            std::vector<int> found;
+            for (const MovePress& p : ms->presses) {
+                if (p.ci != (int)st->ci) continue;
+                if (!p.pressed) { ++x.held; continue; }
+                ++x.presses;
+                if (p.air) ++x.air;
+                // the shot's speed: after the press command's own move (the next tick's read; the
+                // server fires after the movement of that command). The speed the ragebot judged
+                // (before it) is counted apart.
+                if (p.after >= p.thr) ++x.overThr;
+                if (p.speed >= p.thr) ++x.overThrPre;
+                if (p.found >= 0) found.push_back(p.found);
+                float ratio = ms->vmax > 0.f ? p.after / ms->vmax : 0.f;
+                if (ratio > x.maxSpeedRatio) x.maxSpeedRatio = ratio;
+            }
+            std::sort(found.begin(), found.end());
+            x.medFound = found.empty() ? -1 : found[found.size() / 2];
+            x.maxFound = found.empty() ? -1 : found.back();
+            float distSum = 0.f, botSum = 0.f; int botN = 0;
+            for (int i = st->logStart; i < ShotLog::g_count; ++i) {
+                const ShotLog::Shot& s = ShotLog::g_shots[i];
+                if (mc.botMoves) ++x.presses;
+                if (s.state == ShotLog::NoFire) { ++x.nofire; continue; }
+                ++x.fired; distSum += s.dist;
+                if (s.state == ShotLog::Hit) ++x.hits; else { ++x.misses; ++x.reasons[s.reason]; }
+                for (auto& b : ms->botSpeedAt) if (b.first == s.in.tick && b.second >= 0.f) {
+                    botSum += b.second; ++botN; if (b.second > 10.f) ++x.botMovingShots;
+                }
+            }
+            x.distAvg = x.fired ? distSum / x.fired : 0.f;
+            x.botSpeedAvg = botN ? botSum / botN : 0.f;
+            ms->res.push_back(x);
+            if (r.ParamI("verbose", 1)) {
+                static const char* kState[] = { "pending", "HIT", "miss", "nofire" };
+                for (const MovePress& p : ms->presses) {
+                    if (p.ci != (int)st->ci) continue;
+                    const char* res = "-"; const char* why = "";
+                    for (int i = st->logStart; i < ShotLog::g_count; ++i)
+                        if (ShotLog::g_shots[i].in.tick == p.tick) {
+                            res = kState[ShotLog::g_shots[i].state];
+                            if (ShotLog::g_shots[i].state == ShotLog::Miss) why = ShotLog::kReasonNames[ShotLog::g_shots[i].reason];
+                        }
+                    if (p.pressed)
+                        r.Out("  press tick %d: found->press %d t, speed judged %.1f, shot %.1f, thr %.1f%s%s, %s %s",
+                              p.tick, p.found, p.speed, p.after, p.thr, p.air ? " AIR" : "", p.stopping ? " stopping" : "", res, why);
+                    else r.Out("  held: no press within %d ticks, speed %.1f", mc.stop ? 64 : 40, p.speed);
+                }
+                if (mc.botMoves)
+                    for (int i = st->logStart; i < ShotLog::g_count; ++i) {
+                        const ShotLog::Shot& s = ShotLog::g_shots[i];
+                        float bs = -1.f;
+                        for (auto& b : ms->botSpeedAt) if (b.first == s.in.tick) bs = b.second;
+                        r.Out("  shot tick %d: %-6s %-13s dist %5.0f bot speed %5.1f hc %d", s.in.tick, kState[s.state],
+                              s.state == ShotLog::Miss ? ShotLog::kReasonNames[s.reason] : "-", s.dist, bs, s.hc);
+                    }
+            }
+            r.Out("%s: %d presses, %d/%d hits, held %d, stop ticks %ld", mc.rc.name, x.presses, x.hits, x.fired, x.held, (long)x.stopTicks);
+            g_cfg.rage_enabled = false; g_cfg.aa_enabled = false; Hold(0);
+            if (++st->ci < st->cases.size()) {
+                const MoveCase& n = CaseOf(*st);
+                int want = st->shots > 0 ? st->shots : n.rc.shots;
+                r.steps[5].timeoutMs = n.botMoves ? (DWORD)(want * n.rc.interval * 4000.f) + 30000 : (DWORD)want * 4000 + 15000;
+                r.Goto(3);
+                return Wait;
+            }
+            return Next;
+        }, 0 });
+
+        // 7 report
+        r.steps.push_back({ "report", [st, ms](Run& r) -> Res {
+            r.Out("%-12s %5s %5s %5s %5s %6s %5s | %5s %5s %6s %6s %5s | %5s %5s %7s %5s %5s %6s %7s", "case", "eng", "press", "held", "hits", "hit%",
+                  "nofir", "occl", "moved", "recoil", "spread", "unkn", "f>p", "max", "spd/max", ">thr", "air", "botspd", "stop t");
+            for (size_t k = 0; k < ms->res.size(); ++k) {
+                const auto& x = ms->res[k];
+                const MoveCase& mc = *reinterpret_cast<const MoveCase*>(st->cases[k]);
+                float hit = x.fired ? 100.f * x.hits / x.fired : 0.f;
+                r.Out("%-12s %5d %5d %5d %5d %5.0f%% %5d | %5d %5d %6d %6d %5d | %5d %5d %7.2f %2d/%-2d %5d %6.0f %7ld", mc.rc.name, x.engagements,
+                      x.presses, x.held, x.hits, hit, x.nofire, x.reasons[ShotLog::ROcclusion], x.reasons[ShotLog::RMoved],
+                      x.reasons[ShotLog::RRecoil], x.reasons[ShotLog::RSpread], x.reasons[ShotLog::RUnknown], x.medFound, x.maxFound,
+                      x.maxSpeedRatio, x.overThr, x.overThrPre, x.air, x.botSpeedAvg, (long)x.stopTicks);
+            }
+            r.Out("(eng = strafe engagements, held = no press within 64 ticks, f>p = ticks from target found to the press (median), "
+                  "spd/max = highest shot speed / max speed, >thr = shots / judged speeds at or over 0.34 x max, botspd = the bot's average speed at the shots, u/s)");
+            for (size_t k = 0; k < ms->res.size(); ++k) {
+                const auto& x = ms->res[k];
+                const MoveCase& mc = *reinterpret_cast<const MoveCase*>(st->cases[k]);
+                int want = st->shots > 0 ? st->shots : mc.rc.shots;
+                float hit = x.fired ? 100.f * x.hits / x.fired : 0.f;
+                const char* fl = mc.rc.def == 1 ? "deagle800" : "ak800";
+                float floor = 0.f;
+                for (auto& t : kRageThresholds) if (!strcmp(t.name, fl)) floor = t.spread;
+                r.AddCheck(x.air == 0, "%s: no press in the air (%d)", mc.rc.name, x.air);
+                r.AddCheck(x.nofire * 4 <= (x.presses > 0 ? x.presses : 1), "%s: presses that did not fire %d/%d (<= 25%%)", mc.rc.name, x.nofire, x.presses);
+                if (mc.botMoves) {
+                    float need = 0.f;
+                    for (auto& f : kMovingFloors) if (!strcmp(f.name, mc.rc.name)) need = f.hit;
+                    r.AddCheck(x.fired >= want, "%s: %d/%d shots fired and resolved", mc.rc.name, x.fired, want);
+                    r.AddCheck(x.botMovingShots * 2 >= x.fired, "%s: the bot was moving (> 10 u/s) at %d/%d shots (>= half)", mc.rc.name, x.botMovingShots, x.fired);
+                    r.AddCheck(hit >= need, "%s: hit rate %.0f%% at the walking bot (>= %.0f%%)", mc.rc.name, hit, need);
+                    continue;
+                }
+                if (mc.stop == 0) {
+                    r.AddCheck(x.overThr == 0 && x.overThrPre == 0, "%s: no press while running (%d presses in %d engagements, %d/%d at or over 0.34 x max: hc %.0f holds the moving gun)",
+                               mc.rc.name, x.presses, x.engagements, x.overThr, x.overThrPre, g_cfg.rage_hitchance);
+                    continue;
+                }
+                r.AddCheck(x.presses * 4 >= x.engagements * 3, "%s: %d presses in %d engagements (>= 75%%: the stop lets it fire)", mc.rc.name, x.presses, x.engagements);
+                r.AddCheck(x.overThr == 0, "%s: every shot under the accuracy line (%d at or over 0.34 x max speed, highest %.2f x max; judged over it: %d)",
+                           mc.rc.name, x.overThr, x.maxSpeedRatio, x.overThrPre);
+                r.AddCheck(x.medFound >= 0 && x.medFound <= 8, "%s: target found -> press median %d ticks (<= 8), max %d", mc.rc.name, x.medFound, x.maxFound);
+                r.AddCheck(hit >= floor, "%s: hit rate %.0f%% (>= %.0f%%, the standing %s floor)", mc.rc.name, hit, floor, fl);
+            }
+            return Next;
+        }, 0 });
+
+        if (!st->cases.empty()) {
+            const MoveCase& c = *reinterpret_cast<const MoveCase*>(st->cases[0]);
+            int want = st->shots > 0 ? st->shots : c.rc.shots;
+            r.steps[5].timeoutMs = c.botMoves ? (DWORD)(want * c.rc.interval * 4000.f) + 30000 : (DWORD)want * 4000 + 15000;
+        }
+    }
+
+    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, stop_phys, smoke, bhop, antiaim, probe, cmd"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
         if (r.scenario == "rage_quick") { BuildRage(r, true);  return true; }
+        if (r.scenario == "rage_move")  { BuildMove(r, false); return true; }
+        if (r.scenario == "rage_moving"){ BuildMove(r, true);  return true; }
+        if (r.scenario == "stop_phys")  { BuildStopPhys(r); return true; }
         if (r.scenario == "smoke")      { BuildSmoke(r); return true; }
         if (r.scenario == "bhop")       { BuildBhop(r); return true; }
         if (r.scenario == "antiaim")    { BuildAntiAim(r); return true; }

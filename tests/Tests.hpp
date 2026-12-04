@@ -31,6 +31,9 @@ namespace TestOverlay {
     inline void Publish(const Tests::Run& r);
     inline void OnFinish(const Tests::Run& r, int pass, int fail, double secs, const char* failLine, bool gameThread);
     inline void SetCase(int idx, int count, const char* name, const char* desc, const char* params, int want, int logStart);
+    // Panel frames drawn for the current run, its last rect (x, y, w, h), the screen (w, h)
+    // and whether F8 hides it; buf gets the "N panel frames at x,y wxh" text.
+    inline int Stats(char* buf, size_t n, float* rect4, float* screen2, bool* hidden);
 }
 
 // Runner. A scenario is a named list of steps; each step is a function called once per
@@ -156,6 +159,21 @@ namespace Tests {
         g_holdButtons = buttons;
         g_holdMove = move; g_holdForward = forward; g_holdLeft = left;
     }
+    // simulated movement (ApplyMove, below)
+    inline int      g_strafe = 0, g_strafeT0 = -1;
+    inline int      g_forceStop = 0;
+    inline int      g_fsTick = -1;               // last tick decided
+    inline bool     g_fsNow = false;
+    inline int      g_fsLeft = 0, g_fsRun = 0, g_fsState = 0;
+    inline float    g_fsWx = 0.f, g_fsWy = 0.f;
+    inline int      g_fsStates[64] = {};         // stop state per forced tick (Ragebot::StopState)
+    inline int      g_fsN = 0;
+
+    inline void ForceStopReset() {
+        if (g_fsNow) Log::Info("[test] forced auto-stop end after %d ticks", g_fsRun);
+        g_forceStop = 0; g_fsTick = -1; g_fsNow = false; g_fsLeft = g_fsRun = g_fsState = 0; g_fsN = 0;
+    }
+
     inline bool EjectRequested() { return g_eject; }
 
     inline void Request(const std::string& line) {
@@ -198,9 +216,26 @@ namespace Tests {
         g_cfg = g_savedCfg;                      // the player's config back
         g_weaponSelect = 0;
         Hold(0);
+        g_strafe = 0; g_strafeT0 = -1;
+        ForceStopReset();
         Movement::g_testHold = false;
         ShotLog::g_enabled = false;
         if (canSendCmds) for (auto& c : r.cleanup) r.Cmd("%s", c.c_str());
+        // the overlay really drew (tests/Overlay.hpp): frames of this run's panel, its rect
+        if (r.tick >= 0) {
+            char ov[160]; float rc[4] = {}, scr[2] = {}; bool hidden = false;
+            int frames = TestOverlay::Stats(ov, sizeof(ov), rc, scr, &hidden);
+            double s = (GetTickCount64() - r.runStart) / 1000.0;
+            bool on = r.ParamI("overlay", 1) != 0 && !hidden;
+            r.Out("overlay: %s (overlay=%d%s, %.1f s)", ov, r.ParamI("overlay", 1), hidden ? ", hidden by F8" : "", s);
+            if (on) {
+                int want = (int)(25.0 * s);   // ~30 fps x run time, a little under (unfocused frame rate)
+                bool inside = frames > 0 && rc[2] > 0.f && rc[3] > 0.f && rc[0] >= 0.f && rc[1] >= 0.f &&
+                              rc[0] + rc[2] <= scr[0] + 0.5f && rc[1] + rc[3] <= scr[1] + 0.5f;
+                r.AddCheck(frames > 0 && frames >= want, "overlay: panel drawn in %d frames (> 0, >= %d = 25/s)", frames, want);
+                r.AddCheck(inside, "overlay: panel rect %.0f,%.0f %.0fx%.0f inside the screen %.0fx%.0f", rc[0], rc[1], rc[2], rc[3], scr[0], scr[1]);
+            } else r.AddCheck(frames == 0, "overlay: hidden, panel drawn in %d frames (== 0)", frames);
+        }
         int pass = 0, fail = 0;
         for (auto& c : r.checks) (c.pass ? pass : fail)++;
         char buf[600] = "";
@@ -282,6 +317,43 @@ namespace Tests {
             if (g_releaseTick < 0) g_releaseTick = ctx.tick;
             else if (ctx.tick - g_releaseTick > 16 || ctx.tick < g_releaseTick) g_releaseButtons = 0;
         }
+    }
+
+    // hkCreateMove, after PreCmd and before Movement / Ragebot: movement a test run
+    // simulates (the features then see it as the player's).
+    //   g_strafe > 0: A / D held alternately, g_strafe ticks each (left first), with the
+    //     analog value, the way the game writes a held key (SetHeld + SetMove).
+    //   g_forceStop 1 (Quick) / 2 (Full): the ragebot's auto-stop path runs as if a target
+    //     held the shot back (Ragebot::StopPre / StopDecide / StopApply, the real code), with
+    //     no bot needed (scenario stop_phys). The ragebot must be off then: its own state is
+    //     kept here between ticks and given back to it only around the calls, so its "off"
+    //     path (Reset -> StopEnd) does not end the stop every call. 0 ends it (one end line).
+    inline void ApplyMove(TickContext& ctx) {
+        if (!g_active || !ctx.cmd.Ok() || !ctx.pawn) return;
+        if (g_strafe > 0) {
+            if (g_strafeT0 < 0 || ctx.tick < g_strafeT0) g_strafeT0 = ctx.tick;
+            bool left = ((ctx.tick - g_strafeT0) / g_strafe) % 2 == 0;
+            ctx.cmd.SetHeld(UserCmd::IN_MOVELEFT, left);
+            ctx.cmd.SetHeld(UserCmd::IN_MOVERIGHT, !left);
+            ctx.cmd.SetMove(0.f, left ? 1.f : -1.f);
+        }
+        if (g_forceStop <= 0) { if (g_fsNow) ForceStopReset(); return; }
+        // hand the stop state to the ragebot's functions, take it back after
+        int cfgSave = g_cfg.rage_autostop;
+        g_cfg.rage_autostop = g_forceStop;
+        Ragebot::g_stopNow = g_fsNow; Ragebot::g_stopLeft = g_fsLeft; Ragebot::g_stopRun = g_fsRun;
+        Ragebot::g_stopState = g_fsState; Ragebot::g_stopWx = g_fsWx; Ragebot::g_stopWy = g_fsWy;
+        if (ctx.tick != g_fsTick) {
+            g_fsTick = ctx.tick;
+            Ragebot::StopPre(ctx);
+            Ragebot::StopDecide(ctx, true, true, false);
+            if (g_fsN < 64) g_fsStates[g_fsN++] = Ragebot::g_stopNow ? Ragebot::g_stopState : -1;
+        }
+        if (Ragebot::g_stopNow) Ragebot::StopApply(ctx);
+        g_fsNow = Ragebot::g_stopNow; g_fsLeft = Ragebot::g_stopLeft; g_fsRun = Ragebot::g_stopRun;
+        g_fsState = Ragebot::g_stopState; g_fsWx = Ragebot::g_stopWx; g_fsWy = Ragebot::g_stopWy;
+        Ragebot::g_stopNow = false; Ragebot::g_stopRun = 0; Ragebot::g_stopLeft = 0;
+        g_cfg.rage_autostop = cfgSave;
     }
 
     // hkCreateMove, after the ragebot.
@@ -382,6 +454,7 @@ namespace Tests {
     inline void Init() {}
     inline void Shutdown() {}
     inline void PreCmd(TickContext&) {}
+    inline void ApplyMove(TickContext&) {}
     inline void OnCreateMove(TickContext&) {}
     inline void ApplyCmd(TickContext&) {}
     inline void OnFrame() {}

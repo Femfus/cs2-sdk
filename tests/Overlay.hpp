@@ -144,9 +144,29 @@ namespace TestOverlay {
         }
     }
 
+    // ---- frame counter (the run's overlay check, Tests::Finish) ----
+    // Frames in which the render thread drew the panel of the run g_countRun (a lingering
+    // panel of the previous run does not count), its last rect and the screen size.
+    inline std::atomic<ULONGLONG> g_countRun{ 0 };
+    inline std::atomic<int>       g_panelFrames{ 0 };
+    inline std::atomic<int>       g_rect[4] = {}, g_screen[2] = {};
+    inline bool g_hidden = false;                             // F8 (render thread writes)
+
+    inline int Stats(char* buf, size_t n, float* rect4, float* screen2, bool* hidden) {
+        int f = g_panelFrames.load();
+        for (int i = 0; i < 4; ++i) rect4[i] = (float)g_rect[i].load();
+        for (int i = 0; i < 2; ++i) screen2[i] = (float)g_screen[i].load();
+        *hidden = g_hidden;
+        snprintf(buf, n, "%d panel frames at %.0f,%.0f %.0fx%.0f", f, rect4[0], rect4[1], rect4[2], rect4[3]);
+        return f;
+    }
+
     // Tests::OnCreateMove, once per tick while a run is active.
     inline void Publish(const Tests::Run& r) {
         if (r.runStart != g_game.runStart) {                  // a new run
+            g_panelFrames = 0;
+            for (auto& v : g_rect) v = 0;
+            g_countRun = r.runStart;
             g_game = GameState{};
             g_game.runStart = r.runStart;
             g_game.seen = ShotLog::g_count;                   // earlier shots are not this run's
@@ -181,8 +201,6 @@ namespace TestOverlay {
     }
 
     // ---- render thread (Present, inside the ImGui frame) ----
-    inline bool g_hidden = false;                             // F8
-
     inline void Draw(const Matrix4x4& vm, int sw, int sh) {
         static Input::Edge f8;
         if (f8.Pressed(VK_F8)) {
@@ -206,6 +224,11 @@ namespace TestOverlay {
                   ImGui::GetBackgroundDrawList(), (float)sw, (float)sh, now);
         float alpha = 1.f;
         if (s.done && since + 1000 > kLingerMs) alpha = (float)(kLingerMs - since) / 1000.f;
-        DrawPanel(s, (float)sw, now, alpha);
+        float rc[4] = {};
+        if (DrawPanel(s, (float)sw, now, alpha, rc) && s.runStart == g_countRun.load()) {
+            ++g_panelFrames;
+            for (int i = 0; i < 4; ++i) g_rect[i] = (int)lroundf(rc[i]);
+            g_screen[0] = sw; g_screen[1] = sh;
+        }
     }
 }

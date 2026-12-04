@@ -166,7 +166,10 @@ namespace TestOverlay {
     }
 
     // ---- the panel (top-right, the menu's look) ----
-    inline void DrawPanel(const Snap& s, float sw, ULONGLONG now, float alpha) {
+    // Returns true when the panel window was drawn (ImGui::Begin open); rect = its position
+    // and size (x, y, w, h) in that frame (tests/Overlay.hpp counts them for the run's check).
+    inline bool DrawPanel(const Snap& s, float sw, ULONGLONG now, float alpha, float* rect = nullptr) {
+        bool drawn = false;
         constexpr float kW = 360.f;
         ImGui::SetNextWindowPos({ sw - 20.f, 20.f }, ImGuiCond_Always, { 1.f, 0.f });
         ImGui::SetNextWindowSize({ kW, 0.f }, ImGuiCond_Always);
@@ -178,6 +181,11 @@ namespace TestOverlay {
             ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
             ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_AlwaysAutoResize;
         if (ImGui::Begin("##sdk_test_overlay", nullptr, flags)) {
+            drawn = true;
+            if (rect) {
+                ImVec2 p = ImGui::GetWindowPos(), z = ImGui::GetWindowSize();
+                rect[0] = p.x; rect[1] = p.y; rect[2] = z.x; rect[3] = z.y;
+            }
             ImGui::PushFont(nullptr, 13.f);
             const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
             char buf[160];
@@ -307,6 +315,7 @@ namespace TestOverlay {
         }
         ImGui::End();
         ImGui::PopStyleVar(3);
+        return drawn;
     }
 
     // ---- in-world: the test bot, the aimed point of each shot, its result ----
