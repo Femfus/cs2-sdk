@@ -98,6 +98,7 @@ namespace Tests {
         g_cfg.rage_hitchance = r.ParamF("hc", 0.f);
         g_cfg.rage_rcs = r.ParamI("rcs", 1) != 0;
         g_cfg.rage_autostop = r.ParamI("autostop", 0);          // standing scenarios: no effect, but not the player's
+        ApplyCfgOverrides(r);                                   // cfg.<field>= / pin.<field>= from the request (Tests.hpp)
     }
 
     // ---- scenario "rage" ----

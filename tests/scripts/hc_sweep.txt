@@ -1,0 +1,17 @@
+# Hit chance sweep: the same bot, one case per hit chance (a "for" loop).
+# Run: python tests/run.py scripts/hc_sweep.txt [shots=10 dist=800 weapon=ak47]
+param shots 10
+param dist 800
+param weapon ak47
+spot nuke
+setup
+bots 1
+weapon $weapon
+place bot $dist
+for hc 0 30 60 90
+  case hc$hc hit chance $hc
+  set rage_hitchance $hc
+  fire $shots
+  expect shots >= $shots
+  expect nofire_rate <= 25
+end

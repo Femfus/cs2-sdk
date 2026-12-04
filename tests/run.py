@@ -1,34 +1,56 @@
-"""Run an in-game test from a shell: python tests/run.py <scenario> [key=value ...]
+"""Run in-game tests from a shell.
 
-The standard loop for agents and people: edit -> build -> python tests/run.py <scenario>.
+  python tests/run.py <scenario-or-script> [key=value ...] [cfg.<field>=<value> ...] [<next> [k=v ...] ...]
+  python tests/run.py set <field> <value>     change one setting now (run or not)
+  python tests/run.py get [field]             print one setting (or all)
+  python tests/run.py list                    scenarios, scripts and settings (no game needed)
+
+Examples:
+  python tests/run.py smoke rage_quick scripts/cond.txt          three runs, one summary
+  python tests/run.py rage_quick cfg.rage_multipoint=1 hc=30     settings / params for that run
+  python tests/run.py cfg.rage_rcs=0 rage_quick scripts/rage_quick.txt   (before the first name: every run)
+  python tests/run.py scripts/hc_sweep.txt shots=20              a script: no rebuild, no reinject
+
+A name is a C++ scenario (tests/Scenarios.hpp) or a script: anything ending in .txt (or a
+path). Scripts are copied to %APPDATA%/MollySDK/tests/scripts (tests/scripts/*.txt is copied
+there before every run too) and read by the DLL when the run starts. key=value after a name
+belongs to that run; before the first name, to every run. cfg.<field>=<value> sets any
+setting on top of the scenario's start config, pin.<field>=<value> holds it every tick.
 
   1. CS2 must be running with -insecure (never launched or injected otherwise).
-  2. Makes sure the current build is injected: if an older build of ours is loaded
-     (%APPDATA%/MollySDK/tests/loaded.txt older than build/bin/cs2_internal.dll) it is
-     ejected through run.txt ("eject") and the new one injected with build/bin/sdk_inject.exe
-     (a LoadLibrary injector, tests/inject.cpp). The DLL is copied to a unique name in
-     %TEMP%/MollySDK first, so the build output is never locked by the game.
-     If some copy of the SDK is loaded that doesn't answer (no loaded.txt: an old build or
-     a manually mapped one), it stops and asks you to eject it (INSERT in game).
-  3. Writes "<scenario> key=value ..." to %APPDATA%/MollySDK/tests/run.txt, prints the
-     run's [test] lines from log.txt as they come, until "DONE <scenario> pass=N fail=M
-     result=<file>" (the same lines are in the result file).
-Exit code: 0 all checks passed, 1 a check failed, 2 CS2 not running / not -insecure,
-3 can't inject / another copy loaded, 4 timeout.
+  2. Makes sure the current build is injected: the DLL is (re)injected only when it changed
+     since the copy that is loaded (sha256 of build/bin/cs2_internal.dll, recorded at
+     injection in %TEMP%/MollySDK/injected.txt; without a record: the DLL newer than
+     loaded.txt). The old copy is ejected through run.txt ("eject"), the new one injected
+     with build/bin/sdk_inject.exe from a copy in %TEMP%/MollySDK (the build output is
+     never locked by the game). A copy of the SDK that doesn't answer (no loaded.txt) stops
+     it: eject that one with INSERT in game.
+  3. Per run: writes "<name> key=value ..." to %APPDATA%/MollySDK/tests/run.txt, prints the
+     run's [test] lines from log.txt until "DONE <name> pass=N fail=M result=<file>".
+  The SDK stays injected afterwards (--eject unloads it at the end).
 
-Options: --timeout S (default 240), --no-inject (use whatever is loaded), --reinject
-(always eject + inject), --eject (only eject and exit), --abort (stop the running test).
+Exit code: 0 all checks of all runs passed, 1 a check failed, 2 CS2 not running / not
+-insecure / bad usage, 3 can't inject / another copy loaded / nothing loaded (set/get),
+4 timeout.
+
+Options: --timeout=S (per run, default 240), --no-inject (use whatever is loaded),
+--reinject (always eject + inject), --eject (eject at the end; alone: only eject),
+--keep (stay injected: the default), --abort (stop the running test).
 """
-import os, re, sys, time, shutil, subprocess
+import glob, hashlib, os, re, sys, time, shutil, subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(os.environ.get("APPDATA", ""), "MollySDK")
 TESTS = os.path.join(APP, "tests")
+SCRIPTS = os.path.join(TESTS, "scripts")
 LOG = os.path.join(APP, "log.txt")
 LOADED = os.path.join(TESTS, "loaded.txt")
 RUNTXT = os.path.join(TESTS, "run.txt")
 DLL = os.path.join(ROOT, "build", "bin", "cs2_internal.dll")
 INJ = os.path.join(ROOT, "build", "bin", "sdk_inject.exe")
+LOCAL_SCRIPTS = os.path.join(ROOT, "tests", "scripts")
+TMP = os.path.join(os.environ.get("TEMP", "."), "MollySDK")
+RECORD = os.path.join(TMP, "injected.txt")
 
 
 def cs2():
@@ -42,14 +64,37 @@ def cs2():
     return int(pid), cmd
 
 
-def loaded(pid):
-    """loaded.txt of our running copy (dict) or None."""
+def read_kv(path):
     try:
-        with open(LOADED) as f:
-            d = dict(l.strip().split("=", 1) for l in f if "=" in l)
-        return d if int(d.get("pid", 0)) == pid else None
+        with open(path) as f:
+            return dict(l.strip().split("=", 1) for l in f if "=" in l)
     except OSError:
         return None
+
+
+def loaded(pid):
+    """loaded.txt of our running copy (dict) or None."""
+    d = read_kv(LOADED)
+    try:
+        return d if d and int(d.get("pid", 0)) == pid else None
+    except ValueError:
+        return None
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def dll_changed(pid, have):
+    """Is build/bin/cs2_internal.dll different from the loaded copy?"""
+    rec = read_kv(RECORD)
+    if rec and rec.get("pid") == str(pid) and rec.get("build") == have.get("build"):
+        return rec.get("sha") != sha256(DLL)
+    return os.path.getmtime(DLL) > os.path.getmtime(LOADED)
 
 
 def request(line):
@@ -75,6 +120,23 @@ def log_alive():
         return False
 
 
+def log_size():
+    return os.path.getsize(LOG) if os.path.exists(LOG) else 0
+
+
+def log_tail(pos):
+    """(new lines since pos, new pos)."""
+    try:
+        if os.path.getsize(LOG) < pos:
+            pos = 0  # log restarted (re-injected)
+        with open(LOG, "r", encoding="utf-8", errors="replace") as f:
+            f.seek(pos)
+            chunk = f.read()
+            return chunk.splitlines(), f.tell()
+    except OSError:
+        return [], pos
+
+
 def eject():
     request("eject")
     if not wait(lambda: not os.path.exists(LOADED), 20):
@@ -88,9 +150,8 @@ def inject(pid):
     if not os.path.exists(INJ):
         print("missing", INJ, "- build first (cmake --build build)")
         return False
-    tmp = os.path.join(os.environ.get("TEMP", "."), "MollySDK")
-    os.makedirs(tmp, exist_ok=True)
-    dst = os.path.join(tmp, "cs2_internal_%s.dll" % time.strftime("%H%M%S"))
+    os.makedirs(TMP, exist_ok=True)
+    dst = os.path.join(TMP, "cs2_internal_%s.dll" % time.strftime("%H%M%S"))
     shutil.copyfile(DLL, dst)
     r = subprocess.run([INJ, str(pid), dst], capture_output=True, text=True)
     print("inject:", r.stdout.strip() or r.stderr.strip())
@@ -99,7 +160,180 @@ def inject(pid):
     if not wait(lambda: loaded(pid) is not None, 30):
         print("injected, but the SDK did not report in (loaded.txt) within 30 s: see", LOG)
         return False
+    have = loaded(pid)
+    with open(RECORD, "w") as f:
+        f.write("pid=%d\nbuild=%s\nsha=%s\n" % (pid, have.get("build", ""), sha256(dst)))
     return True
+
+
+def ensure_injected(pid, opts):
+    """True when a current build answers; prints why not otherwise."""
+    have = loaded(pid)
+    if "no-inject" in opts:
+        if not have:
+            print("--no-inject: no SDK with test support is loaded")
+        return have is not None
+    ejected = False
+    if have and ("reinject" in opts or dll_changed(pid, have)):
+        print("the DLL changed: ejecting the loaded build (%s)" % have.get("build", "?"))
+        if not eject():
+            return False
+        have, ejected = None, True
+    if have:
+        print("using the loaded build (%s, unchanged)" % have.get("build", "?"))
+        return True
+    if not ejected and log_alive():
+        print("another copy of the SDK is loaded (log.txt is live but no loaded.txt): eject it with INSERT in game first")
+        return False
+    return inject(pid)
+
+
+# ---- names, scripts, list ----
+def is_script(name):
+    return name.lower().endswith(".txt") or "/" in name or "\\" in name
+
+
+def sync_scripts():
+    """tests/scripts/*.txt -> %APPDATA%/MollySDK/tests/scripts."""
+    os.makedirs(SCRIPTS, exist_ok=True)
+    for p in glob.glob(os.path.join(LOCAL_SCRIPTS, "*.txt")):
+        shutil.copyfile(p, os.path.join(SCRIPTS, os.path.basename(p)))
+
+
+def stage_script(name):
+    """A script argument -> the name the DLL reads (its file name), or None if not found."""
+    base = os.path.basename(name.replace("\\", "/"))
+    if not base.lower().endswith(".txt"):
+        base += ".txt"
+    for p in (name, name + ".txt", os.path.join(ROOT, name), os.path.join(ROOT, "tests", name), os.path.join(LOCAL_SCRIPTS, base)):
+        if os.path.isfile(p):
+            os.makedirs(SCRIPTS, exist_ok=True)
+            dst = os.path.join(SCRIPTS, base)
+            if os.path.abspath(p) != os.path.abspath(dst):
+                shutil.copyfile(p, dst)
+            return base
+    return base if os.path.isfile(os.path.join(SCRIPTS, base)) else None
+
+
+def scenario_names():
+    try:
+        src = open(os.path.join(ROOT, "tests", "Scenarios.hpp"), encoding="utf-8").read()
+        m = re.search(r'ScenarioList\(\)\s*\{\s*return\s*"([^"]*)"', src)
+        return [s.strip() for s in m.group(1).split(",")] if m else []
+    except OSError:
+        return []
+
+
+def cfg_fields():
+    """[(name, type, default)] from config/ConfigIO.hpp CFG_FIELDS and Config.hpp."""
+    try:
+        io = open(os.path.join(ROOT, "config", "ConfigIO.hpp"), encoding="utf-8").read()
+        cfg = open(os.path.join(ROOT, "Config.hpp"), encoding="utf-8").read()
+    except OSError:
+        return []
+    m = re.search(r"#define CFG_FIELDS\(X\)(.*?)\n\s*\n", io, re.S)
+    names = re.findall(r"X\((\w+)\)", m.group(1)) if m else []
+    out = []
+    for n in names:
+        d = re.search(r"^\s*(bool|int|float|char)\s+%s\s*(\[\d+\])?\s*=\s*([^;]*);" % n, cfg, re.M)
+        if d:
+            t = {"bool": "bool", "int": "int", "float": "float", "char": "text"}[d.group(1)]
+            if d.group(1) == "float" and d.group(2):
+                t = "colour r,g,b,a"
+            out.append((n, t, d.group(3).strip()))
+        else:
+            out.append((n, "?", ""))
+    return out
+
+
+def script_desc(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for l in f:
+                l = l.strip()
+                if l.startswith("#"):
+                    return l.lstrip("#").strip()
+                if l:
+                    break
+    except OSError:
+        pass
+    return ""
+
+
+def cmd_list():
+    print("C++ scenarios:", ", ".join(scenario_names()))
+    print("\nscripts (python tests/run.py scripts/<name>.txt):")
+    seen = set()
+    for d in (LOCAL_SCRIPTS, SCRIPTS):
+        for p in sorted(glob.glob(os.path.join(d, "*.txt"))):
+            b = os.path.basename(p)
+            if b in seen:
+                continue
+            seen.add(b)
+            print("  %-22s %s%s" % (b, script_desc(p), "" if d == LOCAL_SCRIPTS else "  (only in %APPDATA%)"))
+    print("\nsettings (cfg.<field>=<value> in a run, run.py set <field> <value>):")
+    for n, t, d in cfg_fields():
+        print("  %-22s %-16s default %s" % (n, t, d))
+    return 0
+
+
+def cmd_cfg(pid, line):
+    if not loaded(pid):
+        print("no SDK with test support is loaded (run a test first, it injects)")
+        return 3
+    pos = log_size()
+    request(line)
+    end = time.time() + 6
+    got = False
+    while time.time() < end:
+        time.sleep(0.25)
+        lines, pos = log_tail(pos)
+        for l in lines:
+            m = re.search(r"CFG (.*)$", l)
+            if not m:
+                continue
+            if m.group(1).strip() == "END":
+                return 1 if got == "error" else 0
+            print(m.group(1))
+            got = "error" if m.group(1).startswith("error") else True
+    print("no answer from the SDK within 6 s (is the game rendering?)")
+    return 4
+
+
+# ---- runs ----
+def run_one(line, name, timeout):
+    """(passed, failed, result file, status) of one run."""
+    pos = log_size()
+    request(line)
+    print("\n=== requested:", line)
+    done = re.compile(r"DONE %s pass=(\d+) fail=(\d+) result=(.*)$" % re.escape(name))
+    ignored = '"%s" ignored' % line
+    end = time.time() + timeout
+    while time.time() < end:
+        time.sleep(0.5)
+        lines, pos = log_tail(pos)
+        for l in lines:
+            if "[test]" in l:
+                print(l)
+            if ignored in l:
+                return 0, 1, "-", "ignored: another test is running (python tests/run.py --abort)"
+            m = done.search(l)
+            if m:
+                return int(m.group(1)), int(m.group(2)), m.group(3).strip(), "done"
+    return 0, 0, "-", "timeout after %.0f s (still running? python tests/run.py --abort)" % timeout
+
+
+def parse_runs(args):
+    """[[name, params...]], global params -> per run."""
+    glob_params, runs = [], []
+    for a in args:
+        if "=" in a and not is_script(a.split("=", 1)[0]):
+            (runs[-1] if runs else glob_params).append(a)
+        else:
+            runs.append([a])
+    for r in runs:
+        r[1:1] = glob_params
+    return runs, glob_params
 
 
 def main():
@@ -111,6 +345,15 @@ def main():
             opts[k] = v or "1"
     timeout = float(opts.get("timeout", 240))
 
+    if args and args[0] == "list":
+        return cmd_list()
+    if not args and not ({"eject", "abort"} & set(opts)):
+        print(__doc__)
+        return 2
+    if args and args[0] in ("set", "get") and (args[0] == "get" and len(args) > 2 or args[0] == "set" and len(args) < 3):
+        print("usage: run.py set <field> <value> | run.py get [field]")
+        return 2
+
     pid, cmd = cs2()
     if not pid:
         print("CS2 is not running (start it yourself with -insecure; this script never launches it)")
@@ -119,64 +362,61 @@ def main():
         print("CS2 is running WITHOUT -insecure: refusing to inject. Command line:", cmd)
         return 2
 
-    have = loaded(pid)
-    if "eject" in opts:
-        return 0 if (not have or eject()) else 3
+    if args and args[0] in ("set", "get"):
+        return cmd_cfg(pid, " ".join(args))
     if "abort" in opts:
         request("abort")
         return 0
-    if not args:
-        print(__doc__)
-        return 2
+    if not args:  # --eject alone
+        return 0 if (not loaded(pid) or eject()) else 3
 
-    ejected = False
-    if "no-inject" not in opts:
-        if have and ("reinject" in opts or os.path.getmtime(DLL) > os.path.getmtime(LOADED)):
-            print("ejecting the loaded build (%s)" % have.get("build", "?"))
-            if not eject():
-                return 3
-            have = None
-            ejected = True
-        if not have:
-            if not ejected and log_alive():
-                print("another copy of the SDK is loaded (log.txt is live but no loaded.txt): eject it with INSERT in game first")
-                return 3
-            if not inject(pid):
-                return 3
-    elif not have:
-        print("--no-inject: no SDK with test support is loaded")
+    runs, glob_params = parse_runs(args)
+    if not runs:
+        print("no scenario given (only parameters: %s)" % " ".join(glob_params))
+        return 2
+    sync_scripts()
+    staged = []
+    for r in runs:
+        name = r[0]
+        if is_script(name):
+            base = stage_script(name)
+            if not base:
+                print("script not found:", name)
+                return 2
+            r[0] = base
+        staged.append(r)
+
+    if not ensure_injected(pid, opts):
         return 3
 
-    # run
-    start = os.path.getsize(LOG) if os.path.exists(LOG) else 0
-    line = " ".join(args)
-    request(line)
-    print("requested:", line)
-    pat = re.compile(r"DONE %s pass=(\d+) fail=(\d+) result=(.*)$" % re.escape(args[0]))
-    end = time.time() + timeout
-    pos = start
-    while time.time() < end:
-        time.sleep(0.5)
-        try:
-            size = os.path.getsize(LOG)
-            if size < pos:
-                pos = 0  # log restarted (re-injected)
-            with open(LOG, "r", encoding="utf-8", errors="replace") as f:
-                f.seek(pos)
-                chunk = f.read()
-                pos = f.tell()
-        except OSError:
-            continue
-        for l in chunk.splitlines():
-            if "[test]" in l:
-                print(l)
-            m = pat.search(l)
-            if m:
-                passed, failed, res = int(m.group(1)), int(m.group(2)), m.group(3).strip()
-                print("DONE %s: %d passed, %d failed (result file: %s)" % (args[0], passed, failed, res))
-                return 1 if failed else 0
-    print("timeout after %.0f s waiting for DONE %s (still running? python tests/run.py --abort)" % (timeout, args[0]))
-    return 4
+    results = []
+    for r in staged:
+        p, f, res, status = run_one(" ".join(r), r[0], timeout)
+        results.append((r, p, f, res, status))
+        if status.startswith("timeout"):
+            print(status)
+            break  # the game is busy with it: the next request would be ignored
+
+    print("\n==== summary ====")
+    code = 0
+    for r, p, f, res, status in results:
+        ok = status == "done" and f == 0
+        print("%-4s %-22s %3d passed %3d failed  %s" % ("PASS" if ok else "FAIL", r[0], p, f,
+              res if status == "done" else status))
+        if len(r) > 1:
+            print("     params: %s" % " ".join(r[1:]))
+        if status.startswith("timeout"):
+            code = 4
+        elif not ok and code == 0:
+            code = 1
+    for r in staged[len(results):]:
+        print("SKIP %-22s (not run after the timeout)" % r[0])
+
+    if "eject" in opts:
+        print("ejecting (--eject)")
+        if not eject():
+            return code or 3
+    return code
 
 
 if __name__ == "__main__":

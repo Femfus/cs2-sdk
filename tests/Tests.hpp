@@ -16,7 +16,9 @@
 #include <vector>
 #include <functional>
 #include <memory>
+#include <cmath>
 #include "../Config.hpp"
+#include "../config/ConfigIO.hpp"
 #include "../input/Input.hpp"
 #include "../features/EntityList.hpp"
 #include "../features/EntityCache.hpp"
@@ -45,8 +47,13 @@ namespace TestOverlay {
 // Triggers (all end up in Request(), picked up by the next game tick):
 //   F6  run the default scenario ("rage"), F7 abort the running one (F8 hides the overlay)
 //   %APPDATA%\MollySDK\tests\run.txt: one line "<scenario> [key=value ...]", or "abort",
-//       or "eject" (unload the SDK like INSERT). Polled from Present every 250 ms and
+//       or "eject" (unload the SDK like INSERT), or "set <field> <value>" / "get [field]"
+//       (any setting, at once, run or not). Polled from Present every 250 ms and
 //       deleted once read, so an agent can drive tests from a shell (tests/run.py).
+//   A scenario is a C++ one (tests/Scenarios.hpp) or a script: "<name>.txt", or a name no
+//   C++ scenario has, read from %APPDATA%\MollySDK\tests\scripts (tests/Script.hpp; run.py
+//   copies tests/scripts there). "cfg.<field>=<value>" in the request sets any setting on
+//   top of the scenario's TestConfig; "pin.<field>=<value>" holds it every tick.
 // Output: every line goes to the debug console and log.txt; each run also writes
 // %APPDATA%\MollySDK\tests\results\<scenario>-<yyyymmdd-hhmmss>.txt, and the last log
 // line of a run is always "DONE <scenario> pass=N fail=M result=<path>".
@@ -123,6 +130,175 @@ namespace Tests {
     // Fills r.steps for a scenario name; false if unknown (tests/Scenarios.hpp).
     inline bool BuildScenario(Run& r);
     inline const char* ScenarioList();
+    // A script scenario (tests/Script.hpp): 1 built, 0 no such script, -1 error (r.failMsg).
+    inline int BuildScript(Run& r);
+
+    // ---- any setting by name (config/ConfigIO.hpp CFG_FIELDS) ----
+    // Text <-> value per field type; every set goes through ConfigIO::Sanitize (the menu's ranges).
+    namespace CfgText {
+        inline bool Num(const char* s, double& v) {
+            char* e = nullptr;
+            v = strtod(s, &e);
+            if (e == s) return false;
+            while (*e == ' ') ++e;
+            return !*e && std::isfinite(v);
+        }
+        inline bool Parse(bool& v, const char* s) {
+            if (!_stricmp(s, "1") || !_stricmp(s, "true") || !_stricmp(s, "on"))  { v = true;  return true; }
+            if (!_stricmp(s, "0") || !_stricmp(s, "false") || !_stricmp(s, "off")) { v = false; return true; }
+            return false;
+        }
+        inline bool Parse(int& v, const char* s) {
+            bool hex = s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+            char* e = nullptr;
+            long long x = strtoll(hex ? s + 2 : s, &e, hex ? 16 : 10);
+            if (e == (hex ? s + 2 : s) || *e || x < INT_MIN || x > INT_MAX) return false;
+            v = (int)x;
+            return true;
+        }
+        inline bool Parse(float& v, const char* s) {
+            double d;
+            if (!Num(s, d) || d < -3.4e38 || d > 3.4e38) return false;
+            v = (float)d;
+            return true;
+        }
+        inline bool Parse(float (&v)[4], const char* s) {   // "r,g,b,a" (0..1)
+            float t[4];
+            const char* p = s;
+            for (int i = 0; i < 4; ++i) {
+                char* e = nullptr;
+                double d = strtod(p, &e);
+                if (e == p || !std::isfinite(d)) return false;
+                t[i] = (float)d;
+                p = e;
+                while (*p == ' ') ++p;
+                if (i < 3) { if (*p != ',') return false; ++p; }
+            }
+            if (*p) return false;
+            for (int i = 0; i < 4; ++i) v[i] = t[i];
+            return true;
+        }
+        template<size_t N> inline bool Parse(char (&v)[N], const char* s) { strncpy_s(v, N, s, _TRUNCATE); return true; }
+
+        inline std::string Fmt(bool v)  { return v ? "1" : "0"; }
+        inline std::string Fmt(int v)   { return std::to_string(v); }
+        inline std::string Fmt(float v) { char b[32]; snprintf(b, sizeof(b), "%g", v); return b; }
+        inline std::string Fmt(const float (&v)[4]) { char b[96]; snprintf(b, sizeof(b), "%g,%g,%g,%g", v[0], v[1], v[2], v[3]); return b; }
+        template<size_t N> inline std::string Fmt(const char (&v)[N]) { return v; }
+
+        inline const char* Type(bool)  { return "bool: 0/1/on/off"; }
+        inline const char* Type(int)   { return "int"; }
+        inline const char* Type(float) { return "float"; }
+        inline const char* Type(const float (&)[4]) { return "colour r,g,b,a"; }
+        template<size_t N> inline const char* Type(const char (&)[N]) { return "text"; }
+    }
+
+    // c.<name> = value (then Sanitize). False with err on an unknown name or a bad value
+    // (c unchanged then).
+    inline bool CfgSet(Config& c, const char* name, const char* value, std::string& err) {
+        Config t = c;
+#define CFG_SET(f) if (!strcmp(name, #f)) {                                                              \
+            if (!CfgText::Parse(t.f, value)) {                                                        \
+                err = std::string("bad value \"") + value + "\" for " #f " (" + CfgText::Type(t.f) + ")"; \
+                return false;                                                                         \
+            }                                                                                         \
+            ConfigIO::Sanitize(t); c = t; return true;                                                \
+        }
+        CFG_FIELDS(CFG_SET)
+#undef CFG_SET
+        err = std::string("unknown setting \"") + name + "\" (python tests/run.py list)";
+        return false;
+    }
+    inline bool CfgGet(const Config& c, const char* name, std::string& out) {
+#define CFG_GETTXT(f) if (!strcmp(name, #f)) { out = CfgText::Fmt(c.f); return true; }
+        CFG_FIELDS(CFG_GETTXT)
+#undef CFG_GETTXT
+        return false;
+    }
+    inline std::vector<const char*> CfgNames() {
+        std::vector<const char*> v;
+#define CFG_NAME(f) v.push_back(#f);
+        CFG_FIELDS(CFG_NAME)
+#undef CFG_NAME
+        return v;
+    }
+
+    // "cfg.<field>=<value>" (prefix "cfg.") or "pin.<field>=<value>" (prefix "pin.") params of
+    // the request onto g_cfg. False with err on the first bad one.
+    inline bool ApplyCfgParams(const Run& r, const char* prefix, std::string& err) {
+        size_t n = strlen(prefix);
+        for (auto& p : r.params) {
+            if (p.first.compare(0, n, prefix) != 0) continue;
+            if (!CfgSet(g_cfg, p.first.c_str() + n, p.second.c_str(), err)) { err = p.first + ": " + err; return false; }
+        }
+        return true;
+    }
+    // TestConfig (tests/Scenarios.hpp) ends with this: the request's settings win over the
+    // scenario's starting config (validated at Start, so errors are ignored here).
+    inline void ApplyCfgOverrides(const Run& r) { std::string e; ApplyCfgParams(r, "cfg.", e); ApplyCfgParams(r, "pin.", e); }
+
+    // ---- movement conditions (script verbs crouch / walk / bhop / jump / move / strafe /
+    // circle, tests/Script.hpp): applied to every command by ApplyMove, before Movement and
+    // the ragebot, so they see them as the player's input, and they keep going while other
+    // steps (fire) run. Reset at the end of a run.
+    constexpr uint64_t kInDuck  = 1ull << 2;     // CS2 InputBitMask_t IN_DUCK
+    constexpr uint64_t kInSpeed = 1ull << 16;    // IN_SPEED (walk)
+    inline uint64_t g_condKeys = 0;              // "move <keys>": held buttons
+    inline float    g_condFwd = 0.f, g_condLeft = 0.f;   // their analog values
+    inline bool     g_condCrouch = false, g_condWalk = false, g_condBhop = false, g_condCircle = false;
+    inline int      g_condStrafe = 0, g_condStrafeT0 = -1;     // A / D alternating, ticks per side
+    inline int      g_condJumpEvery = 0, g_condJumpT0 = -1;    // a fresh jump press every N ticks
+    inline bool     g_condJumpReq = false;                     // one jump (2 ticks held)
+    inline int      g_condJumpTill = -1;
+    inline uint64_t g_condPrev = 0, g_condRel = 0;             // held last tick / let go (released a few ticks)
+    inline int      g_condRelTick = -1;
+
+    inline void CondReset() {
+        g_condKeys = 0; g_condFwd = g_condLeft = 0.f;
+        g_condCrouch = g_condWalk = g_condBhop = g_condCircle = false;
+        g_condStrafe = 0; g_condStrafeT0 = -1; g_condJumpEvery = 0; g_condJumpT0 = -1;
+        g_condJumpReq = false; g_condJumpTill = -1; g_condPrev = g_condRel = 0; g_condRelTick = -1;
+    }
+
+    inline void ApplyCond(TickContext& ctx) {
+        if (!(g_condKeys || g_condCrouch || g_condWalk || g_condBhop || g_condCircle || g_condStrafe ||
+              g_condJumpEvery || g_condJumpReq || g_condJumpTill >= 0 || g_condPrev || g_condRel)) return;
+        const uint64_t L = UserCmd::IN_MOVELEFT, R = UserCmd::IN_MOVERIGHT;
+        int t = ctx.tick;
+        uint64_t want = g_condKeys;
+        float f = g_condFwd, l = g_condLeft;
+        bool analog = (g_condKeys & UserCmd::kMoveKeys) != 0;
+        if (g_condCrouch) want |= kInDuck;
+        if (g_condWalk)   want |= kInSpeed;
+        if (g_condBhop)   want |= UserCmd::IN_JUMP;
+        if (g_condCircle) { want = (want & ~(L | R)) | L; l = 1.f; analog = true; }
+        else if (g_condStrafe > 0) {
+            if (g_condStrafeT0 < 0 || t < g_condStrafeT0) g_condStrafeT0 = t;
+            bool left = ((t - g_condStrafeT0) / g_condStrafe) % 2 == 0;
+            want = (want & ~(L | R)) | (left ? L : R);
+            l = left ? 1.f : -1.f; analog = true;
+        }
+        if (g_condJumpEvery > 0) {
+            if (g_condJumpT0 < 0 || t < g_condJumpT0) g_condJumpT0 = t;
+            if ((t - g_condJumpT0) % g_condJumpEvery < 2) want |= UserCmd::IN_JUMP;
+        }
+        if (g_condJumpReq) { g_condJumpReq = false; g_condJumpTill = t + 2; }
+        if (g_condJumpTill >= 0) {
+            if (t < g_condJumpTill && t >= g_condJumpTill - 2) want |= UserCmd::IN_JUMP;
+            else g_condJumpTill = -1;
+        }
+        uint64_t gone = g_condPrev & ~want;
+        if (gone) { g_condRel |= gone; g_condRelTick = t; }
+        g_condRel &= ~want;
+        if (g_condRel && (t - g_condRelTick > 16 || t < g_condRelTick)) g_condRel = 0;
+        g_condPrev = want;
+        for (int b = 0; b < 64; ++b) {
+            uint64_t bit = 1ull << b;
+            if (want & bit)            ctx.cmd.SetHeld(bit, true);
+            else if (g_condRel & bit)  ctx.cmd.SetHeld(bit, false);
+        }
+        if (analog) ctx.cmd.SetMove(f, l);
+    }
 
     // ---- state ----
     inline SRWLOCK      g_reqLock = SRWLOCK_INIT;
@@ -202,8 +378,8 @@ namespace Tests {
             fclose(f);
         }
         DeleteFileA((d + "\\run.txt").c_str());   // a stale request from before injection
-        Log::Info("[test] tests: F6 = run \"rage\", F7 = abort, F8 = hide the overlay, or write \"<scenario> [k=v ...]\" to %s\\run.txt (scenarios: %s)",
-                  d.c_str(), ScenarioList());
+        Log::Info("[test] tests: F6 = run \"rage\", F7 = abort, F8 = hide the overlay, or write \"<scenario> [k=v ...]\" to %s\\run.txt (scenarios: %s; scripts: %s\\scripts\\*.txt)",
+                  d.c_str(), ScenarioList(), d.c_str());
     }
     inline void Shutdown() {
         std::string d = Dir();
@@ -217,6 +393,7 @@ namespace Tests {
         g_weaponSelect = 0;
         Hold(0);
         g_strafe = 0; g_strafeT0 = -1;
+        CondReset();
         ForceStopReset();
         Movement::g_testHold = false;
         ShotLog::g_enabled = false;
@@ -257,8 +434,12 @@ namespace Tests {
         std::string d = Dir("results");
         if (!d.empty()) {
             SYSTEMTIME t; GetLocalTime(&t);
+            // a script's name without ".txt", anything but [A-Za-z0-9_-] as '_'
+            std::string base = r.scenario.substr(0, 64);
+            if (base.size() > 4 && !_stricmp(base.c_str() + base.size() - 4, ".txt")) base.resize(base.size() - 4);
+            for (char& ch : base) if (!isalnum((unsigned char)ch) && ch != '_' && ch != '-') ch = '_';
             char name[128];
-            snprintf(name, sizeof(name), "\\%s-%04d%02d%02d-%02d%02d%02d.txt", r.scenario.c_str(),
+            snprintf(name, sizeof(name), "\\%s-%04d%02d%02d-%02d%02d%02d.txt", base.c_str(),
                      t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
             path = d + name;
             if (FILE* f = fopen(path.c_str(), "wb")) { fwrite(r.out.data(), 1, r.out.size(), f); fclose(f); }
@@ -297,14 +478,49 @@ namespace Tests {
         g_rageQpc = g_rageMaxQpc = 0; g_rageCalls = 0;
         Run& run = *g_run;
         run.Out("==== test \"%s\" (%s) ====", run.scenario.c_str(), line.c_str());
-        if (!BuildScenario(run)) {
-            run.failMsg = std::string("unknown scenario; known: ") + ScenarioList();
+        // settings from the request: checked here (a typo fails the run at once), applied now
+        // and again at the end of TestConfig, "pin." ones every tick (PreCmd)
+        std::string err;
+        if (!ApplyCfgParams(run, "cfg.", err) || !ApplyCfgParams(run, "pin.", err)) {
+            run.failMsg = err;
             Finish(false, nullptr, false);
+            return;
         }
+        bool isScript = run.scenario.size() > 4 && !_stricmp(run.scenario.c_str() + run.scenario.size() - 4, ".txt");
+        if (isScript || !BuildScenario(run)) {
+            run.steps.clear();
+            int s = BuildScript(run);
+            if (s == 0) run.failMsg = std::string("unknown scenario and no script ") + run.scenario + (isScript ? "" : ".txt") +
+                                      " in " + Dir("scripts") + "; scenarios: " + ScenarioList();
+            if (s <= 0) Finish(false, nullptr, false);
+        }
+    }
+
+    // run.txt "set <field> <value>" / "get [field]": answered at once (render thread, like
+    // the menu's own edits), with or without a run. While a run is active this is the run's
+    // config copy (the player's comes back at the end). Answer lines: "CFG <field> = <value>"
+    // or "CFG error: ...", then "CFG END".
+    inline void CfgCommand(const std::string& line) {
+        char verb[8] = {}, field[64] = {};
+        int used = 0;
+        sscanf_s(line.c_str(), "%7s %63s %n", verb, (unsigned)sizeof(verb), field, (unsigned)sizeof(field), &used);
+        std::string v, err;
+        if (!strcmp(verb, "set")) {
+            std::string value = used > 0 && used <= (int)line.size() ? line.substr(used) : "";
+            while (!value.empty() && isspace((unsigned char)value.back())) value.pop_back();
+            if (!field[0] || value.empty()) Log::Warn("CFG error: usage: set <field> <value>");
+            else if (!CfgSet(g_cfg, field, value.c_str(), err)) Log::Warn("CFG error: %s", err.c_str());
+            else { CfgGet(g_cfg, field, v); Log::Info("CFG %s = %s%s", field, v.c_str(), g_active ? " (this run only)" : ""); }
+        } else if (!field[0]) {
+            for (const char* n : CfgNames()) { CfgGet(g_cfg, n, v); Log::Info("CFG %s = %s", n, v.c_str()); }
+        } else if (CfgGet(g_cfg, field, v)) Log::Info("CFG %s = %s", field, v.c_str());
+        else Log::Warn("CFG error: unknown setting \"%s\"", field);
+        Log::Info("CFG END");
     }
 
     // hkCreateMove, right after the context is built, before any feature: the held keys.
     inline void PreCmd(TickContext& ctx) {
+        if (g_active && g_run) { std::string e; ApplyCfgParams(*g_run, "pin.", e); }   // "pin.<field>=" held every tick
         if (!(g_holdButtons | g_releaseButtons) && !g_holdMove) return;
         if (!ctx.cmd.Ok()) return;
         for (int b = 0; b < 64; ++b) {
@@ -330,6 +546,7 @@ namespace Tests {
     //     path (Reset -> StopEnd) does not end the stop every call. 0 ends it (one end line).
     inline void ApplyMove(TickContext& ctx) {
         if (!g_active || !ctx.cmd.Ok() || !ctx.pawn) return;
+        ApplyCond(ctx);                          // script movement conditions (above)
         if (g_strafe > 0) {
             if (g_strafeT0 < 0 || ctx.tick < g_strafeT0) g_strafeT0 = ctx.tick;
             bool left = ((ctx.tick - g_strafeT0) / g_strafe) % 2 == 0;
@@ -418,6 +635,7 @@ namespace Tests {
                     for (char* c = line; *c; ++c) if (*c == '\r' || *c == '\n') { *c = 0; break; }
                     DeleteFileA(path.c_str());
                     if (!strcmp(line, "eject")) { Log::Info("[test] eject requested through run.txt"); g_eject = true; }
+                    else if (!strncmp(line, "set ", 4) || !strcmp(line, "get") || !strncmp(line, "get ", 4)) CfgCommand(line);
                     else if (line[0]) { Log::Info("[test] request from run.txt: %s", line); Request(line); }
                 }
             }
@@ -440,6 +658,7 @@ namespace Tests {
 }
 
 #include "Scenarios.hpp"
+#include "Script.hpp"
 #include "Overlay.hpp"
 
 #else   // !SDK_TESTS: what the hooks call compiles to nothing

@@ -1,0 +1,26 @@
+# rage_quick as a script (the C++ one: tests/Scenarios.hpp BuildRage, quick): one standing
+# bot at 800 units on the de_nuke spot, the AK, 15 shots, the same checks.
+# Run: python tests/run.py scripts/rage_quick.txt [dist=1500 shots=30 weapon=deagle nospread=1]
+param dist 800
+param shots 15
+param weapon ak47
+param nospread 0
+param floor 25
+spot nuke
+setup
+cmd weapon_accuracy_nospread $nospread; host_timescale 1
+bots 1
+case ${weapon}_$dist $weapon @ $dist u, $shots shots
+weapon $weapon
+place bot $dist
+fire $shots
+expect shots >= $shots
+expect nofire_rate <= 25
+expect latency_max <= 8
+expect hitrate >= $floor
+expect misses.recoil == 0
+expect misses.resolver == 0
+expect misses.unknown == 0
+expect misses.occlusion <= 2
+expect misses.moved <= 2
+expect_binom hits 0.62 0.001
