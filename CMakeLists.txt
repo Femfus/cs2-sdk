@@ -48,3 +48,10 @@ set_target_properties(cs2_internal PROPERTIES
     OUTPUT_NAME "cs2_internal"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+
+# ---- test helper: LoadLibrary injector used by tests/run.py (tests/README.md) ----
+option(SDK_BUILD_TEST_INJECTOR "Build sdk_inject.exe for tests/run.py" ON)
+if(SDK_BUILD_TEST_INJECTOR)
+    add_executable(sdk_inject tests/inject.cpp)
+    set_target_properties(sdk_inject PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+endif()
