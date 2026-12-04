@@ -103,6 +103,34 @@ namespace ThirdPerson {
         inline bool              g_toggled = true;   // V state; on by default once enabled
         inline float             g_curDist = 0.f;
 
+        // zoom animation (thirdperson_anim): the camera distance eases out from 0 to the set
+        // distance when third person turns on, back to 0 before it switches to first person,
+        // and to the new value when the slider moves. Game thread (OverrideView) only.
+        constexpr float kMinDist = 4.f;              // closest the camera gets (as before)
+        inline float             g_zoom = 0.f, g_zoomFrom = 0.f, g_zoomTo = 0.f;
+        inline double            g_zoomT0 = 0.0;
+        inline std::atomic<bool> g_leaving{ false }; // zooming in before first person (bool still set)
+
+        inline double NowSec() {
+            static LARGE_INTEGER f{};
+            if (!f.QuadPart) QueryPerformanceFrequency(&f);
+            LARGE_INTEGER c; QueryPerformanceCounter(&c);
+            return (double)c.QuadPart / (double)f.QuadPart;
+        }
+
+        // Ease-out cubic from where the camera is now to `target`; retargets on any change.
+        inline float ZoomStep(float target) {
+            if (!g_cfg.thirdperson_anim) { g_zoom = g_zoomFrom = g_zoomTo = target; return target; }
+            double now = NowSec();
+            if (fabsf(target - g_zoomTo) > 0.01f) { g_zoomFrom = g_zoom; g_zoomTo = target; g_zoomT0 = now; }
+            float speed = (std::clamp)(g_cfg.thirdperson_anim_speed, 0.25f, 4.f);
+            float dur = 0.25f / speed;   // 250 ms at speed 1
+            float u = (std::clamp)((float)((now - g_zoomT0) / dur), 0.f, 1.f);
+            float v = 1.f - u;
+            g_zoom = g_zoomFrom + (g_zoomTo - g_zoomFrom) * (1.f - v * v * v);
+            return g_zoom;
+        }
+
         inline int32_t Disp(uintptr_t a) { return *reinterpret_cast<int32_t*>(a); }
         inline uintptr_t RelAt(uintptr_t a, int off, int len) { return a + len + Disp(a + off); }
 
@@ -172,6 +200,7 @@ namespace ThirdPerson {
         inline void ApplyModelAngles(uintptr_t /*pawn*/, const Vector3& /*ang*/) {}
 
         inline void TurnOff(uintptr_t pawn) {
+            g_leaving = false;
             Write<uint8_t>(g_input + o_inTP, 0);
             Write<int32_t>(g_input + o_state, 0);
             CallPawnSwitch(pawn, false);
@@ -186,8 +215,13 @@ namespace ThirdPerson {
             bool      want  = g_want.load() && alive && !g_shutdown.load();
 
             if (!want) {
-                if (g_applied) TurnOff(pawn);
-                return;
+                if (!g_applied) return;
+                // zoom back to the eye first (alive only: dead or unloading switches at once)
+                bool zoomIn = g_cfg.thirdperson_anim && alive && !g_shutdown.load() && g_zoom > kMinDist + 0.5f;
+                if (!zoomIn) { g_leaving = false; TurnOff(pawn); return; }
+                g_leaving = true;
+            } else {
+                g_leaving = false;
             }
 
             if (!g_applied) {
@@ -195,6 +229,7 @@ namespace ThirdPerson {
                 CallPawnSwitch(pawn, true);
                 g_applied = true;
                 g_curDist = 0.f;
+                g_zoom = g_zoomFrom = g_zoomTo = 0.f;   // zoom out from the eye
                 Log::Info("[tp] on");
             }
 
@@ -215,7 +250,9 @@ namespace ThirdPerson {
             // snap in when blocked, ease back out when clear
             if (g_curDist <= 0.f || dist < g_curDist) g_curDist = dist;
             else g_curDist += (dist - g_curDist) * 0.2f;
-            float d = (std::max)(g_curDist, 4.f);
+            // zoom animation on top: never further out than the collision allows
+            float zoom = ZoomStep(want ? want_dist : 0.f);
+            float d = (std::max)((std::min)(g_curDist, zoom), kMinDist);
 
             Write<float>(g_input + o_camAng + 0, va.x);
             Write<float>(g_input + o_camAng + 4, va.y);
@@ -314,7 +351,7 @@ namespace ThirdPerson {
         g_want = g_cfg.thirdperson_enabled && g_toggled && !g_shutdown.load();
         // also re-assert the bool here so a CAM_Think reset between OverrideView and the draw
         // check can't hide the model for a frame
-        if (g_want.load() && g_applied.load()) Write<uint8_t>(g_input + o_inTP, 1);
+        if ((g_want.load() || g_leaving.load()) && g_applied.load()) Write<uint8_t>(g_input + o_inTP, 1);
     }
 
     // Call on eject BEFORE MH_DisableHook: lets the hook switch back to first person on

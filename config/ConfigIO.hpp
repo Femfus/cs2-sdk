@@ -31,7 +31,10 @@ namespace ConfigIO {
     X(aimbot_enabled) X(aimbot_team_check) X(aimbot_no_nade) X(aimbot_fov) X(aimbot_smooth)     \
     X(aimbot_key) X(aimbot_vis_only) X(aimbot_silent) X(aimbot_draw_fov) X(aimbot_fov_col)                       \
     X(bhop_enabled) X(bhop_key)                                                                 \
-    X(thirdperson_enabled) X(thirdperson_key) X(thirdperson_dist)                               \
+    X(thirdperson_enabled) X(thirdperson_key) X(thirdperson_dist) X(thirdperson_anim)           \
+    X(thirdperson_anim_speed)                                                                   \
+    X(hitfx_marker) X(hitfx_numbers) X(hitfx_stack) X(hitfx_col_normal) X(hitfx_col_head)       \
+    X(hitfx_col_kill) X(hitfx_duration) X(hitfx_size) X(pen_enabled) X(pen_show_dmg)            \
     X(aa_enabled) X(aa_pitch) X(aa_yaw) X(aa_yaw_offset) X(aa_jitter) X(aa_spin_speed)          \
     X(rage_enabled) X(rage_key) X(rage_target) X(rage_fov) X(rage_hitboxes) X(rage_multipoint)  \
     X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
@@ -252,6 +255,10 @@ namespace ConfigIO {
         key(c.bhop_key, def.bhop_key);
         key(c.thirdperson_key, def.thirdperson_key);
         clampF(c.thirdperson_dist, 50.f, 300.f);
+        clampF(c.thirdperson_anim_speed, 0.25f, 4.f);
+        col(c.hitfx_col_normal); col(c.hitfx_col_head); col(c.hitfx_col_kill);
+        clampF(c.hitfx_duration, 0.3f, 3.f);
+        clampF(c.hitfx_size, 0.5f, 2.f);
         clampI(c.aa_pitch, 0, 3);                 // AntiAim::PitchCount - 1
         clampI(c.aa_yaw, 0, 3);                   // AntiAim::YawCount - 1
         clampF(c.aa_yaw_offset, -180.f, 180.f);

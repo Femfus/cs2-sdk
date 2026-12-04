@@ -30,6 +30,8 @@
 #include "../engine/Console.hpp"
 #include "../features/AimPunch.hpp"
 #include "../features/ShotLog.hpp"
+#include "../features/HitFx.hpp"
+#include "../features/PenCrosshair.hpp"
 #include "../tests/Tests.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -221,6 +223,27 @@ namespace Hooks {
 
     inline int g_screenW = 0, g_screenH = 0;   // back-buffer size, kept current by hkResizeBuffers
 
+    // Debug line for hit feedback / penetration crosshair / third-person zoom (once a second,
+    // only while one of them is on). Counters the in-game tester checks.
+    inline void LogVisuals() {
+#if SDK_DEBUG_CONSOLE
+        static ULONGLONG s_last = 0;
+        ULONGLONG now = GetTickCount64();
+        if (now - s_last < 1000) return;
+        s_last = now;
+        if (!(g_cfg.hitfx_marker || g_cfg.hitfx_numbers || g_cfg.pen_enabled || g_cfg.thirdperson_enabled)) return;
+        float pAvg, pMax; long pN;
+        PenCrosshair::TakeCost(pAvg, pMax, pN);
+        Log::Info("visuals: hitfx spawned=%ld merged=%ld drawn=%ld live=%d last=%d@%d  |  pen=%s state=%s dmg=%d walls=%d runs=%ld cost avg=%.1fus max=%.1fus n=%ld  |  tp zoom=%.0f leaving=%d",
+                  HitFx::g_spawned.load(), HitFx::g_merged.load(), HitFx::g_drawn.load(), HitFx::g_live.load(),
+                  HitFx::g_lastDmg.load(), HitFx::g_lastSlot.load(),
+                  !g_cfg.pen_enabled ? "off" : (Autowall::Ok() ? "on" : "UNAVAILABLE"),
+                  PenCrosshair::kStateNames[PenCrosshair::g_state.load() & 3], PenCrosshair::g_dmg.load(),
+                  PenCrosshair::g_walls.load(), PenCrosshair::g_runs.load(), pAvg, pMax, pN,
+                  ThirdPerson::detail::g_zoom, (int)ThirdPerson::detail::g_leaving.load());
+#endif
+    }
+
     // Our part of a frame; hkPresent holds g_renderLock around it.
     inline void Frame(IDXGISwapChain* pSwapChain) {
         if (g_unloading) {
@@ -272,6 +295,8 @@ namespace Hooks {
         PROFILE_ZONE_PTR(pzAim,    "aimbot", "render");
         PROFILE_ZONE_PTR(pzGlow,   "glow",   "render");
         PROFILE_ZONE_PTR(pzEsp,    "esp",    "render");
+        PROFILE_ZONE_PTR(pzHitFx,  "hitfx",  "render");
+        PROFILE_ZONE_PTR(pzPen,    "pencross", "render");
         PROFILE_ZONE_PTR(pzMenu,   "menu",   "render");
         PROFILE_ZONE_PTR(pzTestOv, "testoverlay", "render");
         PROFILE_ZONE_PTR(pzDraw,   "imgui",  "render");
@@ -289,7 +314,7 @@ namespace Hooks {
 
         // screen size: cached at init and on every resize (ROADMAP O8), not queried per frame
         int sw = g_screenW, sh = g_screenH;
-        { Profile::Scope z(pzDebug); Debug::Tick(g_client_base, local_pawn, vm, sw, sh); }
+        { Profile::Scope z(pzDebug); Debug::Tick(g_client_base, local_pawn, vm, sw, sh); LogVisuals(); }
 
         // menu toggle: release / recapture the mouse on state change
         Menu::HandleToggle();
@@ -333,6 +358,8 @@ namespace Hooks {
 
         { Profile::Scope z(pzEsp);  ESP::Run(g_client_base, local_pawn, vm, sw, sh); ESP::DrawHitboxes(vm, sw, sh); Visuals::AimFov(sw, sh);
           Ragebot::DrawDebug([&](const Vector3& w, Vector2& o) { return W2S(w, o, vm, sw, sh); }, Draw::DL()); }
+        { Profile::Scope z(pzHitFx); HitFx::Draw(vm, sw, sh); }
+        { Profile::Scope z(pzPen);   PenCrosshair::Draw(sw, sh); }
         { Profile::Scope z(pzTestOv); TestOverlay::Draw(vm, sw, sh); }   // test runner panel + shot markers (tests/Overlay.hpp)
         { Profile::Scope z(pzMenu); Menu::Render(); }
 

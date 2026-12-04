@@ -48,6 +48,22 @@ struct Config {
     bool  thirdperson_enabled = false;
     int   thirdperson_key     = 0x56;   // 'V' toggles while enabled
     float thirdperson_dist    = 120.f;  // camera distance in units
+    bool  thirdperson_anim    = true;   // ease the camera distance in / out instead of snapping
+    float thirdperson_anim_speed = 1.f; // x: 1 = 250 ms per zoom, 2 = 125 ms
+
+    // ---- Hit feedback (features/HitFx.hpp) ----
+    bool  hitfx_marker         = false;  // hitmarker at the crosshair on every hit
+    bool  hitfx_numbers        = false;  // floating damage numbers at the hit
+    bool  hitfx_stack          = true;   // quick hits on one target add up into one number
+    float hitfx_col_normal[4]  = { 1.f, 1.f, 1.f, 1.f };
+    float hitfx_col_head[4]    = { 1.f, 0.78f, 0.22f, 1.f };
+    float hitfx_col_kill[4]    = { 1.f, 0.27f, 0.32f, 1.f };
+    float hitfx_duration       = 1.f;    // seconds a damage number lives (hitmarker: 45% of it)
+    float hitfx_size           = 1.f;    // scale of the hitmarker and the numbers
+
+    // ---- Penetration crosshair (features/PenCrosshair.hpp) ----
+    bool  pen_enabled          = false;  // dot at the crosshair: can the wall in front be shot through
+    bool  pen_show_dmg         = true;   // predicted damage next to the dot
 
     // ---- Anti-aim ----
     bool  aa_enabled        = false;
