@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include <Windows.h>
 #include <cstdint>
 #include <cstring>
@@ -296,8 +297,10 @@ namespace Skeleton {
         if (!m.setCount) Log::Warn("[skeleton]   no hitbox sets found");
     }
 
-    // Reads a new model's bone indices by name. Called with the lock held exclusively.
-    inline void Fill(Model& m, uintptr_t model, uintptr_t names, int numBones) {
+    // Reads a new model's bone indices by name into m (not in the cache yet, so no lock:
+    // the hundred-odd name reads and log lines used to stall the other thread's lookups).
+    // Returns the number of wanted names that were not found.
+    inline int Fill(Model& m, uintptr_t model, uintptr_t names, int numBones) {
         m.ptr = model; m.names = names; m.numBones = numBones;
         m.byName = true; m.maxIdx = 0; m.setCount = 0; m.maxBoxBone = -1;
         int missing = 0;
@@ -314,8 +317,6 @@ namespace Skeleton {
             if (len < (int)sizeof(line) - 32) len += snprintf(line + len, sizeof(line) - len, " %s=%d", kNames[k], i);
         }
         if (m.idx[Head] < 0) m.byName = false;
-        g_missing += missing;
-        ++g_models;
 
         char parent[64] = "?";
         int16_t p = -1;
@@ -327,6 +328,7 @@ namespace Skeleton {
                   (void*)model, numBones, Count - missing, Count, parent, p);
         Log::Info("[skeleton]  %s", line);
         ReadHitboxes(m);
+        return missing;
     }
 
     // Cached entry for a model, adding it on first sight. Returns a copy of the fields the
@@ -359,12 +361,18 @@ namespace Skeleton {
         if (m) { fn(*m); ReleaseSRWLockShared(&g_lock); return true; }
         ReleaseSRWLockShared(&g_lock);
 
+        // read it outside the lock, insert under it (rare: once per model per map)
+        std::unique_ptr<Model> fresh(new Model());
+        int missing = Fill(*fresh, model, names, numBones);
+
         AcquireSRWLockExclusive(&g_lock);
-        m = FindLocked(model, names, numBones);   // the other thread may have added it
+        m = FindLocked(model, names, numBones);   // the other thread may have added it meanwhile
         if (!m) {
             int slot = g_used < kCacheSize ? g_used++ : (g_next++ % kCacheSize);
             m = &g_cache[slot];
-            Fill(*m, model, names, numBones);
+            *m = *fresh;
+            g_missing += missing;
+            ++g_models;
         }
         fn(*m);
         ReleaseSRWLockExclusive(&g_lock);
@@ -395,6 +403,8 @@ namespace Skeleton {
     // The local pawn pointer changes on every map load; it does not always go to 0 first
     // (a `map` reload kept the old pointer through the loading screen), so any change
     // clears. Re-reading a model costs about a hundred name reads. Render thread, per frame.
+    // A death and respawn keeps the pointer (checked: same pawn and models=1 across `kill`),
+    // so this does not fire per life.
     inline void Frame(uintptr_t localPawn) {
         static uintptr_t s_last = 0;
         if (localPawn != s_last) {
