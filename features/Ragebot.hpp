@@ -55,6 +55,7 @@ namespace Ragebot {
     inline const char* kKeyNames   = "Always\0Mouse 4\0Mouse 5\0Shift\0Alt\0Mouse 1\0";
     constexpr int kKeyCount = sizeof(kKeyCodes) / sizeof(kKeyCodes[0]);
     inline int KeyIndex(int vk) { for (int i = 0; i < kKeyCount; ++i) if (kKeyCodes[i] == vk) return i; return 0; }
+    inline bool IsKeyCode(int vk) { for (int i = 0; i < kKeyCount; ++i) if (kKeyCodes[i] == vk) return true; return false; }
 
     constexpr int kTraceBudget = 28;    // traces per tick
     constexpr int kMaxPoints   = 64;
@@ -412,12 +413,6 @@ namespace Ragebot {
                         } else if (g_cfg.rage_autofire && !g_pressPrev &&
                                    CanFire(client_base, weapon) && HitChanceOk(local, weapon, ang)) {
                             g_pressNow = true;
-                            {   // TEMPLOG
-                                uintptr_t ctrl = GetLocalController(client_base);
-                                Log::Info("TEMPLOG shot tick=%d base=%u next=%d clip=%d slot=%d hb=%d pt=%d at (%.0f %.0f %.0f)",
-                                    tick, Read<uint32_t>(ctrl + m_nTickBase), Read<int32_t>(weapon + m_nNextPrimaryAttackTick),
-                                    Read<int32_t>(weapon + m_iClip1), r.slot, r.hitbox, r.index, r.point.x, r.point.y, r.point.z);
-                            }
                             g_lastShotSlot = r.slot;
                             InterlockedIncrement(&g_shots);
                         }
