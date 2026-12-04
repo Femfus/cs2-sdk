@@ -81,7 +81,10 @@
 //      chance only because running makes the gun inaccurate, the command stops the player
 //      (counter-strafe, then no input) until the weapon is accurate, then fires. A shot
 //      whose hit chance already passes while on the ground above the accuracy line is
-//      held too: stop first, press once under the line.
+//      held too: stop first, press once under the line. With the hit chance off (0 %)
+//      the same holds: auto-stop alone keeps the shot until speed2D < 0.34 x max speed
+//      (target found, on the ground, no jump; the early stop before the weapon is ready
+//      works the same way).
 //
 // Hook points: PointDamageOk (autowall / minimum damage, not written yet) and
 // HitChanceOk (spread simulation against the target's hitbox capsules, below).
@@ -706,15 +709,17 @@ namespace Ragebot {
     // Is the shot held back by the hit chance only because of running? True when the
     // weapon's movement inaccuracy is > 0 and the hit chance passes without it (and fails
     // with it). hcFailed: HitChanceOk already said no on this tick. orNow: also true when it
-    // passes while running (the shot is held until under the line anyway: StopAbove).
+    // passes while running (the shot is held until under the line anyway: StopAbove), and,
+    // with the hit chance off (0 %), whenever the speed is at or above the line.
     inline bool StopWanted(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& bullet, bool hcFailed,
                            bool orNow = false) {
         if (!g_stopCan || g_stopFail) return false;
         float want = g_cfg.rage_hitchance;
-        if (!(want > 0.f)) return false;   // hit chance off: nothing is held back
         float vmax = 0.f;
         if (!MaxSpeed(weapon, vmax)) return false;
         g_stopVmax = vmax; g_stopThr = kAccurate * vmax;
+        // hit chance off: every shot passes, so only the early stop (orNow) above the line
+        if (!(want > 0.f)) return orNow && g_speed2D >= g_stopThr;
         if (g_speed2D <= g_stopThr) return false;
         uintptr_t fSpread = 0, fInacc = 0;
         float spread = 0.f, inacc = 0.f, move = 0.f, air = 0.f;
@@ -735,10 +740,10 @@ namespace Ragebot {
     }
 
     // Is the player on the ground above the weapon's accuracy line (0.34 x max speed)?
-    // With auto-stop and the hit chance on, such a shot is held even when the hit chance
-    // already passes (stop first, press once under the line). Unknown max speed: no.
+    // With auto-stop on, such a shot is held even when the hit chance passes or is off
+    // (0 %): stop first, press once under the line. Unknown max speed: no.
     inline bool StopAbove(uintptr_t weapon) {
-        if (!g_stopCan || g_stopFail || !(g_cfg.rage_hitchance > 0.f)) return false;
+        if (!g_stopCan || g_stopFail) return false;
         float vmax = 0.f;
         if (!MaxSpeed(weapon, vmax)) return false;
         g_stopVmax = vmax; g_stopThr = kAccurate * vmax;
@@ -1024,8 +1029,8 @@ namespace Ragebot {
                             Vector3 bullet = ang + punch;   // where the bullet really goes (before spread)
                             bool hcOk = HitChanceOk(weapon, r.pawn, eye, bullet);
                             if (hcOk && stopOn && StopAbove(weapon)) {
-                                // the hit chance passes, but above the accuracy line: stop first,
-                                // press on a later tick once under it
+                                // the hit chance passes (or is off), but above the accuracy line:
+                                // stop first, press on a later tick once under it
                                 stopWanted = true;
                             } else if (hcOk) {
                                 g_pressNow = true;
