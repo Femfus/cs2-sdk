@@ -41,9 +41,16 @@
 //
 // Miss reasons (checked at the press tick unless said otherwise; first match wins):
 //   occlusion      the eye -> aimed point trace (bullet mask) no longer reaches the target.
-//   lagcomp/moved  the target moved more than 2 units between the press and the
-//                  resolution, or was moving faster than 10 u/s at the press: the server
-//                  (lag compensated or not) saw it somewhere else.
+//   lagcomp/moved  judged around the press only (a miss resolves ~16 ticks later, by then
+//                  a walking target has always moved): the target was teleported at the
+//                  press (> 400 u/s: no lag compensation history), its path left the
+//                  straight line of its press velocity by more than 2 units within
+//                  kPathTicks ticks after the press (turned, stopped, started: the record
+//                  the server rewinds to may not be where we saw it), or it was moving and
+//                  the centre line only hits it where it was at the press, not shifted by
+//                  kLagFrac of a tick of its movement either way (the shot depended on
+//                  sub-tick timing). A target walking steadily whose capsules the centre
+//                  line still hits after that shift is not "moved": the miss is spread.
 //   recoil         the bullet's centre line (sent angles + aim punch) misses every hitbox
 //                  capsule, and the punch is over 0.05 deg: recoil moved it off.
 //   spread         the centre line hits a capsule and the weapon has spread/inaccuracy:
@@ -62,6 +69,10 @@ namespace ShotLog {
     constexpr int kFireTicks    = 4;    // a press must fire within this many ticks
     constexpr int kResolveTicks = 16;   // no hit by then (250 ms): miss
     constexpr int kHeadDrop     = 5;    // health drop >= this = head (test damage scales only)
+    constexpr int kPathTicks    = 2;    // ticks after the press the target's path is checked
+    constexpr float kPathDev    = 2.f;  // units off the press velocity's line: "moved"
+    constexpr float kLagFrac    = 0.5f; // the centre line must hit the target shifted by this much of a tick's movement
+    constexpr float kTeleport   = 400.f;// u/s: faster is a teleport, not movement
     constexpr int kMax          = 1024;
 
     struct Shot {
@@ -71,6 +82,8 @@ namespace ShotLog {
         int     hc;            // exact hit chance % of the shot's real direction (-1 unavailable)
         Vector3 tOrigin;       // target origin at the press
         Vector3 tVel;          // target velocity estimate at the press (origin delta per tick)
+        float   tDev;          // most the target left the press velocity's line within kPathTicks ticks
+        bool    centreLag;     // centre line still hits the target shifted by +-kLagFrac tick of movement
         float   tYaw;          // target eye yaw at the press
         bool    visible;       // trace eye -> point reached the target at the press
         bool    centreEff;     // centre line (sent + punch) hits a capsule
@@ -117,14 +130,15 @@ namespace ShotLog {
     }
 
     // Does the line from eye along `ang` hit one of the pawn's hitbox capsules?
-    inline bool LineHits(uintptr_t pawn, const Vector3& eye, const Vector3& ang, float range) {
+    // off: shift every capsule by this much (the target somewhere else along its path).
+    inline bool LineHits(uintptr_t pawn, const Vector3& eye, const Vector3& ang, float range, const Vector3& off = {}) {
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
         int n = Skeleton::HitboxPoints(pawn, caps, Skeleton::kMaxBoxes);
         const float kDeg = 0.017453292f;
         float sp = sinf(ang.x * kDeg), cp = cosf(ang.x * kDeg), sy = sinf(ang.y * kDeg), cy = cosf(ang.y * kDeg);
         Vector3 end = eye + Vector3(cp * cy, cp * sy, -sp) * range;
         for (int i = 0; i < n; ++i)
-            if (caps[i].radius > 0.f && Ragebot::SegSegDist2(eye, end, caps[i].a, caps[i].b) <= caps[i].radius * caps[i].radius)
+            if (caps[i].radius > 0.f && Ragebot::SegSegDist2(eye, end, caps[i].a + off, caps[i].b + off) <= caps[i].radius * caps[i].radius)
                 return true;
         return false;
     }
@@ -149,12 +163,13 @@ namespace ShotLog {
         s.state = Miss;
         uintptr_t pawn = s.in.pawn;
         bool same = pawn && EntityCache::g_slotPawn[s.in.slot].load(std::memory_order_relaxed) == pawn && IsAlive(pawn);
-        Vector3 now = same ? GetAbsOrigin(pawn) : s.tOrigin;
         float yawNow = same ? Read<Vector3>(pawn + EO::m_angEyeAngles).y : s.tYaw;
         float dyaw = fabsf(Aimbot::AngleDiff(yawNow, s.tYaw));
         (void)client_base;
+        float speed = s.tVel.Length();
+        bool moved = speed > kTeleport || s.tDev > kPathDev || (speed > 10.f && s.centreEff && !s.centreLag);
         if (!s.visible)                                            s.reason = ROcclusion;
-        else if ((now - s.tOrigin).Length() > 2.f || s.tVel.Length() > 10.f) s.reason = RMoved;
+        else if (moved)                                            s.reason = RMoved;
         else if (!s.centreEff && s.punchLen > 0.05f)               s.reason = RRecoil;
         else if (s.centreEff && s.spread + s.inacc > 1e-4f)        s.reason = RSpread;
         else if (dyaw > 15.f)                                      s.reason = RResolver;
@@ -204,6 +219,9 @@ namespace ShotLog {
                 float range = s.dist + 128.f;
                 s.centreEff = LineHits(s.in.pawn, s.in.eye, s.in.ang + s.in.punch, range);
                 s.centreAim = LineHits(s.in.pawn, s.in.eye, s.in.ang, range);
+                Vector3 shift = s.tVel * (kLagFrac / 64.f);
+                s.centreLag = s.centreEff && LineHits(s.in.pawn, s.in.eye, s.in.ang + s.in.punch, range, shift) &&
+                              LineHits(s.in.pawn, s.in.eye, s.in.ang + s.in.punch, range, shift * -1.f);
                 // exact hit chance along the bullet's real direction (sent + punch); this
                 // also refreshes the weapon's spread / inaccuracy
                 uintptr_t w = ctx.weapon;
@@ -217,6 +235,17 @@ namespace ShotLog {
                 Ragebot::g_hc = hcSave;
                 s.spread = Ragebot::g_hcSpread; s.inacc = Ragebot::g_hcInacc;
             }
+        }
+
+        // the target's path right after the press, against the press velocity's straight line
+        for (int i = g_count - 1; i >= 0; --i) {
+            Shot& s = g_shots[i];
+            int d = tick - s.in.tick;
+            if (d > kPathTicks) break;
+            int slot = s.in.slot >= 1 && s.in.slot <= 64 ? s.in.slot : 0;
+            if (d <= 0 || !slot || g_hpPawn[slot] != s.in.pawn) continue;
+            float dev = (g_pos[slot] - (s.tOrigin + s.tVel * ((float)d / 64.f))).Length();
+            if (dev > s.tDev) s.tDev = dev;
         }
 
         // fired? the weapon's next attack tick moved forward

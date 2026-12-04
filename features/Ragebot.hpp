@@ -79,7 +79,9 @@
 //
 //   4. Auto-stop (rage_autostop, "auto-stop" below): when a shot is held back by the hit
 //      chance only because running makes the gun inaccurate, the command stops the player
-//      (counter-strafe, then no input) until the weapon is accurate, then fires.
+//      (counter-strafe, then no input) until the weapon is accurate, then fires. A shot
+//      whose hit chance already passes while on the ground above the accuracy line is
+//      held too: stop first, press once under the line.
 //
 // Hook points: PointDamageOk (autowall / minimum damage, not written yet) and
 // HitChanceOk (spread simulation against the target's hitbox capsules, below).
@@ -703,8 +705,10 @@ namespace Ragebot {
 
     // Is the shot held back by the hit chance only because of running? True when the
     // weapon's movement inaccuracy is > 0 and the hit chance passes without it (and fails
-    // with it). hcFailed: HitChanceOk already said no on this tick.
-    inline bool StopWanted(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& bullet, bool hcFailed) {
+    // with it). hcFailed: HitChanceOk already said no on this tick. orNow: also true when it
+    // passes while running (the shot is held until under the line anyway: StopAbove).
+    inline bool StopWanted(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& bullet, bool hcFailed,
+                           bool orNow = false) {
         if (!g_stopCan || g_stopFail) return false;
         float want = g_cfg.rage_hitchance;
         if (!(want > 0.f)) return false;   // hit chance off: nothing is held back
@@ -727,7 +731,18 @@ namespace Ragebot {
         bool nowOk = !hcFailed && HitChanceWith(weapon, target, eye, bullet, spread, inacc, want, false);
         bool stillOk = !nowOk && HitChanceWith(weapon, target, eye, bullet, spread, still, want, false);
         g_hc = hcSave; g_hcSpread = spSave; g_hcInacc = inSave;
-        return stillOk;
+        return stillOk || (orNow && nowOk);
+    }
+
+    // Is the player on the ground above the weapon's accuracy line (0.34 x max speed)?
+    // With auto-stop and the hit chance on, such a shot is held even when the hit chance
+    // already passes (stop first, press once under the line). Unknown max speed: no.
+    inline bool StopAbove(uintptr_t weapon) {
+        if (!g_stopCan || g_stopFail || !(g_cfg.rage_hitchance > 0.f)) return false;
+        float vmax = 0.f;
+        if (!MaxSpeed(weapon, vmax)) return false;
+        g_stopVmax = vmax; g_stopThr = kAccurate * vmax;
+        return g_speed2D >= g_stopThr;
     }
 
     inline void StopEnd() {
@@ -1007,7 +1022,12 @@ namespace Ragebot {
                             }
                         } else if (g_cfg.rage_autofire && !g_pressPrev && CanFire(ctx.controller, weapon)) {
                             Vector3 bullet = ang + punch;   // where the bullet really goes (before spread)
-                            if (HitChanceOk(weapon, r.pawn, eye, bullet)) {
+                            bool hcOk = HitChanceOk(weapon, r.pawn, eye, bullet);
+                            if (hcOk && stopOn && StopAbove(weapon)) {
+                                // the hit chance passes, but above the accuracy line: stop first,
+                                // press on a later tick once under it
+                                stopWanted = true;
+                            } else if (hcOk) {
                                 g_pressNow = true;
                                 shot = true;
                                 g_lastShotSlot = r.slot;
@@ -1022,7 +1042,7 @@ namespace Ragebot {
                             }
                         } else if (stopOn && g_cfg.rage_autofire && FireSoon(ctx.controller, weapon)) {
                             // can't fire yet but will within kStopEarly ticks: stop in time for it
-                            stopWanted = StopWanted(weapon, r.pawn, eye, ang + punch, false);
+                            stopWanted = StopWanted(weapon, r.pawn, eye, ang + punch, false, true);
                         }
                     }
                 }
