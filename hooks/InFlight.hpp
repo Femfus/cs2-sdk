@@ -12,9 +12,9 @@
 // much longer than that.
 namespace InFlight {
 
-    enum Id : int { Present, ResizeBuffers, WndProc, RawInput, SetRelMouse, CreateMove, OverrideView, kCount };
+    enum Id : int { Present, ResizeBuffers, WndProc, RawInput, SetRelMouse, HideCursor, CreateMove, OverrideView, kCount };
     inline const char* kNames[kCount] = { "Present", "ResizeBuffers", "WndProc", "GetRawInputData",
-                                          "SDL_SetRelativeMouseMode", "CreateMove", "OverrideView" };
+                                          "SDL_SetRelativeMouseMode", "SDL_HideCursor", "CreateMove", "OverrideView" };
 
     inline std::atomic<int> g_count{ 0 };
     inline std::atomic<int> g_per[kCount] = {};

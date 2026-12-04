@@ -39,8 +39,24 @@ namespace Hooks {
     inline HWND                    g_hWnd              = nullptr;
     inline bool                    g_ImGuiInit         = false;
     inline uintptr_t               g_client_base       = 0;
-    inline volatile bool           g_unloading         = false; // set by the eject thread
-    inline volatile bool           g_cleanedUp         = false; // set by Present once teardown is done
+    inline std::atomic<bool>       g_unloading{ false };        // set by the eject thread
+    inline volatile bool           g_cleanedUp         = false; // set once teardown is done (render or eject thread)
+    inline bool                    g_wndProcRestored   = true;  // false: someone subclassed over us, DLL must stay
+
+    // Held by Present (our part of the frame), ResizeBuffers and teardown, so the eject
+    // thread's fallback teardown can never run while a frame or a resize uses ImGui or the
+    // RTV, and teardown runs exactly once (whoever gets the lock first and sees !g_cleanedUp).
+    inline CRITICAL_SECTION        g_renderLock;
+    inline bool                    g_renderLockInit    = false;
+    struct RenderLock {
+        RenderLock()  { EnterCriticalSection(&g_renderLock); }
+        ~RenderLock() { LeaveCriticalSection(&g_renderLock); }
+        RenderLock(const RenderLock&) = delete;
+        RenderLock& operator=(const RenderLock&) = delete;
+    };
+
+    // WndProc calls currently inside ImGui code; teardown waits for 0 before DestroyContext.
+    inline std::atomic<int>        g_wndInImGui{ 0 };
 
     // ---- SDL3 mouse control (CS2 reads the mouse through SDL relative mode) ----
     using tSetRelMouse = bool(__cdecl*)(void* window, bool enabled);
@@ -72,6 +88,7 @@ namespace Hooks {
         return oSetRelMouse(window, enabled);
     }
     bool __cdecl hkHideCursor() {
+        InFlight::Guard inflight(InFlight::HideCursor);    // R7: unload waits for this hook to return
         if (Menu::g_open) return true;            // ignore the game hiding the cursor while open
         return oHideCursor();
     }
@@ -128,17 +145,25 @@ namespace Hooks {
     LRESULT WINAPI hkWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         InFlight::Guard inflight(InFlight::WndProc);   // R7: unload waits for this hook to return
         Input::OnWndProc(msg, wp, lp);   // ROADMAP R6: record every key/button, even ones we swallow
-        if (Menu::g_open) {
+        bool swallow = false;
+        // Announce ImGui use before checking g_unloading (seq_cst on both sides): either
+        // teardown sees the count and waits before DestroyContext, or this call sees
+        // g_unloading and passes straight through. Not held across the game's WndProc,
+        // which can sit in a modal loop (window drag) for as long as the user likes.
+        g_wndInImGui.fetch_add(1);
+        if (!g_unloading.load() && Menu::g_open) {
             ImGui_ImplWin32_WndProcHandler(hWnd, msg, wp, lp);
             // keep mouse input away from the game; let keyboard through so WASD still works
             if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL ||
                 (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
-                (msg >= WM_NCMOUSEMOVE && msg <= WM_NCXBUTTONDBLCLK)) return 0;
+                (msg >= WM_NCMOUSEMOVE && msg <= WM_NCXBUTTONDBLCLK)) swallow = true;
             // only block keys when actually typing in an ImGui field
-            if (ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput &&
+            else if (ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput &&
                 (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_CHAR ||
-                 msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP)) return 0;
+                 msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP)) swallow = true;
         }
+        g_wndInImGui.fetch_sub(1);
+        if (swallow) return 0;
         return CallWindowProcA(g_oWndProc, hWnd, msg, wp, lp);
     }
 
@@ -147,28 +172,53 @@ namespace Hooks {
     inline tPresent oPresent = nullptr;
 
     // Runs on the render thread so nothing is torn down while a frame is using it.
+    // Normally runs on the render thread (from Present); the eject thread runs it only when
+    // no frame came for 2 s. Caller holds g_renderLock and checked !g_cleanedUp.
     inline void TeardownOnRenderThread() {
         Menu::g_open = false;
         ApplyMenuMouseState(false);
         if (g_client_base) Glow::ClearAll(g_client_base);
         if (g_ImGuiInit) {
-            if (g_oWndProc) SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)g_oWndProc);
-            ImGui_ImplDX11_Shutdown();
-            ImGui_ImplWin32_Shutdown();
-            ImGui::DestroyContext();
+            if (g_oWndProc) {
+                // only unhook if we are still the window's WndProc; if something subclassed on
+                // top of us it still calls hkWndProc, so the DLL has to stay loaded
+                if (GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC) == (LONG_PTR)hkWndProc)
+                    SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)g_oWndProc);
+                else {
+                    g_wndProcRestored = false;
+                    Log::Error("unload: WndProc was subclassed over ours (now %p); leaving it in place",
+                               (void*)GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC));
+                }
+            }
+            // a WndProc call that entered before g_unloading may still be inside ImGui
+            bool wndIdle = false;
+            for (int i = 0; i < 400; ++i) {
+                if (g_wndInImGui.load() == 0) { wndIdle = true; break; }
+                Sleep(5);
+            }
+            if (wndIdle) {
+                ImGui_ImplDX11_Shutdown();
+                ImGui_ImplWin32_Shutdown();
+                ImGui::DestroyContext();
+            } else {
+                Log::Error("unload: WndProc still inside ImGui after 2 s; leaving the ImGui context alive");
+            }
             g_ImGuiInit = false;
         }
         if (g_pRenderTargetView) { g_pRenderTargetView->Release(); g_pRenderTargetView = nullptr; }
+        // GetDevice / GetImmediateContext each added a reference
+        if (g_pContext) { g_pContext->Release(); g_pContext = nullptr; }
+        if (g_pDevice)  { g_pDevice->Release();  g_pDevice  = nullptr; }
         g_cleanedUp = true;
     }
 
     inline int g_screenW = 0, g_screenH = 0;   // back-buffer size, kept current by hkResizeBuffers
 
-    HRESULT WINAPI hkPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
-        InFlight::Guard inflight(InFlight::Present);   // R7: unload waits for this hook to return
+    // Our part of a frame; hkPresent holds g_renderLock around it.
+    inline void Frame(IDXGISwapChain* pSwapChain) {
         if (g_unloading) {
-            if (!g_cleanedUp) TeardownOnRenderThread();
-            return oPresent(pSwapChain, SyncInterval, Flags);
+            if (!g_cleanedUp) TeardownOnRenderThread();   // once: the eject thread checks the same under the lock
+            return;
         }
         if (!g_ImGuiInit) {
             pSwapChain->GetDevice(__uuidof(ID3D11Device), (void**)&g_pDevice);
@@ -282,7 +332,11 @@ namespace Hooks {
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         }
         frameScope.End();   // the game's own Present is not ours to count
+    }
 
+    HRESULT WINAPI hkPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
+        InFlight::Guard inflight(InFlight::Present);   // R7: unload waits for this hook to return
+        { RenderLock renderLock; Frame(pSwapChain); }   // not held across the game's own Present
         return oPresent(pSwapChain, SyncInterval, Flags);
     }
 
@@ -294,6 +348,7 @@ namespace Hooks {
                                     DXGI_FORMAT fmt, UINT flags)
     {
         InFlight::Guard inflight(InFlight::ResizeBuffers);   // R7: unload waits for this hook to return
+        RenderLock renderLock;   // teardown can't release the RTV / device halfway through
         // not initialised yet (or tearing down): nothing of ours references the back buffer
         if (!g_pDevice || !g_pContext || g_unloading)
             return oResizeBuffers(pSwapChain, bc, w, h, fmt, flags);
@@ -319,6 +374,7 @@ namespace Hooks {
 
     // ---- Setup: create a temporary DX11 device to get the swap chain vtable ----
     inline bool Init() {
+        if (!g_renderLockInit) { InitializeCriticalSection(&g_renderLock); g_renderLockInit = true; }
         // Resolve everything features read before any hook can run them.
         Offsets::Resolve();        // client.dll globals by signature (offsets/Runtime.hpp)
         Schema::Init();            // schema system, waits for client.dll's bindings
@@ -424,9 +480,12 @@ namespace Hooks {
         Sleep(100);
         g_unloading = true;
         for (int i = 0; i < 40 && !g_cleanedUp; ++i) Sleep(50); // up to 2 s for a frame
-        if (!g_cleanedUp) {
-            Log::Warn("no frame presented during unload; tearing down from the eject thread");
-            TeardownOnRenderThread();
+        {
+            RenderLock renderLock;   // waits out a frame or resize in progress; a late Present then sees g_cleanedUp
+            if (!g_cleanedUp) {
+                Log::Warn("no frame presented during unload; tearing down from the eject thread");
+                TeardownOnRenderThread();
+            }
         }
         ThirdPerson::Shutdown();
         MH_DisableHook(MH_ALL_HOOKS);
@@ -437,6 +496,10 @@ namespace Hooks {
             // through, so leave everything in place and keep the DLL loaded.
             char busy[256]; InFlight::Busy(busy, sizeof(busy));
             Log::Error("unload: hook call(s) still running after 10 s (%s); staying loaded to avoid a crash", busy);
+            return false;
+        }
+        if (!g_wndProcRestored) {
+            Log::Error("unload: our WndProc is still in the window's chain; staying loaded to avoid a crash");
             return false;
         }
         MH_Uninitialize();
