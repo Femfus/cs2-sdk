@@ -48,6 +48,7 @@ it goes down or up: `UserCmd::Cmd::SetHeld`).
 |---|---|
 | **F6** (in game) | run `rage` |
 | **F7** (in game) | abort the running test |
+| **F8** (in game) | hide / show the test overlay (below) |
 | `%APPDATA%\MollySDK\tests\run.txt` | one line: `<scenario> [key=value ...]`, `abort` or `eject`. Polled every 250 ms, deleted when read |
 
 - Every line goes to the debug console and `%APPDATA%\MollySDK\log.txt` with a `[test]` tag.
@@ -57,6 +58,51 @@ it goes down or up: `UserCmd::Cmd::SetHeld`).
   (pid + build time); it is deleted on unload.
 - The scenario's SDK config is a copy: the player's config is put back in memory at the
   end. `autoload.json` on disk is never touched.
+
+## Overlay
+
+While a test runs, and for 10 s after it ends (the last second fades), the game shows
+what is going on, in the menu's look (theme colours, Inter, gradient title):
+
+```
++--------------------------------------------- top-right, 360 px ---+
+| Test runner                                               RUNNING |
+| rage  cases=ak300,ak800,ak1500 rcs=1                               |
+| Step 6/8  fire  2.1 / 21 s                                  14.3 s |
+| [==========================--------------]   (cases + shots done)  |
+| CASE 2/3                            rcs 1 . nospread 0 . hc 0      |
+| ak800  ak47 @ 800 u                                                |
+| [#][#][#][#][#][#][#][#][#][#][#][#][#][ ][ ][ ][ ][ ][ ][ ]       |
+| 12/20          8            67%            6                       |
+| shots 1 nofire hits         hit rate       head                    |
+| #14  ...    waiting for the server                                 |
+| #13  HIT    head . dmg 7 . 1 t                               hc 61 |
+| #12  MISS   spread                                           hc 58 |
+| CHECKS                                     4 passed . 0 failed     |
+| PASS  ak300: hit rate 90% (>= 70%, rcs on, nospread 0)             |
+| rage: 5 passed, 1 failed in 24.6 s          (when done, red/green) |
+| F8 hide    F7 abort                                                |
++--------------------------------------------------------------------+
+```
+
+- One square per shot of the case: bright green = head hit, dark green = body hit, red =
+  miss, grey = did not fire, pulsing violet = waiting for the server, dark = not fired yet.
+- Checks appear as the report step adds them; once the run is done failures are listed first.
+- In the world: the test bot gets a violet corner box with `test bot <distance> u` under
+  it; every ragebot press puts a dot on its aimed point (violet while pending), which turns
+  green (hit, ring on a head hit) or red with the miss reason (`spread`, `recoil`, ...) and
+  fades out within 1 s; a thin line from the crosshair to the newest aimed point (silent
+  aim does not move the view) shows for 0.4 s.
+- **F8** hides / shows it (for the rest of the session); `overlay=0` in the request hides it
+  for one run: `python tests/run.py rage overlay=0`.
+
+`tests/Overlay.hpp` builds a fixed-size snapshot on the game thread once per tick (from
+`Tests::OnCreateMove` and `Tests::Finish`) and copies it under a short SRW lock; Present
+(profiler zone `testoverlay`) copies it out only when it changed and draws from that copy:
+no game memory is read on the render thread beyond the view matrix. Scenarios report their
+current case with `TestOverlay::SetCase(...)` (the rage scenario does it in its "weapon"
+step); other scenarios get the step / progress / checks part only. Drawing is in
+`tests/OverlayDraw.hpp`, which needs no game code (a scratch preview can render it).
 
 ## Scenarios
 

@@ -25,6 +25,14 @@
 #include "../engine/Console.hpp"
 #include "../engine/TickContext.hpp"
 
+// tests/Overlay.hpp (included at the end): the in-game panel and shot markers, fed from here
+namespace Tests { struct Run; }
+namespace TestOverlay {
+    inline void Publish(const Tests::Run& r);
+    inline void OnFinish(const Tests::Run& r, int pass, int fail, double secs, const char* failLine, bool gameThread);
+    inline void SetCase(int idx, int count, const char* name, const char* desc, const char* params, int want, int logStart);
+}
+
 // Runner. A scenario is a named list of steps; each step is a function called once per
 // game tick (from hkCreateMove, after the ragebot) until it returns Next (go on), Fail
 // (stop the run) or keeps returning Wait past its timeout (= Fail). Nothing ever blocks
@@ -32,7 +40,7 @@
 // thread, so they may send console commands and call the engine trace.
 //
 // Triggers (all end up in Request(), picked up by the next game tick):
-//   F6  run the default scenario ("rage"), F7 abort the running one
+//   F6  run the default scenario ("rage"), F7 abort the running one (F8 hides the overlay)
 //   %APPDATA%\MollySDK\tests\run.txt: one line "<scenario> [key=value ...]", or "abort",
 //       or "eject" (unload the SDK like INSERT). Polled from Present every 250 ms and
 //       deleted once read, so an agent can drive tests from a shell (tests/run.py).
@@ -176,7 +184,7 @@ namespace Tests {
             fclose(f);
         }
         DeleteFileA((d + "\\run.txt").c_str());   // a stale request from before injection
-        Log::Info("[test] tests: F6 = run \"rage\", F7 = abort, or write \"<scenario> [k=v ...]\" to %s\\run.txt (scenarios: %s)",
+        Log::Info("[test] tests: F6 = run \"rage\", F7 = abort, F8 = hide the overlay, or write \"<scenario> [k=v ...]\" to %s\\run.txt (scenarios: %s)",
                   d.c_str(), ScenarioList());
     }
     inline void Shutdown() {
@@ -195,9 +203,9 @@ namespace Tests {
         if (canSendCmds) for (auto& c : r.cleanup) r.Cmd("%s", c.c_str());
         int pass = 0, fail = 0;
         for (auto& c : r.checks) (c.pass ? pass : fail)++;
+        char buf[600] = "";
         if (aborted || !r.failMsg.empty()) {
             ++fail;
-            char buf[600];
             snprintf(buf, sizeof(buf), "%s at step %zu/%zu \"%s\": %s", aborted ? "ABORTED" : "FAILED",
                      r.i + 1, r.steps.size(), r.i < r.steps.size() ? r.steps[r.i].name : "-",
                      why ? why : r.failMsg.c_str());
@@ -223,6 +231,7 @@ namespace Tests {
         }
         (fail ? Log::Error : Log::Ok)("[test] %s", tail);
         Log::Info("DONE %s pass=%d fail=%d result=%s", r.scenario.c_str(), pass, fail, path.empty() ? "-" : path.c_str());
+        TestOverlay::OnFinish(r, pass, fail, secs, buf, canSendCmds);   // the panel's result (tests/Overlay.hpp)
         g_active = false;
         g_run.reset();
     }
@@ -296,6 +305,7 @@ namespace Tests {
         Run& r = *g_run;
         if (tick == r.tick) return;              // once per tick (CreateMove also runs per frame)
         r.tick = tick; r.client = client; r.local = local;
+        TestOverlay::Publish(r);                 // the overlay's snapshot (tests/Overlay.hpp)
         if (r.i >= r.steps.size()) { Finish(false, nullptr, true); return; }
         Step& s = r.steps[r.i];
         r.jumped = false;
@@ -358,9 +368,14 @@ namespace Tests {
 }
 
 #include "Scenarios.hpp"
+#include "Overlay.hpp"
 
 #else   // !SDK_TESTS: what the hooks call compiles to nothing
 #include "../engine/TickContext.hpp"
+#include "../math/Matrix.hpp"
+namespace TestOverlay {
+    inline void Draw(const Matrix4x4&, int, int) {}
+}
 namespace Tests {
     inline bool Active() { return false; }
     inline bool EjectRequested() { return false; }

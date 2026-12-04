@@ -273,6 +273,7 @@ namespace Hooks {
         PROFILE_ZONE_PTR(pzGlow,   "glow",   "render");
         PROFILE_ZONE_PTR(pzEsp,    "esp",    "render");
         PROFILE_ZONE_PTR(pzMenu,   "menu",   "render");
+        PROFILE_ZONE_PTR(pzTestOv, "testoverlay", "render");
         PROFILE_ZONE_PTR(pzDraw,   "imgui",  "render");
         Profile::Scope frameScope(pzFrame);
 
@@ -332,6 +333,7 @@ namespace Hooks {
 
         { Profile::Scope z(pzEsp);  ESP::Run(g_client_base, local_pawn, vm, sw, sh); ESP::DrawHitboxes(vm, sw, sh); Visuals::AimFov(sw, sh);
           Ragebot::DrawDebug([&](const Vector3& w, Vector2& o) { return W2S(w, o, vm, sw, sh); }, Draw::DL()); }
+        { Profile::Scope z(pzTestOv); TestOverlay::Draw(vm, sw, sh); }   // test runner panel + shot markers (tests/Overlay.hpp)
         { Profile::Scope z(pzMenu); Menu::Render(); }
 
         {
