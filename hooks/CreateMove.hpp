@@ -62,11 +62,14 @@ namespace CreateMove {
         // Bhop first: it only touches the jump button, which anti-aim's movement fix keeps.
         // Aimbot before anti-aim: anti-aim skips ticks where attack is pressed, so shots keep the aim.
         { Profile::Scope z(pzBhop); Movement::OnCreateMove(input, cmd); }
-        { Profile::Scope z(pzAim); Aimbot::OnCreateMove(input, cmd, Movement::g_active); }
+        bool silentAimed = false;
+        { Profile::Scope z(pzAim); silentAimed = Aimbot::OnCreateMove(input, cmd, Movement::g_active) && g_cfg.aimbot_silent; }
         {
             Profile::Scope z(pzAA);
             if (Movement::g_active) AntiAim::Run(input, cmd);   // g_active = focused + menu closed
             else AntiAim::g_active = false;
+            // movement keys not rotated this tick: undo the last rotated command's keys
+            if (!silentAimed && !AntiAim::g_active) AntiAim::SyncKeys(input, cmd);
         }
         // Line-of-sight for ESP / aimbot: the engine trace must run on the game thread.
         { Profile::Scope z(pzVis); Visibility::Update(); }

@@ -14,9 +14,11 @@
 //
 // Only for -insecure / HvH servers. Valve servers clamp and validate sent angles.
 //
-// Movement fix note: forward/left are rotated as analog values. That is exact on
-// servers with sv_quantize_movement_input 0 (the HvH norm). With quantization on,
-// strafing directions will be approximate until the air-strafer's button logic is ported.
+// Movement fix note: forward/left are rotated as analog values and the movement keys are
+// re-sent as the nearest of 8 directions (RemapKeys). Measured with W held for 0.7 s:
+// Backward, Jitter 40 and 180 and Spin 45 walk 157-169 units straight ahead with
+// sv_quantize_movement_input 1, like anti-aim off. With 0, Spin is still about 10 deg off
+// (the analog value seems to carry over from the previous command's frame); jitter is fine.
 namespace AntiAim {
 
     // ---- button bits (InputBitMask_t) ----
@@ -175,20 +177,161 @@ namespace AntiAim {
         nl = -f * r.s + l * r.c;
     }
 
-    // One movement key -> the key pointing the same way in the sent frame (nearest axis).
-    inline uint64_t MapKey(const Rot& r, uint64_t key) {
-        float f = key == IN_FORWARD ? 1.f : key == IN_BACK ? -1.f : 0.f;
-        float l = key == IN_MOVELEFT ? 1.f : key == IN_MOVERIGHT ? -1.f : 0.f;
+    // The keys to send for a set of held movement keys: their combined direction, rotated
+    // into the sent frame, as one of 8 directions (a key per axis whose component is more
+    // than sin 22.5 deg of the length). Mapping the whole set, not key by key, keeps two keys
+    // from merging into one (W+A at 45 deg used to become W,W, and a release of A then
+    // released W).
+    inline uint64_t MapState(const Rot& r, uint64_t keys) {
+        float f = ((keys & IN_FORWARD)   ? 1.f : 0.f) - ((keys & IN_BACK)      ? 1.f : 0.f);
+        float l = ((keys & IN_MOVELEFT)  ? 1.f : 0.f) - ((keys & IN_MOVERIGHT) ? 1.f : 0.f);
+        if (f == 0.f && l == 0.f) return 0;          // nothing held, or opposite keys cancel
         float nf, nl; Rotate(r, f, l, nf, nl);
-        if (fabsf(nf) >= fabsf(nl)) return nf >= 0.f ? IN_FORWARD : IN_BACK;
-        return nl >= 0.f ? IN_MOVELEFT : IN_MOVERIGHT;
+        float k = 0.38268343f * sqrtf(nf * nf + nl * nl);
+        uint64_t out = 0;
+        if (nf > k) out |= IN_FORWARD;  else if (nf < -k) out |= IN_BACK;
+        if (nl > k) out |= IN_MOVELEFT; else if (nl < -k) out |= IN_MOVERIGHT;
+        return out;
     }
 
-    inline uint64_t MapKeys(const Rot& r, uint64_t mask) {
-        uint64_t out = mask & ~kMoveKeys;
-        for (uint64_t k : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT })
-            if (mask & k) out |= MapKey(r, k);
-        return out;
+    // A step that presses or releases one movement key.
+    inline bool IsKeyStep(const CSubtickMoveStep* st) {
+        if (!st || !(st->has_bits & CSUBTICKMOVESTEP_BITS_BUTTON)) return false;
+        uint64_t b = st->button;
+        return b && !(b & ~kMoveKeys) && !(b & (b - 1));
+    }
+
+    // The movement keys the server holds at the start of this tick. Measured: the game sets
+    // the changed mask (cmd+0x68) to "previous sent buttons ^ these buttons", where the
+    // previous buttons are the ones actually sent (after our edits), so they can be read back.
+    inline uint64_t PrevSentKeys(uintptr_t c) {
+        uint64_t value   = *reinterpret_cast<uint64_t*>(c + kCmdButtonValue);
+        uint64_t changed = *reinterpret_cast<uint64_t*>(c + kCmdButtonChanged);
+        return (changed ^ value) & kMoveKeys;
+    }
+
+    // The keys the player held at the start of this tick: the end state with this
+    // tick's key steps undone.
+    inline uint64_t RawStartKeys(CBaseUserCmdPB* base, uint64_t rawEnd) {
+        uint64_t k = rawEnd;
+        auto& f = base->subtick_moves;
+        int n = f.current_size;
+        if (!f.rep || n <= 0 || n > 64) return k;
+        for (int i = n - 1; i >= 0; --i) {
+            CSubtickMoveStep* st = f.rep->elements[i];
+            if (!IsKeyStep(st)) continue;
+            k = st->pressed ? (k & ~st->button) : (k | st->button);
+        }
+        return k;
+    }
+
+    inline void SetKeyStep(CSubtickMoveStep* st, uint64_t key, bool pressed, float when) {
+        st->has_bits = CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED | CSUBTICKMOVESTEP_BITS_WHEN;
+        st->button   = key;
+        st->pressed  = pressed;
+        st->when     = when;
+        st->analog_forward_delta = st->analog_left_delta = 0.f;
+        st->pitch_delta = st->yaw_delta = 0.f;
+    }
+
+    // Rewrites the command's movement keys (button state and key steps) for the rotation r.
+    //
+    // Measured in game: the server starts each tick with the keys of the previous command
+    // and only changes them at this command's steps; the button state itself only becomes
+    // the start of the next tick. So whenever the mapping changes between two commands
+    // (jitter, spin, anti-aim switching on or off) the new keys need steps of their own:
+    // before this, jitter with a 180 deg range walked backwards with W held, and spin walked
+    // 45 deg off, because every tick ran on the previous tick's keys.
+    //
+    // The key steps are rebuilt: at when = 0 the keys go from what the previous command left
+    // held to the mapped start state, then at each of the player's key steps to the mapped
+    // new state. Step objects come from the replaced key steps and the list's spare ones; if
+    // they run out the rest is dropped and the next tick's when = 0 steps catch up.
+    inline void RemapKeys(void* cmd, CBaseUserCmdPB* base, const Rot& r) {
+        uintptr_t c = reinterpret_cast<uintptr_t>(cmd);
+        auto* value   = reinterpret_cast<uint64_t*>(c + kCmdButtonValue);
+        auto* changed = reinterpret_cast<uint64_t*>(c + kCmdButtonChanged);
+        uint64_t rawEnd   = *value & kMoveKeys;
+        uint64_t prevSent = PrevSentKeys(c);
+
+        auto& f = base->subtick_moves;
+        auto* rep = f.rep;
+        int n = f.current_size;
+        if (n < 0 || n > 64 || (n > 0 && !rep)) return;
+        int alloc = rep ? rep->allocated_size : 0;
+        if (alloc > f.total_size) alloc = f.total_size;
+        if (alloc > 64) alloc = 64;
+        if (alloc < n) alloc = n;
+
+        // (the spare objects only exist up to the most steps a command has had so far, and
+        // a jitter flip needs up to four key changes, so every reusable object counts)
+        // events: key changes to send, in time order
+        struct Ev { uint64_t key; bool pressed; float when; };
+        Ev ev[64]; int ne = 0;
+        uint64_t cur = prevSent;
+        auto emit = [&](uint64_t target, float when) {
+            for (uint64_t k : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT })   // releases first
+                if ((cur & k) && !(target & k) && ne < 64) ev[ne++] = { k, false, when };
+            for (uint64_t k : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT })
+                if (!(cur & k) && (target & k) && ne < 64) ev[ne++] = { k, true, when };
+            cur = target;
+        };
+        uint64_t state = RawStartKeys(base, rawEnd);
+        emit(MapState(r, state), 0.f);
+
+        CSubtickMoveStep* keep[64]; int nk = 0;    // steps kept as they are
+        CSubtickMoveStep* pool[64]; int np = 0;    // objects free for the key events
+        for (int i = 0; i < n; ++i) {
+            CSubtickMoveStep* st = rep->elements[i];
+            if (!st) continue;
+            // nothing left but its time (a mouse step after StripViewDeltas): reusable
+            if (!(st->has_bits & ~CSUBTICKMOVESTEP_BITS_WHEN)) { pool[np++] = st; continue; }
+            if (!IsKeyStep(st)) { keep[nk++] = st; continue; }
+            state = st->pressed ? (state | st->button) : (state & ~st->button);
+            emit(MapState(r, state), st->when);
+            constexpr uint32_t kAnalog = CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA;
+            if (st->has_bits & kAnalog) {
+                // also carries an analog change: keep that part (rotated by FixMovement), drop the key
+                st->has_bits &= ~(CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED);
+                st->button = 0; st->pressed = false;
+                keep[nk++] = st;
+            } else {
+                pool[np++] = st;
+            }
+        }
+        for (int i = n; i < alloc && np < 64; ++i)
+            if (CSubtickMoveStep* st = rep->elements[i]) pool[np++] = st;
+
+        // apply as many events as there are objects; the keys then end where the steps end
+        int use = ne < np ? ne : np;
+        uint64_t sent = prevSent;
+        for (int i = 0; i < use; ++i)
+            sent = ev[i].pressed ? (sent | ev[i].key) : (sent & ~ev[i].key);
+
+        if (rep) {
+            // merge kept steps and events by time; unused objects go behind the live ones
+            CSubtickMoveStep* out[64]; int no = 0, ik = 0, ie = 0;
+            while ((ik < nk || ie < use) && no < 64) {
+                if (ie < use && (ik >= nk || ev[ie].when <= keep[ik]->when)) {
+                    CSubtickMoveStep* st = pool[ie];
+                    SetKeyStep(st, ev[ie].key, ev[ie].pressed, ev[ie].when);
+                    out[no++] = st; ++ie;
+                } else {
+                    out[no++] = keep[ik++];
+                }
+            }
+            int live = no;
+            for (int i = use; i < np && no < 64; ++i) out[no++] = pool[i];
+            for (int i = 0; i < no; ++i) rep->elements[i] = out[i];
+            f.current_size = live;
+        }
+
+        *value   = (*value   & ~kMoveKeys) | sent;
+        *changed = (*changed & ~kMoveKeys) | (prevSent ^ sent);
+        if (CInButtonStatePB* pb = base->buttons_pb) {   // protobuf copy, if already filled
+            if (pb->buttonstate1 & kMoveKeys) pb->buttonstate1 = (pb->buttonstate1 & ~kMoveKeys) | sent;
+            if (pb->buttonstate2 & kMoveKeys) pb->buttonstate2 = (pb->buttonstate2 & ~kMoveKeys) | (prevSent ^ sent);
+        }
     }
 
     // Makes the sent command move the player relative to the real view yaw.
@@ -206,25 +349,15 @@ namespace AntiAim {
         base->leftmove    = (nl > 1.f) ? 1.f : (nl < -1.f ? -1.f : nl);
         base->has_bits |= CBASEUSERCMDPB_BITS_FORWARDMOVE | CBASEUSERCMDPB_BITS_LEFTMOVE;
 
-        // button state on the command and in its protobuf copy
-        uintptr_t c = reinterpret_cast<uintptr_t>(cmd);
-        auto* value   = reinterpret_cast<uint64_t*>(c + kCmdButtonValue);
-        auto* changed = reinterpret_cast<uint64_t*>(c + kCmdButtonChanged);
-        *value   = MapKeys(r, *value);
-        *changed = MapKeys(r, *changed);
-        if (CInButtonStatePB* pb = base->buttons_pb) {
-            pb->buttonstate1 = MapKeys(r, pb->buttonstate1);
-            pb->buttonstate2 = MapKeys(r, pb->buttonstate2);
-        }
+        RemapKeys(cmd, base, r);
 
-        // subtick steps: key presses/releases and analog deltas
+        // analog deltas of the remaining steps
         int n = base->subtick_moves.current_size;
         auto* rep = base->subtick_moves.rep;
         if (!rep || n <= 0 || n > 64) return;
         for (int i = 0; i < n; ++i) {
             CSubtickMoveStep* st = rep->elements[i];
             if (!st) continue;
-            if (st->button & kMoveKeys) st->button = MapKeys(r, st->button);
             if (st->has_bits & (CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA)) {
                 float df, dl; Rotate(r, st->analog_forward_delta, st->analog_left_delta, df, dl);
                 st->analog_forward_delta = df;
@@ -242,6 +375,24 @@ namespace AntiAim {
             using fn_t = void(__fastcall*)(void*, void*);
             reinterpret_cast<fn_t>(vt[6])(input, cmd);
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+
+    // For a command nobody rotated (anti-aim off or skipped this tick, menu open, eject):
+    // if the previous command was rotated, the server still holds its keys, so steps at
+    // when = 0 put the player's own keys back. Without this the first tick after anti-aim
+    // (or a shot with it on) ran on the rotated keys. A no-op when nothing was rotated.
+    inline bool SyncKeysSeh(void* cmd) {
+        __try {
+            uintptr_t c = reinterpret_cast<uintptr_t>(cmd);
+            auto* base = *reinterpret_cast<CBaseUserCmdPB**>(c + kCmdBase);
+            if (!base) return false;
+            uint64_t raw = *reinterpret_cast<uint64_t*>(c + kCmdButtonValue) & kMoveKeys;
+            if (PrevSentKeys(c) == RawStartKeys(base, raw)) return false;
+            RemapKeys(cmd, base, Rot{ 1.f, 0.f });
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return true;   // may have edited part of it: refresh the CRC anyway
+        }
     }
 
     // hkCreateMove, right after the original: the first call on a new command may have
@@ -291,6 +442,10 @@ namespace AntiAim {
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return -1;
         }
+    }
+
+    inline void SyncKeys(void* input, void* cmd) {
+        if (input && cmd && SyncKeysSeh(cmd)) RefreshCrc(input, cmd);
     }
 
     // Called from hkCreateMove after the original.
