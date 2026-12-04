@@ -35,6 +35,7 @@ namespace ConfigIO {
     X(aa_enabled) X(aa_pitch) X(aa_yaw) X(aa_yaw_offset) X(aa_jitter) X(aa_spin_speed)          \
     X(rage_enabled) X(rage_key) X(rage_target) X(rage_fov) X(rage_hitboxes) X(rage_multipoint)  \
     X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
+    X(rage_hitchance)                                                                           \
     X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
 
     constexpr int kVersion = 1;
@@ -262,6 +263,7 @@ namespace ConfigIO {
         c.rage_hitboxes &= 0x7F;                  // Ragebot::kAllHitboxes
         clampF(c.rage_head_scale, 0.f, 100.f);
         clampF(c.rage_body_scale, 0.f, 100.f);
+        clampF(c.rage_hitchance, 0.f, 100.f);
         clampI(c.clantag_anim, 0, 4);             // ClanTag::Count - 1
         clampF(c.clantag_speed, 0.5f, 10.f);
     }

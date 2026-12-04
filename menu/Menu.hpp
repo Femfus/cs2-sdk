@@ -203,12 +203,16 @@ namespace Menu {
         ImGui::Checkbox("Autofire", &g_cfg.rage_autofire);
         ImGui::SameLine(0.f, 16.f);
         ImGui::Checkbox("Auto-scope", &g_cfg.rage_autoscope);
-        ImGui::TextDisabled("Visible points only for now: no autowall or hit chance yet.");
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderFloat("Hit chance", &g_cfg.rage_hitchance, 0.f, 100.f, "%.0f%%");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Autofire waits until this share of the weapon's spread hits the target. 0 = off.");
+        ImGui::TextDisabled("Visible points only for now: no autowall yet.");
         ImGui::EndDisabled();
 
         ComingSoon("Planned");
         ImGui::BulletText("Autowall / minimum damage");
-        ImGui::BulletText("Hit chance, auto-stop");
+        ImGui::BulletText("Auto-stop");
     }
 
     // ---- Legit (current aimbot) ----

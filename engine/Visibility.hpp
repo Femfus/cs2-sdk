@@ -179,14 +179,18 @@ namespace Visibility {
         g_lastRun = now;
     }
 
-    // Bit(part) of the best visible part (0 = all hidden), or -1 when there is no fresh result.
-    inline int Mask(int slot, uintptr_t pawn) {
+    // Like Mask, for a result at most maxAgeMs old (the ragebot reuses recent traces).
+    // GetTickCount64 moves in ~16 ms steps, so ages are only that precise.
+    inline int MaskAged(int slot, uintptr_t pawn, ULONGLONG maxAgeMs) {
         if (slot < 1 || slot > 64 || !Trace::Ok()) return -1;
         const Slot& s = g_slots[slot];
         if (s.pawn.load(std::memory_order_acquire) != pawn) return -1;
-        if (GetTickCount64() - s.when.load(std::memory_order_relaxed) > kMaxAgeMs) return -1;
+        if (GetTickCount64() - s.when.load(std::memory_order_relaxed) > maxAgeMs) return -1;
         return s.mask.load(std::memory_order_relaxed);
     }
+
+    // Bit(part) of the best visible part (0 = all hidden), or -1 when there is no fresh result.
+    inline int Mask(int slot, uintptr_t pawn) { return MaskAged(slot, pawn, kMaxAgeMs); }
 
     // Visible = any part visible.
     inline State Get(int slot, uintptr_t pawn) {

@@ -6,6 +6,7 @@
 #include "../Config.hpp"
 #include "../debug/Log.hpp"
 #include "../memory/Memory.hpp"
+#include "../memory/Pattern.hpp"
 #include "../interfaces/CUserCMD.hpp"
 #include "../interfaces/Schema.hpp"
 #include "../input/Input.hpp"
@@ -25,21 +26,50 @@
 //   1. Candidates: alive, non-dormant enemies (team check), not spawn-protected
 //      (m_bGunGameImmunity), inside the max FOV. Ordered by the selection mode; players
 //      the visibility check (R5) last saw fully hidden go to the back of the list.
-//   2. Scan: per candidate, per selected hitbox in priority order (head, neck, chest,
-//      stomach, pelvis, arms, legs), the capsule centre and, with multipoint, points on
-//      the capsule surface (radius x scale) to the sides as seen from the eye, plus the top
-//      of the head. Each point is one bullet-mask trace eye -> point, visible when it stops
-//      on the target pawn (trace + hit entity). The first visible point wins. Traces are
-//      capped at kTraceBudget per tick; the scan resumes next tick.
+//   2. Scan: one pass goes over the points of every candidate in two phases. Phase 0:
+//      the capsule centres of the selected hitboxes, candidate by candidate, in hitbox
+//      priority order (head, neck, chest, stomach, pelvis, arms, legs). Phase 1 (multipoint
+//      only): the surface points (radius x scale, to the sides as seen from the eye, plus
+//      the top of the head), again candidate by candidate. Each point is one bullet-mask
+//      trace eye -> point, visible when it stops on the target pawn (trace + hit entity).
+//      The first visible point wins. See "cost" below for the budget and the shortcuts.
 //   3. Shoot: when the weapon can fire this tick (next primary attack tick <= tick base,
-//      clip > 0, not reloading) the command presses IN_ATTACK (button value, changed mask,
-//      a press step at when = 0) and is aimed through the silent path (base + input
-//      history angles, movement fix, SaveFake, CRC). The tick after a press releases
-//      (with a release step), so semi-automatic weapons fire again. Snipers press
-//      IN_ATTACK2 first when unscoped.
+//      clip > 0, not reloading) and the hit chance is met, the command presses IN_ATTACK
+//      (button value, changed mask, a press step at when = 0) and is aimed through the
+//      silent path (base + input history angles, movement fix, SaveFake, CRC). The tick
+//      after a press releases (with a release step), so semi-automatic weapons fire again.
+//      Snipers press IN_ATTACK2 first when unscoped.
 //
-// Hook points for the next items (autowall / minimum damage / hit chance): PointDamageOk
-// and HitChanceOk below, both "ok" for now.
+// Cost (ROADMAP Phase 5: 100 us per tick for all of our own work; a trace is ~10 us):
+//   - At most kTraceBudget traces per tick for the pass. When the budget runs out, the
+//     next tick carries on from the same place (phase, candidate, point), so a long pass
+//     is spread over a few ticks instead of costing ~280 us on one. A point is only used
+//     on the tick it was traced (or from a recent visibility result, below), never carried
+//     over from an earlier tick, so a found point is never stale. The candidate order is
+//     rebuilt every tick; if it changed, the resumed pass may skip or repeat a few points
+//     until it wraps around, which only delays a find by a tick or two.
+//   - Centres of every candidate come before any surface point: a centre is the surest
+//     hit, and a player with no visible centre rarely shows a usable edge either.
+//   - The visibility check (engine/Visibility.hpp) already traces one centre per body part
+//     (the thickest capsule: head_0, spine_1, pelvis, leg_upper, arm_upper), in the order
+//     head, chest, stomach, legs, arms, stopping at the first visible one. Those exact
+//     centres are not traced again when its result is fresh: a part it saw visible at most
+//     kVisAcceptMs ago counts as visible (one or two ticks: the clock moves in ~16 ms
+//     steps), and parts it saw hidden at most kVisSkipMs ago are skipped (the player's
+//     other capsules are still traced). Trade-off: the player may have
+//     moved since (~8 units in 32 ms at full run speed): a just-uncovered centre waits up
+//     to kVisSkipMs, a just-covered one can draw one shot into the cover. Other capsules
+//     and the surface points are always traced on the spot.
+//   - The point that was used last (sticky) is re-traced once when the pass has not found
+//     anything this tick (budget out mid-pass), so a target that stays in view is shot
+//     every tick for 1 trace while the pass keeps looking for better points.
+//   Typical: enemy in the open, 0-1 trace; one hidden enemy plus one partly visible,
+//   2-7 (budget + sticky); worst case kTraceBudget + 1 = 7 traces (~70 us) per tick.
+//   Hit chance adds no traces: up to kHcSamples ray-capsule tests against the capsules
+//   near the aim line, only on ticks the weapon can fire (estimated 5-30 us).
+//
+// Hook points: PointDamageOk (autowall / minimum damage, not written yet) and
+// HitChanceOk (spread simulation against the target's hitbox capsules, below).
 namespace Ragebot {
 
     // ---- options (menu order) ----
@@ -57,8 +87,11 @@ namespace Ragebot {
     inline int KeyIndex(int vk) { for (int i = 0; i < kKeyCount; ++i) if (kKeyCodes[i] == vk) return i; return 0; }
     inline bool IsKeyCode(int vk) { for (int i = 0; i < kKeyCount; ++i) if (kKeyCodes[i] == vk) return true; return false; }
 
-    constexpr int kTraceBudget = 28;    // traces per tick
-    constexpr int kMaxPoints   = 64;
+    constexpr int       kTraceBudget = 6;     // scan traces per tick (+1 for the sticky point)
+    constexpr int       kMaxPoints   = 64;
+    constexpr ULONGLONG kVisAcceptMs = 20;    // reuse a "visible" visibility result up to this old
+    constexpr ULONGLONG kVisSkipMs   = 100;   // skip centres a visibility result this recent saw hidden
+    constexpr int       kSurface     = 10;    // Point::index of the first surface point (centres: 0..9)
 
     // ---- schema fields (resolved by Resolve(); 0 = not found, that check is skipped) ----
     inline uintptr_t m_nNextPrimaryAttackTick = 0;   // C_BasePlayerWeapon, GameTick_t (int32)
@@ -67,6 +100,25 @@ namespace Ragebot {
     inline uintptr_t m_nTickBase              = 0;   // CBasePlayerController, uint32
     inline uintptr_t m_bIsScoped              = 0;   // C_CSPlayerPawn, bool
     inline uintptr_t m_bGunGameImmunity       = 0;   // C_CSPlayerPawn, bool (spawn protection)
+    inline uintptr_t m_weaponMode             = 0;   // C_CSWeaponBase, int32 (0 primary, 1 secondary)
+    inline uintptr_t m_flRecoilIndex          = 0;   // C_CSWeaponBase, float
+
+    // Hit chance: the weapon's own spread getters, as virtual calls. Found at load from
+    // the client's fire code, which reads them right before FX_FireBullets (client+0x80366B
+    // in build 2000951; the function at +0x80D1E0 / +0x80BEB0 in the C_CSWeaponBase vtable
+    // and every gun's vtable checked offline):
+    //   mov rax,[rsi] ; mov rcx,rsi ; call [rax+S]          ; S: GetSpread()      -> xmm7
+    //   mov rax,[rsi] ; xor r8d,r8d ; xor edx,edx ; mov rcx,rsi
+    //   movaps xmm7,xmm0 ; call [rax+I]                     ; I: GetInaccuracy(0, 0) -> xmm6
+    // FX_FireBullets (client+0xD20EE0) clamps the inaccuracy to 1 and hands both to the
+    // spread function (client+0xD216F0), see SpreadOffset below.
+    // GetSpread is just vdata->m_flSpread[m_weaponMode]; the first time a weapon vtable is
+    // seen its body is checked to read m_weaponMode (`movsxd rdx,[rcx+m_weaponMode]`),
+    // which confirms the index. 0 = not found: hit chance is off (every shot allowed).
+    inline constexpr const char* kSigSpreadCalls =
+        "48 8B 06 48 8B CE FF 90 ? ? ? ? 48 8B 06 45 33 C0 33 D2 48 8B CE 0F 28 F8 FF 90 ? ? ? ?";
+    inline uint32_t  o_getSpread     = 0;     // vtable byte offsets (0xBD0 / 0xCF8 in build 2000951)
+    inline uint32_t  o_getInaccuracy = 0;
 
     inline uintptr_t FindField(const char* const* classes, int n, const char* field) {
         for (int i = 0; i < n; ++i) {
@@ -92,14 +144,36 @@ namespace Ragebot {
         m_nTickBase              = FindField(ctrl, 1, "m_nTickBase");
         m_bIsScoped              = FindField(pawn, 2, "m_bIsScoped");
         m_bGunGameImmunity       = FindField(pawn, 2, "m_bGunGameImmunity");
+        m_weaponMode             = FindField(cswb, 2, "m_weaponMode");
+        m_flRecoilIndex          = FindField(cswb, 2, "m_flRecoilIndex");
+
+        o_getSpread = o_getInaccuracy = 0;
+        int n = Pattern::Count("client.dll", kSigSpreadCalls, 2);
+        uintptr_t site = n == 1 ? Pattern::Find("client.dll", kSigSpreadCalls) : 0;
+        uint32_t s = site ? Read<uint32_t>(site + 8)  : 0;
+        uint32_t i = site ? Read<uint32_t>(site + 28) : 0;
+        auto plausible = [](uint32_t o) { return o >= 0x400 && o < 0x2000 && !(o & 7); };
+        if (!site)
+            Log::Warn("[ragebot] spread getter calls: %d matches: hit chance off", n);
+        else if (!plausible(s) || !plausible(i) || s == i)
+            Log::Warn("[ragebot] spread getter offsets 0x%X / 0x%X implausible: hit chance off", s, i);
+        else if (!m_weaponMode)
+            Log::Warn("[ragebot] m_weaponMode missing (GetSpread can't be checked): hit chance off");
+        else {
+            o_getSpread = s; o_getInaccuracy = i;
+            Log::Ok("[ragebot] GetSpread vtable+0x%X GetInaccuracy vtable+0x%X", s, i);
+        }
     }
 
     // ---- debug (read by Debug::Tick / the debug draw) ----
     inline int           g_target  = 0;    // slot aimed at on the last scan, 0 = none
     inline int           g_hitbox  = -1;   // Hitbox of the chosen point
-    inline int           g_point   = -1;   // point index inside that hitbox (0 = centre)
-    inline int           g_traces  = 0;    // traces on the last scan
+    inline int           g_point   = -1;   // point index inside that hitbox (0-9 centre of the n-th capsule, 10+ surface point)
+    inline int           g_traces  = 0;    // traces on the last scan (sticky re-trace included)
     inline int           g_maxTraces = 0;  // most traces in one tick since the last report
+    inline int           g_reused  = 0;    // centres on the last scan taken from the visibility check instead of a trace
+    inline int           g_hc      = -1;   // last hit chance computed, % (-1 = none / off)
+    inline volatile LONG g_hcHeld  = 0;    // shots held back by the hit chance
     inline volatile LONG g_shots   = 0;    // attack presses issued
     inline volatile LONG g_scopes  = 0;    // attack2 presses issued (auto-scope)
     inline volatile LONG g_scans   = 0;    // scans run (ticks with a decision)
@@ -108,9 +182,6 @@ namespace Ragebot {
 
     inline bool PointDamageOk(uintptr_t /*pawn*/, const Vector3& /*point*/, int /*hitbox*/) {
         return true;   // autowall / minimum damage go here
-    }
-    inline bool HitChanceOk(uintptr_t /*localPawn*/, uintptr_t /*weapon*/, const Vector3& /*angles*/) {
-        return true;   // hit chance (spread simulation) goes here
     }
 
     // ---- weapons ----
@@ -159,25 +230,44 @@ namespace Ragebot {
         return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
     }
 
-    struct Point { Vector3 pos; int8_t hitbox; int8_t index; };
+    // visPart: the Visibility::Part whose traced point this is (-1 for any other point).
+    struct Point { Vector3 pos; int8_t hitbox; int8_t index; int8_t visPart; };
 
-    // Points of the selected hitboxes in priority order (hitbox order, then per capsule:
-    // centre first, then the surface points). Limbs only get their centres.
-    inline int BuildPoints(uintptr_t pawn, const Vector3& eye, Point* out, int cap) {
+    inline bool CentreOk(const Vector3& c) { return !c.IsZero() && std::isfinite(c.x) && std::isfinite(c.z); }
+
+    // Points of the selected hitboxes in priority order (hitbox order, then capsule order).
+    // surface = false: the capsule centres (index 0..9 per hitbox); true: the surface
+    // points (index kSurface..). Limbs only get centres.
+    inline int BuildPoints(uintptr_t pawn, const Vector3& eye, bool surface, Point* out, int cap) {
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
         int n = Skeleton::HitboxPoints(pawn, caps, Skeleton::kMaxBoxes);
+        // the capsule Visibility::PartPoints traces per part (same rule: thickest, first on ties)
+        int visCap[Visibility::PartCount];
+        float best[Visibility::PartCount] = {};
+        for (int p = 0; p < Visibility::PartCount; ++p) visCap[p] = -1;
+        for (int i = 0; i < n; ++i) {
+            int part = Visibility::PartOfGroup(caps[i].group);
+            if (part < 0 || (visCap[part] >= 0 && caps[i].radius <= best[part])) continue;
+            if (!CentreOk((caps[i].a + caps[i].b) * 0.5f)) continue;
+            visCap[part] = i; best[part] = caps[i].radius;
+        }
         int np = 0;
         int mask = g_cfg.rage_hitboxes;
         for (int hb = 0; hb < HbCount && np < cap; ++hb) {
             if (!(mask & (1 << hb))) continue;
-            int idx = 0;
+            if (surface && (hb == HbArms || hb == HbLegs)) continue;
+            int ci = 0, si = kSurface;
             for (int i = 0; i < n && np < cap; ++i) {
                 const Skeleton::Capsule& c = caps[i];
                 if (HitboxOf(c) != hb) continue;
                 Vector3 centre = (c.a + c.b) * 0.5f;
-                if (centre.IsZero() || !std::isfinite(centre.x) || !std::isfinite(centre.z)) continue;
-                out[np++] = { centre, (int8_t)hb, (int8_t)idx++ };
-                if (!g_cfg.rage_multipoint || hb == HbArms || hb == HbLegs) continue;
+                if (!CentreOk(centre)) continue;
+                if (!surface) {
+                    int part = Visibility::PartOfGroup(c.group);
+                    int8_t vp = (part >= 0 && visCap[part] == i) ? (int8_t)part : (int8_t)-1;
+                    out[np++] = { centre, (int8_t)hb, (int8_t)ci++, vp };
+                    continue;
+                }
                 float scale = (hb == HbHead ? g_cfg.rage_head_scale : g_cfg.rage_body_scale) / 100.f;
                 float r = c.radius * scale;
                 if (!(r > 0.5f) || !std::isfinite(r)) continue;
@@ -189,15 +279,209 @@ namespace Ragebot {
                 if (hb == HbHead && np < cap) {
                     // top of the head: the capsule end that is higher, pushed up by r
                     Vector3 top = c.a.z > c.b.z ? c.a : c.b;
-                    out[np++] = { top + Vector3(0.f, 0.f, r), (int8_t)hb, (int8_t)idx++ };
+                    out[np++] = { top + Vector3(0.f, 0.f, r), (int8_t)hb, (int8_t)si++, -1 };
                 }
                 if (!side.IsZero()) {
-                    if (np < cap) out[np++] = { centre + side * r, (int8_t)hb, (int8_t)idx++ };
-                    if (np < cap) out[np++] = { centre - side * r, (int8_t)hb, (int8_t)idx++ };
+                    if (np < cap) out[np++] = { centre + side * r, (int8_t)hb, (int8_t)si++, -1 };
+                    if (np < cap) out[np++] = { centre - side * r, (int8_t)hb, (int8_t)si++, -1 };
                 }
             }
         }
         return np;
+    }
+
+    // ---- hit chance ----
+    // CS2's spread (client+0xD216F0, called by FX_FireBullets; same shape as CS:GO's
+    // GetSpreadOffset), per bullet, with inaccuracy = min(GetInaccuracy(), 1) and
+    // spread = GetSpread():
+    //   r1 = rand(0,1), a1 = rand(0,2pi), r2 = rand(0,1), a2 = rand(0,2pi)
+    //   revolver secondary fire: r = 1 - r^2;  Negev with recoil index < 3: r squared
+    //   (3 - recoil index) times, then r = 1 - r  (both for r1 and r2)
+    //   x = cos(a1) * r1 * inaccuracy + cos(a2) * r2 * spread,  y = the same with sin
+    // and the bullet (client+0x888000) goes along forward + x * axis1 + y * axis2 (two
+    // unit vectors across the aim; which one is right or up doesn't matter here since the
+    // angles are uniform). The random numbers come from a per-shot seed; instead of
+    // predicting it, HitChanceOk takes kHcSamples fixed, evenly spread (Halton) values of
+    // (r1, a1, r2, a2) and counts the directions that hit one of the target's hitbox
+    // capsules (analytic ray-capsule test, no engine traces; walls and other players in
+    // the way are not considered: the scan point was visible). Hit chance = hits / samples.
+    // Not modelled: recoil (aim punch: the ragebot doesn't compensate it yet, so spraying
+    // still misses after the first shots), shotgun pellet patterns, the
+    // weapon_accuracy_* debug cvars.
+    // UNVERIFIED IN GAME: the getters' return values, and that the percentage matches
+    // what lands; checked only against the code offline.
+    constexpr int kHcSamples = 128;
+    struct HcSample { float r1, c1, s1, r2, c2, s2; };
+    inline HcSample g_hcTable[kHcSamples];
+    inline bool     g_hcTableReady = false;
+
+    inline float Halton(int i, int base) {
+        float f = 1.f, r = 0.f;
+        for (; i > 0; i /= base) { f /= (float)base; r += f * (float)(i % base); }
+        return r;
+    }
+    inline void BuildHcTable() {
+        const float kTwoPi = 6.2831853f;
+        for (int i = 0; i < kHcSamples; ++i) {
+            HcSample& s = g_hcTable[i];
+            float a1 = Halton(i + 1, 3) * kTwoPi, a2 = Halton(i + 1, 7) * kTwoPi;
+            s.r1 = Halton(i + 1, 2); s.c1 = cosf(a1); s.s1 = sinf(a1);
+            s.r2 = Halton(i + 1, 5); s.c2 = cosf(a2); s.s2 = sinf(a2);
+        }
+        g_hcTableReady = true;
+    }
+
+    using tGetSpread     = float(__fastcall*)(void* weapon);
+    using tGetInaccuracy = float(__fastcall*)(void* weapon, void* out1, void* out2);
+
+    // The two getters of this weapon, after checking its vtable (once per vtable).
+    inline uintptr_t g_hcVtable = 0;       // last vtable that passed the check
+    inline uintptr_t g_hcBadVtable = 0;    // last one that failed (logged once)
+    inline bool HcGetters(uintptr_t weapon, uintptr_t& fSpread, uintptr_t& fInacc) {
+        if (!o_getSpread || !o_getInaccuracy) return false;
+        uintptr_t vt = Read<uintptr_t>(weapon);
+        if (!vt) return false;
+        fSpread = Read<uintptr_t>(vt + o_getSpread);
+        fInacc  = Read<uintptr_t>(vt + o_getInaccuracy);
+        if (vt == g_hcVtable) return true;
+        if (vt == g_hcBadVtable) return false;
+        // GetSpread starts with movsxd rdx,[rcx+m_weaponMode] (48 63 91 disp32)
+        bool ok = Pattern::InCode("client.dll", fSpread) && Pattern::InCode("client.dll", fInacc) &&
+                  fSpread != fInacc &&
+                  Read<uint8_t>(fSpread) == 0x48 && Read<uint8_t>(fSpread + 1) == 0x63 &&
+                  Read<uint8_t>(fSpread + 2) == 0x91 && Read<uint32_t>(fSpread + 3) == (uint32_t)m_weaponMode;
+        if (!ok) {
+            g_hcBadVtable = vt;
+            Log::Warn("[ragebot] weapon vtable client+0x%llX: GetSpread check failed, hit chance off for it",
+                      (unsigned long long)(vt - Offsets::ClientBase()));
+            return false;
+        }
+        g_hcVtable = vt;
+        return true;
+    }
+
+    inline bool CallGettersSeh(uintptr_t fSpread, uintptr_t fInacc, uintptr_t weapon, float& spread, float& inacc) {
+        __try {
+            spread = reinterpret_cast<tGetSpread>(fSpread)(reinterpret_cast<void*>(weapon));
+            inacc  = reinterpret_cast<tGetInaccuracy>(fInacc)(reinterpret_cast<void*>(weapon), nullptr, nullptr);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    // Shortest distance^2 between the segment p0..p1 and the segment q0..q1 (Ericson,
+    // Real-Time Collision Detection 5.1.9).
+    inline float SegSegDist2(const Vector3& p0, const Vector3& p1, const Vector3& q0, const Vector3& q1) {
+        Vector3 d1 = p1 - p0, d2 = q1 - q0, r = p0 - q0;
+        float a = d1.Dot(d1), e = d2.Dot(d2), f = d2.Dot(r);
+        float s = 0.f, t = 0.f;
+        auto clamp01 = [](float v) { return v < 0.f ? 0.f : (v > 1.f ? 1.f : v); };
+        if (a <= 1e-6f && e <= 1e-6f) return r.Dot(r);
+        if (a <= 1e-6f) { t = clamp01(f / e); }
+        else {
+            float c = d1.Dot(r);
+            if (e <= 1e-6f) { s = clamp01(-c / a); }
+            else {
+                float b = d1.Dot(d2), den = a * e - b * b;
+                s = den > 1e-6f ? clamp01((b * f - c * e) / den) : 0.f;
+                t = (b * s + f) / e;
+                if (t < 0.f)      { t = 0.f; s = clamp01(-c / a); }
+                else if (t > 1.f) { t = 1.f; s = clamp01((b - c) / a); }
+            }
+        }
+        Vector3 d = (p0 + d1 * s) - (q0 + d2 * t);
+        return d.Dot(d);
+    }
+
+    // Spread shaping of one random radius (revolver / Negev, see above).
+    inline float ShapeR(float r, int def, int mode, float recoil) {
+        if (def == 64 && mode == 1) return 1.f - r * r;
+        if (def == 28 && recoil < 3.f) {
+            int j = 3;
+            do { --j; r *= r; } while ((float)j > recoil);
+            return 1.f - r;
+        }
+        return r;
+    }
+
+    inline bool g_hcFailLogged = false;
+
+    // True when at least rage_hitchance % of the simulated bullets fired at `angles` from
+    // `eye` hit the target's hitbox capsules. True (fail open, logged once) when the
+    // getters are unavailable; 0 % in the config = off.
+    inline bool HitChanceOk(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles) {
+        float want = g_cfg.rage_hitchance;
+        if (!(want > 0.f)) { g_hc = -1; return true; }
+        uintptr_t fSpread = 0, fInacc = 0;
+        float spread = 0.f, inacc = 0.f;
+        if (!HcGetters(weapon, fSpread, fInacc) || !CallGettersSeh(fSpread, fInacc, weapon, spread, inacc) ||
+            !std::isfinite(spread) || !std::isfinite(inacc) || spread < 0.f || inacc < 0.f || spread > 1.f) {
+            if (!g_hcFailLogged) {
+                g_hcFailLogged = true;
+                Log::Warn("[ragebot] hit chance: weapon spread unavailable, shots are not held back");
+            }
+            g_hc = -1;
+            return true;
+        }
+        if (inacc > 1.f) inacc = 1.f;   // FX_FireBullets: min(inaccuracy, 1)
+        if (!g_hcTableReady) BuildHcTable();
+
+        Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+        int n = Skeleton::HitboxPoints(target, caps, Skeleton::kMaxBoxes);
+        if (n <= 0) { g_hc = -1; return true; }   // nothing to test against: the scan point was enough
+
+        // aim basis
+        const float kDeg = 0.017453292f;
+        float sp = sinf(angles.x * kDeg), cp = cosf(angles.x * kDeg);
+        float sy = sinf(angles.y * kDeg), cy = cosf(angles.y * kDeg);
+        Vector3 fwd(cp * cy, cp * sy, -sp);
+        Vector3 right(-sy, cy, 0.f);
+        Vector3 up = Cross(right, fwd);
+
+        // capsules the cone can reach at all: angle to the centre <= cone + angular size
+        float cone = inacc + spread;   // tangent of the widest deviation
+        int keep[Skeleton::kMaxBoxes]; int nk = 0;
+        float range = 0.f;
+        for (int i = 0; i < n; ++i) {
+            Vector3 mid = (caps[i].a + caps[i].b) * 0.5f;
+            if (!CentreOk(mid) || !(caps[i].radius > 0.f)) continue;
+            Vector3 to = mid - eye;
+            float dist = to.Length();
+            if (dist < 1.f) { keep[nk++] = i; continue; }
+            float along = to.Dot(fwd);
+            if (along <= 0.f) continue;
+            float half = (caps[i].b - caps[i].a).Length() * 0.5f + caps[i].radius;
+            float o2 = dist * dist - along * along;
+            float off = o2 > 0.f ? sqrtf(o2) : 0.f;   // distance from the aim line
+            if (off <= (cone * along + half) * 1.05f + 1.f) keep[nk++] = i;
+            if (dist + half > range) range = dist + half;
+        }
+        range += 64.f;
+
+        int mode = m_weaponMode ? Read<int32_t>(weapon + m_weaponMode) : 0;
+        float recoil = m_flRecoilIndex ? Read<float>(weapon + m_flRecoilIndex) : 99.f;
+        int def = GetWeaponDefIndex(weapon);
+        int need = (int)ceilf(want * kHcSamples / 100.f);
+        int hits = 0, tested = 0;
+        for (int k = 0; k < kHcSamples; ++k) {
+            ++tested;
+            const HcSample& s = g_hcTable[k];
+            float r1 = ShapeR(s.r1, def, mode, recoil) * inacc;
+            float r2 = ShapeR(s.r2, def, mode, recoil) * spread;
+            float x = s.c1 * r1 + s.c2 * r2, y = s.s1 * r1 + s.s2 * r2;
+            Vector3 dir = (fwd + right * x + up * y).Normalized();
+            Vector3 end = eye + dir * range;
+            for (int j = 0; j < nk; ++j) {
+                const Skeleton::Capsule& c = caps[keep[j]];
+                if (SegSegDist2(eye, end, c.a, c.b) <= c.radius * c.radius) { ++hits; break; }
+            }
+            if (hits >= need) break;                          // enough already
+            if (hits + (kHcSamples - 1 - k) < need) break;    // can't get there any more
+        }
+        // debug: hits among the samples tested (the loop stops once the answer is known)
+        g_hc = hits * 100 / tested;
+        return hits >= need;
     }
 
     // ---- candidates ----
@@ -246,23 +530,90 @@ namespace Ragebot {
     // ---- the scan ----
     struct Result { bool found; int slot; uintptr_t pawn; Vector3 point; int hitbox; int index; };
 
-    inline Result Scan(uintptr_t local, const Vector3& eye, const Vector3& view, int& traces) {
+    // Where the next tick's pass carries on (phase 0 centres / 1 surface points, candidate
+    // index in the order of that tick, point index), and the point used last (sticky).
+    struct Cursor { int phase, cand, point; };
+    struct Sticky { int slot; uintptr_t pawn; int hitbox; int index; };
+    inline Cursor g_cur{};
+    inline Sticky g_sticky{};
+
+    // Is the point visible? A centre the visibility check traced moments ago reuses that
+    // result (see "cost" at the top): 1 = visible, 0 = hidden, -1 = trace it.
+    inline int VisReuse(const Point& p, int visAccept, int visSkip) {
+        if (p.visPart < 0) return -1;
+        uint8_t bit = Visibility::Bit(p.visPart);
+        if (visAccept > 0 && visAccept == bit) return 1;
+        // parts are traced in enum order up to the first visible one: the ones before it
+        // (or all, when none was visible) were traced and hidden
+        if (visSkip == 0 || (visSkip > 0 && bit < visSkip)) return 0;
+        return -1;
+    }
+
+    inline bool TracePoint(uintptr_t local, const Vector3& eye, const Point& p, uintptr_t pawn, int& traces) {
+        ++traces;
+        return Visibility::PointVisible(local, eye, p.pos, pawn);
+    }
+
+    inline Result Scan(uintptr_t local, const Vector3& eye, const Vector3& view, int& traces, int& reused) {
         Result r{};
         Cand cands[64];
         int nc = Candidates(local, eye, view, cands);
+        if (!nc) { g_cur = {}; g_sticky = {}; return r; }
         Point pts[kMaxPoints];
-        for (int ci = 0; ci < nc && traces < kTraceBudget; ++ci) {
-            const Cand& c = cands[ci];
-            int np = BuildPoints(c.pawn, eye, pts, kMaxPoints);
-            for (int k = 0; k < np && traces < kTraceBudget; ++k) {
-                ++traces;
-                if (!Visibility::PointVisible(local, eye, pts[k].pos, c.pawn)) {
-                    if (!Trace::Ok()) return r;
-                    continue;
+        int phases = g_cfg.rage_multipoint ? 2 : 1;
+        Cursor c = g_cur;
+        if (c.phase >= phases || c.cand >= nc || c.point < 0) c = {};
+
+        // the pass, from the cursor, until a visible point, the budget, or the end of the pass
+        bool budgetOut = false;
+        for (;;) {
+            const Cand& cd = cands[c.cand];
+            int np = BuildPoints(cd.pawn, eye, c.phase == 1, pts, kMaxPoints);
+            int visAccept = Visibility::MaskAged(cd.slot, cd.pawn, kVisAcceptMs);
+            int visSkip   = Visibility::MaskAged(cd.slot, cd.pawn, kVisSkipMs);
+            for (int k = c.point; k < np; ++k) {
+                const Point& p = pts[k];
+                int vis = VisReuse(p, visAccept, visSkip);
+                if (vis >= 0) ++reused;
+                else if (traces >= kTraceBudget) { c.point = k; budgetOut = true; break; }
+                else {
+                    vis = TracePoint(local, eye, p, cd.pawn, traces) ? 1 : 0;
+                    if (!Trace::Ok()) { g_cur = {}; return r; }
                 }
-                if (!PointDamageOk(c.pawn, pts[k].pos, pts[k].hitbox)) continue;
-                r = { true, c.slot, c.pawn, pts[k].pos, pts[k].hitbox, pts[k].index };
+                if (!vis || !PointDamageOk(cd.pawn, p.pos, p.hitbox)) continue;
+                r = { true, cd.slot, cd.pawn, p.pos, p.hitbox, p.index };
+                g_sticky = { cd.slot, cd.pawn, p.hitbox, p.index };
+                g_cur = {};   // next tick starts from the top again: better points come first
                 return r;
+            }
+            if (budgetOut) break;
+            c.point = 0;
+            if (++c.cand >= nc) {
+                c.cand = 0;
+                if (++c.phase >= phases) { c = {}; break; }   // pass done, nothing visible
+            }
+        }
+        g_cur = c;
+
+        // Nothing found this tick (budget out mid-pass, or the rest of the pass hidden):
+        // re-trace the point used last, if its player is still a candidate.
+        if (g_sticky.pawn) {
+            Sticky s = g_sticky;
+            g_sticky = {};
+            for (int ci = 0; ci < nc; ++ci) {
+                if (cands[ci].slot != s.slot || cands[ci].pawn != s.pawn) continue;
+                int np = BuildPoints(s.pawn, eye, s.index >= kSurface, pts, kMaxPoints);
+                for (int k = 0; k < np; ++k) {
+                    if (pts[k].hitbox != s.hitbox || pts[k].index != s.index) continue;
+                    bool vis = TracePoint(local, eye, pts[k], s.pawn, traces);
+                    if (!Trace::Ok()) return r;
+                    if (vis && PointDamageOk(s.pawn, pts[k].pos, pts[k].hitbox)) {
+                        r = { true, s.slot, s.pawn, pts[k].pos, pts[k].hitbox, pts[k].index };
+                        g_sticky = s;
+                    }
+                    break;
+                }
+                break;
             }
         }
         return r;
@@ -358,6 +709,7 @@ namespace Ragebot {
     inline void Reset() {
         g_tick = -1; g_pressNow = g_pressPrev = g_scopeNow = g_scopePrev = false;
         g_aimNow = false; g_target = 0; g_scopeWait = 0;
+        g_cur = {}; g_sticky = {};
     }
 
     // Called from hkCreateMove after the original, before anti-aim. Returns true if the
@@ -393,10 +745,10 @@ namespace Ragebot {
             if (KeyActive() && IsGunDef(def) && Trace::Ok()) {
                 Vector3 eye  = GetAbsOrigin(local) + Read<Vector3>(local + EO::m_vecViewOffset);
                 Vector3 view = Read<Vector3>(client_base + offsets::client::dwViewAngles);
-                int traces = 0;
-                Result r = Scan(local, eye, view, traces);
+                int traces = 0, reused = 0;
+                Result r = Scan(local, eye, view, traces, reused);
                 InterlockedIncrement(&g_scans);
-                g_traces = traces;
+                g_traces = traces; g_reused = reused;
                 if (traces > g_maxTraces) g_maxTraces = traces;
                 if (r.found) {
                     Vector3 ang = Aimbot::CalcAngle(eye, r.point);
@@ -410,11 +762,14 @@ namespace Ragebot {
                                 g_scopeNow = true; g_scopeWait = 24;
                                 InterlockedIncrement(&g_scopes);
                             }
-                        } else if (g_cfg.rage_autofire && !g_pressPrev &&
-                                   CanFire(client_base, weapon) && HitChanceOk(local, weapon, ang)) {
-                            g_pressNow = true;
-                            g_lastShotSlot = r.slot;
-                            InterlockedIncrement(&g_shots);
+                        } else if (g_cfg.rage_autofire && !g_pressPrev && CanFire(client_base, weapon)) {
+                            if (HitChanceOk(weapon, r.pawn, eye, ang)) {
+                                g_pressNow = true;
+                                g_lastShotSlot = r.slot;
+                                InterlockedIncrement(&g_shots);
+                            } else {
+                                InterlockedIncrement(&g_hcHeld);
+                            }
                         }
                     }
                 }

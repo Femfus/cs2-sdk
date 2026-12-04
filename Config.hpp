@@ -69,6 +69,7 @@ struct Config {
     bool  rage_autofire     = true;
     bool  rage_autoscope    = true;
     bool  rage_team_check   = true;
+    float rage_hitchance    = 60.f;   // % of simulated bullets that must hit the target, 0 = off
 
     // ---- Clan tag ----
     bool  clantag_enabled   = false;
