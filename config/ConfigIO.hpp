@@ -35,7 +35,7 @@ namespace ConfigIO {
     X(aa_enabled) X(aa_pitch) X(aa_yaw) X(aa_yaw_offset) X(aa_jitter) X(aa_spin_speed)          \
     X(rage_enabled) X(rage_key) X(rage_target) X(rage_fov) X(rage_hitboxes) X(rage_multipoint)  \
     X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
-    X(rage_hitchance)                                                                           \
+    X(rage_hitchance) X(rage_rcs)                                                               \
     X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
 
     constexpr int kVersion = 1;

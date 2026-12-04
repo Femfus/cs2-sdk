@@ -70,6 +70,7 @@ struct Config {
     bool  rage_autoscope    = true;
     bool  rage_team_check   = true;
     float rage_hitchance    = 60.f;   // % of simulated bullets that must hit the target, 0 = off
+    bool  rage_rcs          = true;   // aim minus the aim punch (recoil compensation)
 
     // ---- Clan tag ----
     bool  clantag_enabled   = false;

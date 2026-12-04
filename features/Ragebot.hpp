@@ -15,6 +15,7 @@
 #include "Skeleton.hpp"
 #include "AntiAim.hpp"          // button bits, RefreshCrc, SaveFake, PressesSeh, CmdTickSeh
 #include "Aimbot.hpp"           // CalcAngle, FOVDist, Clamp, WriteCmdSeh, FixMoveSeh
+#include "AimPunch.hpp"         // recoil compensation
 #include "../engine/Trace.hpp"
 #include "../engine/Visibility.hpp"
 
@@ -39,6 +40,10 @@
 //      silent path (base + input history angles, movement fix, SaveFake, CRC). The tick
 //      after a press releases (with a release step), so semi-automatic weapons fire again.
 //      Snipers press IN_ATTACK2 first when unscoped.
+//   Recoil compensation (rage_rcs): the bullet leaves along eye angles + the aim punch
+//      (features/AimPunch.hpp, read through the game's own function), so the command is
+//      aimed at the point's angle minus the punch, and the hit chance is simulated along
+//      the direction the bullet will really take (sent angles + punch) either way.
 //
 // Cost (ROADMAP Phase 5: 100 us per tick for all of our own work; a trace is ~10 us):
 //   - At most kTraceBudget traces per tick for the pass. When the budget runs out, the
@@ -179,6 +184,29 @@ namespace Ragebot {
     inline volatile LONG g_scans   = 0;    // scans run (ticks with a decision)
     inline Vector3       g_aimPoint{};     // world point of the last aim (debug draw)
     inline ULONGLONG     g_aimWhen = 0;
+    inline Vector3       g_punch{};        // aim punch read on the last scan that found a point (degrees)
+    inline float         g_hcSpread = 0.f; // weapon spread / inaccuracy from the last hit chance
+    inline float         g_hcInacc  = 0.f;
+
+    // The last attack press, for the shot log / tests (features/ShotLog.hpp). Written on
+    // the game thread when the press is decided; g_shotSeq goes up by one per press.
+    struct ShotInfo {
+        int       tick;      // command client_tick of the press
+        int       def;       // weapon definition index
+        int       slot;      // target entity slot
+        uintptr_t pawn;      // target pawn
+        int       hitbox;    // Ragebot::Hitbox of the point
+        int       index;     // point index (see g_point)
+        Vector3   eye;       // eye position
+        Vector3   point;     // aimed world point
+        Vector3   ang;       // angles sent in the command (after recoil compensation)
+        Vector3   punch;     // aim punch read on that tick (0 if unavailable)
+        bool      rcs;       // recoil compensation was applied
+        int       hc;        // hit chance % (-1 off / unavailable)
+        float     spread, inacc;
+    };
+    inline ShotInfo      g_shot{};
+    inline volatile LONG g_shotSeq = 0;
 
     inline bool PointDamageOk(uintptr_t /*pawn*/, const Vector3& /*point*/, int /*hitbox*/) {
         return true;   // autowall / minimum damage go here
@@ -305,11 +333,12 @@ namespace Ragebot {
     // (r1, a1, r2, a2) and counts the directions that hit one of the target's hitbox
     // capsules (analytic ray-capsule test, no engine traces; walls and other players in
     // the way are not considered: the scan point was visible). Hit chance = hits / samples.
-    // Not modelled: recoil (aim punch: the ragebot doesn't compensate it yet, so spraying
-    // still misses after the first shots), shotgun pellet patterns, the
+    // `angles` must be the direction the bullet really leaves along: the sent angles plus
+    // the aim punch (the caller adds it). Not modelled: shotgun pellet patterns, the
     // weapon_accuracy_* debug cvars.
-    // UNVERIFIED IN GAME: the getters' return values, and that the percentage matches
-    // what lands; checked only against the code offline.
+    // Checked in game (tests/run.py rage, 2026-12-04): the percentage of a shot's real
+    // direction is within ~10 points of what lands for the AK, Deagle and snipers
+    // standing; other states (moving / crouched) not yet.
     constexpr int kHcSamples = 128;
     struct HcSample { float r1, c1, s1, r2, c2, s2; };
     inline HcSample g_hcTable[kHcSamples];
@@ -409,9 +438,10 @@ namespace Ragebot {
 
     // True when at least rage_hitchance % of the simulated bullets fired at `angles` from
     // `eye` hit the target's hitbox capsules. True (fail open, logged once) when the
-    // getters are unavailable; 0 % in the config = off.
-    inline bool HitChanceOk(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles) {
-        float want = g_cfg.rage_hitchance;
+    // getters are unavailable; 0 % in the config = off. full = test every sample (no early
+    // out) so g_hc is the exact percentage: the shot log uses that.
+    inline bool HitChanceOk(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles, bool full = false) {
+        float want = full ? 100.f : g_cfg.rage_hitchance;
         if (!(want > 0.f)) { g_hc = -1; return true; }
         uintptr_t fSpread = 0, fInacc = 0;
         float spread = 0.f, inacc = 0.f;
@@ -425,6 +455,7 @@ namespace Ragebot {
             return true;
         }
         if (inacc > 1.f) inacc = 1.f;   // FX_FireBullets: min(inaccuracy, 1)
+        g_hcSpread = spread; g_hcInacc = inacc;
         if (!g_hcTableReady) BuildHcTable();
 
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
@@ -476,6 +507,7 @@ namespace Ragebot {
                 const Skeleton::Capsule& c = caps[keep[j]];
                 if (SegSegDist2(eye, end, c.a, c.b) <= c.radius * c.radius) { ++hits; break; }
             }
+            if (full) continue;
             if (hits >= need) break;                          // enough already
             if (hits + (kHcSamples - 1 - k) < need) break;    // can't get there any more
         }
@@ -752,6 +784,13 @@ namespace Ragebot {
                 if (traces > g_maxTraces) g_maxTraces = traces;
                 if (r.found) {
                     Vector3 ang = Aimbot::CalcAngle(eye, r.point);
+                    // recoil: the bullet goes along the sent angles + the punch
+                    Vector3 punch{};
+                    bool havePunch = AimPunch::Get(local, punch);
+                    punch.z = 0.f;
+                    g_punch = punch;
+                    bool rcs = g_cfg.rage_rcs && havePunch;
+                    if (rcs) { ang.x -= punch.x; ang.y -= punch.y; }
                     if (Aimbot::Clamp(ang)) {
                         g_target = r.slot; g_hitbox = r.hitbox; g_point = r.index;
                         g_aimPoint = r.point; g_aimWhen = GetTickCount64();
@@ -763,10 +802,14 @@ namespace Ragebot {
                                 InterlockedIncrement(&g_scopes);
                             }
                         } else if (g_cfg.rage_autofire && !g_pressPrev && CanFire(client_base, weapon)) {
-                            if (HitChanceOk(weapon, r.pawn, eye, ang)) {
+                            Vector3 bullet = ang + punch;   // where the bullet really goes (before spread)
+                            if (HitChanceOk(weapon, r.pawn, eye, bullet)) {
                                 g_pressNow = true;
                                 g_lastShotSlot = r.slot;
                                 InterlockedIncrement(&g_shots);
+                                g_shot = { tick, def, r.slot, r.pawn, r.hitbox, r.index, eye, r.point, ang, punch,
+                                           rcs, g_hc, g_hcSpread, g_hcInacc };
+                                InterlockedIncrement(&g_shotSeq);
                             } else {
                                 InterlockedIncrement(&g_hcHeld);
                             }

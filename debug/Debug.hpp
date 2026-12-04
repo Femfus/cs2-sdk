@@ -145,12 +145,14 @@ namespace Debug {
                   g_cfg.aimbot_enabled ? "on" : "off", g_cfg.aimbot_silent ? " (silent)" : "",
                   (long)Aimbot::g_aimTicks, Aimbot::g_target);
         if (g_cfg.rage_enabled)
-            Log::Info("ragebot target=%d hitbox=%s point=%d traces=%d (max %d) reused=%d hc=%d%% held=%ld scans=%ld shots=%ld scopes=%ld",
+            Log::Info("ragebot target=%d hitbox=%s point=%d traces=%d (max %d) reused=%d hc=%d%% held=%ld scans=%ld shots=%ld scopes=%ld punch=(%.2f %.2f) rcs=%s",
                       Ragebot::g_target,
                       Ragebot::g_hitbox >= 0 && Ragebot::g_hitbox < Ragebot::HbCount ? Ragebot::kHitboxNames[Ragebot::g_hitbox] : "-",
                       Ragebot::g_point, Ragebot::g_traces, Ragebot::g_maxTraces, Ragebot::g_reused,
                       Ragebot::g_hc, (long)Ragebot::g_hcHeld,
-                      (long)Ragebot::g_scans, (long)Ragebot::g_shots, (long)Ragebot::g_scopes);
+                      (long)Ragebot::g_scans, (long)Ragebot::g_shots, (long)Ragebot::g_scopes,
+                      Ragebot::g_punch.x, Ragebot::g_punch.y,
+                      !g_cfg.rage_rcs ? "off" : (AimPunch::Ok() ? "on" : "UNAVAILABLE"));
         Ragebot::g_maxTraces = 0;
         Log::Info("input: %s  focused=%s  lmb=%s (msg presses %u)  delete presses %u",
                   Input::Fallback() ? "polling (no messages yet)" : "messages",

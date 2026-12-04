@@ -203,6 +203,9 @@ namespace Menu {
         ImGui::Checkbox("Autofire", &g_cfg.rage_autofire);
         ImGui::SameLine(0.f, 16.f);
         ImGui::Checkbox("Auto-scope", &g_cfg.rage_autoscope);
+        ImGui::Checkbox("Recoil compensation", &g_cfg.rage_rcs);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Aims against the weapon's recoil (aim punch), so sprays stay on the target.");
         ImGui::SetNextItemWidth(220.f);
         ImGui::SliderFloat("Hit chance", &g_cfg.rage_hitchance, 0.f, 100.f, "%.0f%%");
         if (ImGui::IsItemHovered())
