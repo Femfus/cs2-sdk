@@ -386,8 +386,9 @@ def cmd_status(pid, cmd):
 
 
 # ---- runs ----
-def run_one(line, name, timeout, pid=None):
-    """(passed, failed, env, result file, status) of one run."""
+def run_one(line, name, timeout, pid=None, stab=None):
+    """(passed, failed, env, result file, status) of one run. stab: a list that gets the run's
+    movement stability lines ("[stab] <case>: ... STABLE|UNSTABLE", tests/Script.hpp StabLine)."""
     log = LogReader()
     st = game_state(pid) if pid else None
     request(line)
@@ -402,6 +403,8 @@ def run_one(line, name, timeout, pid=None):
         for l in log.lines():
             if "[test]" in l:
                 print(l)
+                if stab is not None and "[stab]" in l:
+                    stab.append(l[l.index("[stab]"):].strip())
             if ignored in l:
                 return 0, 1, 0, "-", "ignored: another test is running (python tests/run.py --abort)"
             m = done.search(l)
@@ -488,8 +491,9 @@ def main():
 
     results = []
     for r in staged:
-        p, f, e, res, status = run_one(" ".join(r), r[0], timeout, pid)
-        results.append((r, p, f, e, res, status))
+        stab = []
+        p, f, e, res, status = run_one(" ".join(r), r[0], timeout, pid, stab)
+        results.append((r, p, f, e, res, status, stab))
         if status.startswith("timeout"):
             print(status)
             break  # the game is busy with it: the next request would be ignored
@@ -497,7 +501,7 @@ def main():
     print("\n==== summary ====")
     code = 0
     envs = 0
-    for r, p, f, e, res, status in results:
+    for r, p, f, e, res, status, stab in results:
         ok = status == "done" and f == 0
         label = ("ENV" if e else "PASS") if ok else "FAIL"
         print("%-4s %-22s %3d passed %3d failed %3d env  %s" % (label, r[0], p, f, e,
@@ -507,6 +511,8 @@ def main():
             print("     ENV: %d case(s) ended for environment reasons (see the [ENV] lines): not a project failure, not a pass" % e)
         if len(r) > 1:
             print("     params: %s" % " ".join(r[1:]))
+        for l in stab:  # movement stability per case (STABLE / UNSTABLE; an UNSTABLE case fails its stab_stable check)
+            print("     %s" % l)
         if status.startswith("timeout"):
             code = 4
         elif not ok and code == 0:

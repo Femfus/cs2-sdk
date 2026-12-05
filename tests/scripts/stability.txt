@@ -1,0 +1,207 @@
+# Movement stability in percentages (tests/Script.hpp StabCompute / StabVerdict; README "Movement
+# stability"). Knife (250 u/s max), bhop held, W held, $secs s per case in the open arena; samples
+# from the first jump on ($skip). Each case ends with one line
+#   [stab] dir: gain+ 97.8% | jumps kept 100% (9) | model +-2u 99.1% | cv 0.12 | lost 0% | ground 1.2% | drop max 3.1 u/s (air) | dir p95 2.1 | STABLE
+# and checks it: UNSTABLE fails the case (stab_stable), unless an ENV detector fired (then it is retried).
+#   gain+    whole air ticks whose d(speed^2) > 0                         (strafing: >= $gain %)
+#   kept     jumps whose next takeoff keeps >= 98 % of the takeoff speed (>= $kept %)
+#   model    strafed air ticks within 2 u/s of the strafer's own model  (strafing: >= $model %)
+#   lost     jumps grounded 2+ ticks (a lost bhop)                       (strafing: <= $lost %)
+#   drop     the largest one-tick speed loss                            (<= $drop u/s)
+#   dir p95  air heading vs view + keys, 95th percentile                 (strafing: <= $dirp95 deg)
+#   wish p95 one-segment ticks: the velocity change's direction vs the planned wish (<= 5 deg)
+#   ground   % of ticks on the ground; cv: std / mean of d(speed^2) per strafed air tick (<= 1)
+# Cases: none (strafe off), dir (Directional), sub (Subtick $steps), dir_aa / sub_aa (anti-aim jitter
+# $jitter: the base yaw jumps every tick), dir_spin (anti-aim spin $spin deg / tick), dir_turn /
+# sub_turn (the view turns $turn deg every tick: a mouse turn).
+# Run: python tests/run.py scripts/stability.txt [secs=4 steps=8 turn=1.5 jitter=90 spin=20]
+param secs 4
+param skip 60t
+param steps 8
+param turn 1.5
+param jitter 90
+param spin 20
+param gain 95
+param kept 95
+param model 95
+param lost 5
+param drop 20
+param dirp95 10
+param arena 360                # open arena: 360 units clear all around (tests/Arena.hpp; de_nuke inside its overview, without rails: 381 at most)
+param reach 1000
+spot nuke
+setup
+leash 0
+set aa_enabled 0
+set aa_pitch 1
+weapon knife
+arena $arena $reach
+wait 1
+case none strafe off, W held, bhop
+arena $arena $reach
+set strafe_mode 0
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+expect stab_jumps >= 2
+expect stab_kept_pct >= $kept
+expect stab_drop_max <= $drop
+expect stab_stable == 1
+case dir Directional, W held, bhop
+arena $arena $reach
+set strafe_mode 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_kept_pct >= $kept
+expect stab_model_pct >= $model
+expect stab_lost_pct <= $lost
+expect stab_drop_max <= $drop
+expect stab_dir_p95 <= $dirp95
+expect stab_stable == 1
+case sub Subtick $steps steps, W held, bhop
+arena $arena $reach
+set strafe_mode 2
+set strafe_steps $steps
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_kept_pct >= $kept
+expect stab_model_pct >= $model
+expect stab_lost_pct <= $lost
+expect stab_drop_max <= $drop
+expect stab_dir_p95 <= $dirp95
+expect stab_stable == 1
+case dir_aa Directional, anti-aim jitter $jitter
+arena $arena $reach
+set strafe_mode 1
+set aa_yaw 2
+set aa_yaw_offset 0
+set aa_jitter $jitter
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_kept_pct >= $kept
+expect stab_model_pct >= $model
+expect stab_lost_pct <= $lost
+expect stab_drop_max <= $drop
+expect stab_dir_p95 <= $dirp95
+expect stab_stable == 1
+case sub_aa Subtick $steps steps, anti-aim jitter $jitter
+arena $arena $reach
+set strafe_mode 2
+set strafe_steps $steps
+set aa_yaw 2
+set aa_yaw_offset 0
+set aa_jitter $jitter
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_kept_pct >= $kept
+expect stab_model_pct >= $model
+expect stab_lost_pct <= $lost
+expect stab_drop_max <= $drop
+expect stab_dir_p95 <= $dirp95
+expect stab_stable == 1
+case dir_spin Directional, anti-aim spin $spin deg per tick
+arena $arena $reach
+set strafe_mode 1
+set aa_yaw 3
+set aa_spin_speed $spin
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_kept_pct >= $kept
+expect stab_model_pct >= $model
+expect stab_lost_pct <= $lost
+expect stab_drop_max <= $drop
+expect stab_dir_p95 <= $dirp95
+expect stab_stable == 1
+case dir_turn Directional, the view turning $turn deg per tick
+arena $arena $reach
+set strafe_mode 1
+move w
+bhop on
+turn $turn
+wait $skip
+mark
+wait $secs
+turn off
+bhop off
+move off
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_kept_pct >= $kept
+expect stab_model_pct >= $model
+expect stab_lost_pct <= $lost
+expect stab_drop_max <= $drop
+expect stab_dir_p95 <= $dirp95
+expect stab_stable == 1
+case sub_turn Subtick $steps steps, the view turning $turn deg per tick
+arena $arena $reach
+set strafe_mode 2
+set strafe_steps $steps
+move w
+bhop on
+turn $turn
+wait $skip
+mark
+wait $secs
+turn off
+bhop off
+move off
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_kept_pct >= $kept
+expect stab_model_pct >= $model
+expect stab_lost_pct <= $lost
+expect stab_drop_max <= $drop
+expect stab_dir_p95 <= $dirp95
+expect stab_stable == 1

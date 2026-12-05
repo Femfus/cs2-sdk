@@ -24,7 +24,7 @@ namespace Tests { namespace Script {
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
         VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint,
-        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VCount
+        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -61,6 +61,7 @@ namespace Tests { namespace Script {
         { "expect_agree", "expect_agree <max disagreeing shots> (predicted hit/miss == the server's, per shot)" },
         { "arena",        "arena [radius 64..4000, default 600] [reach along its open direction] | arena off (an open flat floor, re-centred while moving; tests/Arena.hpp)" },
         { "mate",         "mate <dist> [side] (a team-mate bot, added if there is none, put dist units in front of the spot)" },
+        { "turn",         "turn <deg per tick, -45..45> | turn off (the view yaw turns every tick: setang)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -123,6 +124,9 @@ namespace Tests { namespace Script {
         "strafe_pool_min", "strafe_pool_max", "strafe_pool_avg", "strafe_pool_gap", "dv2_air_avg", "dv2_air_min", "dv2_air_n",
         "air_dir_err_avg", "air_dir_err_max", "strafe_model_err_max", "jumps", "jump_gain_avg", "jump_gain_min", "jump_capped",
         "takeoff_speed_last", "ground_ticks_max", "ground_ticks_avg", "gate_fail", "strafe_starved", "strafe_yields",
+        // movement stability (tests/Script.hpp StabCompute / StabVerdict; tests/scripts/stability.txt)
+        "stab_gain_pct", "stab_kept_pct", "stab_model_pct", "stab_cv", "stab_lost_pct", "stab_ground_pct", "stab_drop_max",
+        "stab_dir_p95", "stab_wish_p95", "stab_wish_max", "stab_wish_n", "stab_jumps", "stab_stable", "strafe_yaw_ref",
         // velocity graph (features/VelocityGraph.hpp; tests/scripts/velgraph.txt)
         "vg_samples", "vg_matched", "vg_speed_err_max", "vg_jumps", "vg_jumps_diff", "vg_lost_bhops", "vg_strafed",
         "vg_landed", "vg_gain_avg", "vg_gain_min", "vg_cut", "vg_vmax",
@@ -343,6 +347,9 @@ namespace Tests { namespace Script {
                     if (reach > out.need) out.need = reach;
                     return true;
                 }
+                case VTurn:
+                    if (n != 1) return usage();
+                    return a[1] == "off" || (Num(a[1], d) && d >= -45.0 && d <= 45.0) ? true : usage();
                 case VMate: {
                     double side = 0.0;
                     if (n < 1 || n > 2 || !Num(a[1], d) || d < 0.f || d > 4000.f || (n == 2 && !Num(a[2], side))) return usage();

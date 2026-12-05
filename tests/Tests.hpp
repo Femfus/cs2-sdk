@@ -261,12 +261,16 @@ namespace Tests {
     inline int      g_condJumpTill = -1;
     inline uint64_t g_condPrev = 0, g_condRel = 0;             // held last tick / let go (released a few ticks)
     inline int      g_condRelTick = -1;
+    inline float    g_condTurn = 0.f;                          // "turn": view yaw degrees per tick (setang)
+    inline bool     g_condTurnInit = false;
+    inline float    g_condTurnYaw = 0.f, g_condTurnPitch = 0.f;
 
     inline void CondReset() {
         g_condKeys = 0; g_condFwd = g_condLeft = 0.f;
         g_condCrouch = g_condWalk = g_condBhop = g_condCircle = false;
         g_condStrafe = 0; g_condStrafeT0 = -1; g_condJumpEvery = 0; g_condJumpT0 = -1;
         g_condJumpReq = false; g_condJumpTill = -1; g_condPrev = g_condRel = 0; g_condRelTick = -1;
+        g_condTurn = 0.f; g_condTurnInit = false;
     }
 
     // A held / let-go key the way the game writes it (SetHeld: bits + a subtick step), but
@@ -429,6 +433,7 @@ namespace Tests {
         CondReset();
         ForceStopReset();
         Movement::g_testHold = false;
+        Movement::g_testYawRef = 0;
         ShotLog::g_enabled = false;
         ShotLog::g_noSpread = false;
         ServerLog::Disable();                    // server truth ("truth on") ends with the run

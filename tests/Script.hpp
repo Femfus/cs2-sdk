@@ -84,6 +84,7 @@ namespace Tests { namespace Script {
         // open arena: re-centres in this case; env = given up for environment reasons (ENV, not FAIL)
         int arenaResets = 0;
         bool env = false;
+        bool stabFrozen = false;            // the stability numbers taken at "bhop off" / the first expect of the case (StabFreeze)
         int speedDrops = 0;                 // verbose: one-tick speed losses logged (SampleStrafe)
         // auto-strafe (Movement::Strafe): sampled on the tick after a strafed tick, and per
         // jump (a takeoff: ground -> air, or straight out of the air when the bhop jumped at
@@ -124,7 +125,22 @@ namespace Tests { namespace Script {
             int vgCut = 0;
             struct VgJump { int tick; float from, to; bool cut; float x, y; };
             std::vector<VgJump> vgLog;      // each landed jump the graph saw (verbose=1 prints them)
+            // stability (the [stab] line at the case end, stab_* metrics; StabVerdict)
+            int sampN = 0, groundTicks = 0;         // sampled ticks, grounded ones
+            int airN = 0, airPos = 0;               // whole air ticks, those with d(v^2) > 0
+            int modelN = 0, modelOk = 0;            // strafed whole air ticks, within kStabModelTol of the plan's speed
+            double dv2Sq = 0.0;                     // sum of d(v^2)^2 over the strafed whole air ticks (dv2N / dv2Sum: the cv)
+            int keptN = 0, keptOk = 0, lostN = 0;   // measured jumps, kept >= kStabKeepRatio of the takeoff speed, grounded 2+ ticks
+            float dropMax = 0.f; int dropKind = -1; // the largest one-tick speed loss (0 air, 1 takeoff, 2 ground / landing)
+            int capDrops = 0;                       // takeoffs the game scaled down to its bhop cap (not counted as drops)
+            // whole air ticks without gain, by the strafer's reason for the tick before (Movement::g_strafeWhy)
+            static constexpr int kWhyMax = 8;
+            const char* whyName[kWhyMax] = {}; int whyN[kWhyMax] = {};
+            std::vector<float> adirVals;            // air heading errors (dir p95)
+            std::vector<float> wishVals;            // one-segment ticks: velocity change direction vs the plan's wish (deg)
+            float prevVx = 0.f, prevVy = 0.f;
         } st;
+        StrafeRun stabSt;                   // st as it was when frozen (stabFrozen)
     };
     inline void StrafeBaseline(CaseRun& c) {
         c.st = {};
@@ -248,6 +264,86 @@ namespace Tests { namespace Script {
         size_t k = (size_t)ceil(0.95 * (double)v.size());
         return v[k ? k - 1 : 0];
     }
+    // ---- movement stability (the [stab] line, stab_* metrics; tests/scripts/stability.txt) ----
+    // Thresholds of the STABLE / UNSTABLE verdict. Every case with jumps: jumps kept (next takeoff
+    // >= 98 % of the takeoff speed) and the largest one-tick speed loss; with the auto-strafe on
+    // also: air ticks that gain, ticks within 2 u/s of the strafer's own model, lost bhops
+    // (grounded 2+ ticks), the heading error p95, the gain's coefficient of variation, and on
+    // one-segment ticks the velocity change's direction vs the planned wish.
+    constexpr float kStabKeepRatio = 0.98f;   // a jump "kept": next takeoff >= this x the takeoff speed
+    constexpr float kStabModelTol  = 2.f;     // u/s: "model +-2u"
+    constexpr double kStabMinGain  = 95.0;    // % of whole air ticks with d(v^2) > 0 (strafing)
+    constexpr double kStabMinKept  = 95.0;    // % of jumps kept
+    constexpr double kStabMinModel = 95.0;    // % of strafed air ticks within kStabModelTol
+    constexpr double kStabMaxLost  = 5.0;     // % of jumps grounded 2+ ticks (strafing)
+    constexpr double kStabMaxDrop  = 20.0;    // u/s: the largest one-tick speed loss
+    constexpr double kStabMaxDirP95 = 10.0;   // deg: air heading error p95 (strafing)
+    constexpr double kStabMaxCv    = 1.0;     // std / mean of d(v^2) per strafed air tick
+    constexpr double kStabMaxWishP95 = 5.0;   // deg: one-segment ticks, velocity change vs the wish
+    constexpr int    kStabMinJumps = 2;
+
+    struct StabNums {
+        double gain = -1.0, kept = -1.0, model = -1.0, cv = -1.0, lost = -1.0, ground = -1.0, drop = 0.0;
+        double dirP95 = -1.0, wishP95 = -1.0, wishMax = -1.0;
+        int jumps = 0, strafeTicks = 0, wishN = 0, dropKind = -1;
+    };
+    // The stability numbers stop at "bhop off" or the case's first expect (whichever comes first):
+    // the ticks after them (the last landing without a jump, standing) are not the movement under test.
+    inline void StabFreeze(CaseRun& c) { if (!c.stabFrozen) { c.stabSt = c.st; c.stabFrozen = true; } }
+    inline const CaseRun::StrafeRun& StabSt(const CaseRun& c) { return c.stabFrozen ? c.stabSt : c.st; }
+    inline StabNums StabCompute(const CaseRun::StrafeRun& st) {
+        StabNums x;
+        auto pct = [](int a, int n) { return n > 0 ? 100.0 * a / n : -1.0; };
+        x.gain = pct(st.airPos, st.airN);
+        x.kept = pct(st.keptOk, st.keptN);
+        x.model = pct(st.modelOk, st.modelN);
+        x.lost = pct(st.lostN, st.keptN);
+        x.ground = pct(st.groundTicks, st.sampN);
+        x.drop = st.dropMax; x.dropKind = st.dropKind;
+        x.jumps = st.keptN; x.strafeTicks = st.ticks;
+        if (st.dv2N > 1) {
+            double m = st.dv2Sum / st.dv2N, var = st.dv2Sq / st.dv2N - m * m;
+            x.cv = m > 0.0 ? sqrt(var > 0.0 ? var : 0.0) / m : -1.0;
+        }
+        if (!st.adirVals.empty()) { std::vector<float> v = st.adirVals; x.dirP95 = P95(v); }
+        if (!st.wishVals.empty()) {
+            std::vector<float> v = st.wishVals; x.wishP95 = P95(v); x.wishMax = v.back(); x.wishN = (int)v.size();
+        }
+        return x;
+    }
+    // STABLE (true) or UNSTABLE with the reasons in `why`.
+    inline bool StabVerdict(const StabNums& x, std::string& why) {
+        char b[96];
+        auto bad = [&](const char* fmt, double v, double lim) { snprintf(b, sizeof(b), fmt, v, lim); if (!why.empty()) why += ", "; why += b; };
+        if (x.jumps < kStabMinJumps) bad("%.0f jumps measured < %.0f", x.jumps, kStabMinJumps);
+        else {
+            if (x.kept < kStabMinKept) bad("jumps kept %.1f%% < %.0f%%", x.kept, kStabMinKept);
+        }
+        if (x.drop > kStabMaxDrop) bad("drop %.1f u/s > %.0f", x.drop, kStabMaxDrop);
+        if (x.strafeTicks > 0) {
+            if (x.gain < kStabMinGain) bad("gain+ %.1f%% < %.0f%%", x.gain, kStabMinGain);
+            if (x.model < kStabMinModel) bad("model %.1f%% < %.0f%%", x.model, kStabMinModel);
+            if (x.jumps >= kStabMinJumps && x.lost > kStabMaxLost) bad("lost %.1f%% > %.0f%%", x.lost, kStabMaxLost);
+            if (x.dirP95 > kStabMaxDirP95) bad("dir p95 %.1f > %.0f deg", x.dirP95, kStabMaxDirP95);
+            if (x.cv > kStabMaxCv || x.cv < 0.0) bad("cv %.2f > %.2f", x.cv, kStabMaxCv);
+            if (x.wishN >= 10 && x.wishP95 > kStabMaxWishP95) bad("wish p95 %.1f > %.0f deg", x.wishP95, kStabMaxWishP95);
+        }
+        return why.empty();
+    }
+    inline std::string StabLine(const CaseRun& c) {
+        StabNums x = StabCompute(StabSt(c));
+        std::string why;
+        bool ok = StabVerdict(x, why);
+        static const char* kKind[] = { "air", "takeoff", "ground" };
+        char b[640];
+        int o = snprintf(b, sizeof(b), "[stab] %s: gain+ %.1f%% | jumps kept %.0f%% (%d) | model +-2u %.1f%% | cv %.2f | lost %.0f%% | ground %.1f%% | drop max %.1f u/s (%s) | dir p95 %.1f",
+                         c.name.c_str(), x.gain, x.kept, x.jumps, x.model, x.cv, x.lost, x.ground, x.drop,
+                         x.dropKind >= 0 && x.dropKind <= 2 ? kKind[x.dropKind] : "-", x.dirP95);
+        if (x.wishN > 0 && o > 0 && o < (int)sizeof(b)) o += snprintf(b + o, sizeof(b) - o, " | wish p95 %.1f max %.1f (%d)", x.wishP95, x.wishMax, x.wishN);
+        if (o > 0 && o < (int)sizeof(b)) snprintf(b + o, sizeof(b) - o, " | %s%s%s%s", ok ? "STABLE" : "UNSTABLE", ok ? "" : " (", why.c_str(), ok ? "" : ")");
+        return b;
+    }
+
     inline Stats Compute(const State& S) {
         Stats x;
         int count = ShotLog::g_count, start = S.cur.logStart <= count ? S.cur.logStart : count;
@@ -428,6 +524,7 @@ namespace Tests { namespace Script {
         else if (m == "chams_textures_ok") v = Chams::g_texturesOk.load();
         else if (m == "chams_tex_check") v = Chams::g_texCheck.load() ? 1.0 : 0.0;
         else if (m == "chams_test_missing") v = Chams::g_testMissing.load();
+        else if (m == "strafe_yaw_ref") v = Movement::g_testYawRef;
         else return false;
         return true;
     }
@@ -504,6 +601,24 @@ namespace Tests { namespace Script {
         else if (m == "gate_fail") v = Movement::g_strafeGateFails - c.st.gate0;
         else if (m == "strafe_starved") v = Movement::g_strafeStarved - c.st.starved0;
         else if (m == "strafe_yields") v = Movement::g_strafeYields - c.st.yields0;
+        // stability (StabCompute; -1 = no such tick / jump)
+        else if (m.compare(0, 5, "stab_") == 0) {
+            StabNums sx = StabCompute(StabSt(c));
+            if (m == "stab_gain_pct") v = sx.gain;
+            else if (m == "stab_kept_pct") v = sx.kept;
+            else if (m == "stab_model_pct") v = sx.model;
+            else if (m == "stab_cv") v = sx.cv;
+            else if (m == "stab_lost_pct") v = sx.lost;
+            else if (m == "stab_ground_pct") v = sx.ground;
+            else if (m == "stab_drop_max") v = sx.drop;
+            else if (m == "stab_dir_p95") v = sx.dirP95;
+            else if (m == "stab_wish_p95") v = sx.wishP95;
+            else if (m == "stab_wish_max") v = sx.wishMax;
+            else if (m == "stab_wish_n") v = sx.wishN;
+            else if (m == "stab_jumps") v = sx.jumps;
+            else if (m == "stab_stable") { std::string why; v = StabVerdict(sx, why) ? 1.0 : 0.0; }
+            else return false;
+        }
         // velocity graph (-1 / -9999 = no sample / landed jump)
         else if (m == "vg_samples") v = VelocityGraph::g_samples.load() - c.st.vgSamples0;
         else if (m == "vg_matched") v = c.st.vgN;
@@ -700,6 +815,7 @@ namespace Tests { namespace Script {
         if (g_condJumpEvery) add("jump/" + std::to_string(g_condJumpEvery) + "t");
         if (g_condStrafe) add("strafe " + std::to_string(g_condStrafe) + "t");
         if (g_condCircle) add("circle");
+        if (g_condTurn != 0.f) { char t[32]; snprintf(t, sizeof(t), "turn %.1f/t", g_condTurn); add(t); }
         if (S.botMoves)   add("bot walks");
         if (S.mimic)      add("bot mimics");
         if (o.empty()) o = "standing";
@@ -769,6 +885,18 @@ namespace Tests { namespace Script {
                           j[i].capped ? " [at the takeoff cap: left out of jump_gain_*]" : "");
             }
         }
+        // stability verdict of a movement case (a case with jumps or strafed ticks)
+        if (!S.cur.env && (S.cur.st.jumps > 0 || S.cur.st.ticks > 0)) {
+            std::string sl = StabLine(S.cur);
+            r.Out("%s", sl.c_str());
+            const CaseRun::StrafeRun& fs = StabSt(S.cur);
+            std::string why;
+            for (int i = 0; i < CaseRun::StrafeRun::kWhyMax && fs.whyName[i]; ++i) {
+                char b[64]; snprintf(b, sizeof(b), "%s%s %d", why.empty() ? "" : ", ", fs.whyName[i], fs.whyN[i]); why += b;
+            }
+            r.Out("  %s stability: %d whole air ticks, %d without gain (by the strafer's reason the tick before: %s); %d takeoff(s) scaled to the game's bhop cap",
+                  S.cur.name.c_str(), fs.airN, fs.airN - fs.airPos, why.empty() ? "-" : why.c_str(), fs.capDrops);
+        }
         std::string line = Summary(S);
         S.table.push_back(line);
         r.Out("%s", line.c_str());
@@ -810,6 +938,25 @@ namespace Tests { namespace Script {
         bool airBefore = c.prevGround == 0;
         bool takeoff = (c.prevGround == 1 && !gr) || (s.havePrev && airBefore && !gr && vel.z - s.prevVz > 150.f);
         bool strafed = Movement::g_strafeApplied == r.tick - 1;
+        bool wholeAir = airBefore && !gr && !takeoff && s.havePrev;   // no landing / takeoff in it
+        ++s.sampN;
+        if (gr) ++s.groundTicks;
+        if (wholeAir) {
+            ++s.airN;
+            if (sp * sp - s.prevSp * s.prevSp > 0.f) ++s.airPos;
+            else {   // no gain: by the reason the strafer gave for the tick before ("air" = it planned)
+                const char* why = Movement::g_strafeWhy ? Movement::g_strafeWhy : "-";
+                for (int i = 0; i < CaseRun::StrafeRun::kWhyMax; ++i)
+                    if (!s.whyName[i] || !strcmp(s.whyName[i], why)) { s.whyName[i] = why; ++s.whyN[i]; break; }
+            }
+        }
+        if (s.havePrev && s.prevSp > sp) {
+            // a takeoff scaled down to the game's bhop cap (knife: 286 u/s, with the air speed peak
+            // above it) is the game's rule, not a loss of the strafer / bhop: counted apart
+            bool cap = takeoff && s.airPeak > sp + 1.f && sp >= 0.98f * fmaxf(s.takeoffMax, sp);
+            if (cap) ++s.capDrops;
+            else if (s.prevSp - sp > s.dropMax) { s.dropMax = s.prevSp - sp; s.dropKind = takeoff ? 1 : ((gr || !airBefore) ? 2 : 0); }
+        }
         if (gr) ++s.groundRun;
         else if (!takeoff) s.airPeak = fmaxf(s.airPeak, sp);
         if (takeoff) {
@@ -823,6 +970,9 @@ namespace Tests { namespace Script {
                 bool cap = s.airPeak > sp + 1.f && sp >= s.takeoffMax - 0.1f && fabsf(g) < 0.5f;
                 if (cap) { ++s.capJumps; s.capMin = fminf(s.capMin, g); }
                 else { s.gainSum += g; s.gainMin = fminf(s.gainMin, g); ++s.gainN; }
+                ++s.keptN;
+                if (sp >= kStabKeepRatio * s.takeoffSp) ++s.keptOk;
+                if (s.groundRun >= 2) ++s.lostN;
                 s.groundSum += s.groundRun; s.groundMax = s.groundRun > s.groundMax ? s.groundRun : s.groundMax; ++s.groundN;
                 if (s.jumpLog.size() < 512) s.jumpLog.push_back({ s.jumps, s.takeoffTick, s.takeoffTick - lastReset, s.groundRun, s.takeoffSp, sp, s.airPeak, cap, s.takeoffX, s.takeoffY });
             }
@@ -850,8 +1000,16 @@ namespace Tests { namespace Script {
             // a whole air tick (no landing / takeoff in it): its gain and the model's error
             if (airBefore && !gr && !takeoff && s.havePrev) {
                 float d = sp * sp - s.prevSp * s.prevSp;
-                s.dv2Sum += d; s.dv2Min = fminf(s.dv2Min, d); ++s.dv2N;
-                s.modelErrMax = fmaxf(s.modelErrMax, fabsf(sp - Movement::g_strafePredSpeed));
+                s.dv2Sum += d; s.dv2Min = fminf(s.dv2Min, d); ++s.dv2N; s.dv2Sq += (double)d * d;
+                float me = fabsf(sp - Movement::g_strafePredSpeed);
+                s.modelErrMax = fmaxf(s.modelErrMax, me);
+                ++s.modelN; if (me <= kStabModelTol) ++s.modelOk;
+                // one segment: the velocity change points along the wish direction the segment moved
+                // with (air acceleration only adds along it), so its angle shows which yaw the server
+                // used for the step (engine/UserCmd.hpp ApplyYawPlan: the running yaw's reference)
+                float dvx = vel.x - s.prevVx, dvy = vel.y - s.prevVy;
+                if (Movement::g_strafeSegs == 1 && dvx * dvx + dvy * dvy > 1.f && s.wishVals.size() < 4096)
+                    s.wishVals.push_back(fabsf(AntiAim::Normalize(atan2f(dvy, dvx) / 0.017453292f - Movement::g_strafePlanWish)));
             }
             // heading vs the wish direction (the held keys relative to the real view yaw, none:
             // the view), not while strafe / circle turn the keys
@@ -861,6 +1019,7 @@ namespace Tests { namespace Script {
                 float intent = ViewAngles(r.client).y + (Movement::KeyDir(g_condKeys, f, l, ang) ? ang : 0.f);
                 float e = fabsf(AntiAim::Normalize(atan2f(vel.y, vel.x) / kRad - intent));
                 ++s.adirN; s.adirSum += e; s.adirMax = fmaxf(s.adirMax, e);
+                if (s.adirVals.size() < 8192) s.adirVals.push_back(e);
             }
         }
         // verbose: a tick that lost > 20 u/s of 2D speed (a collision or a landing penalty), logged
@@ -871,7 +1030,7 @@ namespace Tests { namespace Script {
             r.Out("  %s: speed %.1f -> %.1f u/s in one tick at (%.0f %.0f %.0f), %s -> %s, vz %.1f -> %.1f, strafed %d",
                   c.name.c_str(), s.prevSp, sp, o.x, o.y, o.z, airBefore ? "air" : "ground", gr ? "ground" : "air", s.prevVz, vel.z, strafed ? 1 : 0);
         }
-        s.prevSp = sp; s.prevVz = vel.z; s.havePrev = true;
+        s.prevSp = sp; s.prevVz = vel.z; s.havePrev = true; s.prevVx = vel.x; s.prevVy = vel.y;
         // velocity graph: last tick's sample vs the speed read then; each landed jump's gain
         float gs = 0.f;
         if (s.vgTick >= 0 && s.vgTick == r.tick - 1 && VelocityGraph::SampleAt(s.vgTick, gs)) {
@@ -1141,6 +1300,11 @@ namespace Tests { namespace Script {
         }
         S.prevSp = sp; S.prevGr = gr;
         Vector3 o = GetAbsOrigin(r.local);
+        if (g_condTurn != 0.f) {                  // the view turning every tick (a mouse turn), through setang
+            if (!g_condTurnInit) { Vector3 va = ViewAngles(r.client); g_condTurnYaw = va.y; g_condTurnPitch = va.x; g_condTurnInit = true; }
+            g_condTurnYaw = AntiAim::Normalize(g_condTurnYaw + g_condTurn);
+            Console::ExecF("setang %.3f %.3f 0", g_condTurnPitch, g_condTurnYaw);
+        }
         if (g_condCircle && (r.tick % 4) == 0) {  // strafing left around the bot, facing it
             uintptr_t pawn = 0;
             if (EnemySlot(r.local, pawn)) {
@@ -1190,6 +1354,7 @@ namespace Tests { namespace Script {
         case VJump:   if (n >= 1) Exec(r, S, in); return;                                     // not a single "jump"
         case VStrafe: case VCircle: if (in.a[1] == "on" || in.a[1] == "off") Exec(r, S, in); return;
         case VArena:  if (n == 1 && in.a[1] == "off") Exec(r, S, in); return;
+        case VTurn:   Exec(r, S, in); return;
         case VMove:
             if (in.a[1] == "off") { Exec(r, S, in); return; }
             if (n == 1) {
@@ -1703,6 +1868,11 @@ namespace Tests { namespace Script {
 
         case VSet: {
             std::string err, v;
+            if (a[1] == "strafe_yaw_ref") {   // test hook, not a setting: the running step yaw starts from this command's base yaw (0) or the previous command's (1)
+                Movement::g_testYawRef = atoi(in.tail2.c_str());
+                r.Out("set strafe_yaw_ref = %d (test hook)", Movement::g_testYawRef);
+                return Next;
+            }
             if (a[1] == "chams_test_missing") {   // test hook, not a setting: the chams overlay draws a material with a missing texture (1; 2 with a fallback)
                 Chams::g_testMissing = atoi(in.tail2.c_str());
                 r.Out("set chams_test_missing = %d (test hook)", Chams::g_testMissing.load());
@@ -1897,6 +2067,7 @@ namespace Tests { namespace Script {
         case VWalk:   g_condWalk = OnOff(a[1]);   RefreshCase(S); return Next;
         case VBhop:
             g_condBhop = OnOff(a[1]);
+            if (!g_condBhop && S.cur.idx >= 0) StabFreeze(S.cur);
             g_cfg.bhop_enabled = g_condBhop;          // Movement's bhop, its key "held" (g_testHold)
             Movement::g_testHold = g_condBhop;
             RefreshCase(S);
@@ -2037,9 +2208,16 @@ namespace Tests { namespace Script {
 
         case VArena: return ArenaStep(r, S, in);
 
+        case VTurn:
+            g_condTurn = a[1] == "off" ? 0.f : (float)atof(a[1].c_str());
+            g_condTurnInit = false;
+            RefreshCase(S);
+            return Next;
+
         case VExpect: {
             double v = 0.0, x = 0.0;
             Num(a[3], x);
+            if (S.cur.idx >= 0) StabFreeze(S.cur);
             if (!Metric(S, r, a[1], v)) return r.Failf("metric %s unavailable", a[1].c_str());
             r.AddCheck(Compare(v, a[2], x), "%s: %s = %g (%s %g) [line %d]", S.cur.name.c_str(), a[1].c_str(), v, a[2].c_str(), x, in.line);
             return Next;
@@ -2218,9 +2396,14 @@ namespace Tests { namespace Script {
         auto S = std::make_shared<State>();
         S->file = name;
         Chams::g_testMissing = 0;   // test hook: off unless the script sets it
+        Movement::g_testYawRef = 0; // test hook: this command's base yaw unless the script sets it
         std::string err;
         SetCheck check = [](const std::string& field, const std::string& value, std::string& e) {
             Config c = g_cfg;
+            if (field == "strafe_yaw_ref") {   // test hook (VSet)
+                if (value == "0" || value == "1") return true;
+                e = "strafe_yaw_ref takes 0 or 1"; return false;
+            }
             if (field == "chams_test_missing") {   // test hook (VSet)
                 if (value == "0" || value == "1" || value == "2") return true;
                 e = "chams_test_missing takes 0, 1 or 2"; return false;

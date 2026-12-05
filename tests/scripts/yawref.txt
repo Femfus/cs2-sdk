@@ -1,0 +1,155 @@
+# Which yaw the server's running sum of subtick step yaw deltas starts from (engine/UserCmd.hpp
+# ApplyYawPlan; features/Movement.hpp g_testYawRef). Directional auto-strafe (one segment per tick:
+# the velocity change of a tick points along the wish direction the step's angles gave), knife,
+# bhop + W, in the open arena, with the base yaw changing between commands:
+#   jitter: anti-aim jitter $jitter (the base yaw jumps $jitter deg every tick)
+#   spin:   anti-aim spin $spin deg per tick
+#   turn:   no anti-aim, the view turning $turn deg per tick (setang: a mouse turn)
+# each with test hook strafe_yaw_ref 0 (the deltas count from THIS command's base yaw: what the
+# strafer sends) and, as a control, 1 (from the previous sent command's base yaw). The wrong
+# reference is off by the base yaw's change per tick, so the wish direction measured from the
+# velocity change (stab_wish_p95) tells them apart.
+# Measured 2026-12-05 (de_nuke arena): reference 0: wish p95 0.06 deg in all three, model error
+# <= 0.27 u/s; reference 1: 90.0 (jitter 90), 20.4 (spin 20), 3.05 (turn 3) deg off, gain collapses
+# with jitter (d(v^2) -115 a tick). So the server counts from this command's base angles (model A);
+# the "previous command" reading (review finding 3) does not hold.
+# Run: python tests/run.py scripts/yawref.txt [secs=3 jitter=90 spin=20 turn=3]
+param secs 3
+param skip 60t
+param jitter 90
+param spin 20
+param turn 3
+param jitter_off 72            # reference 1: at least this far off (0.8 x jitter)
+param spin_off 16              # 0.8 x spin
+param turn_off 1.8             # 0.6 x turn (setang lands a tick late now and then)
+param arena 360
+param reach 1000
+spot nuke
+setup
+leash 0
+set aa_enabled 0
+set aa_pitch 1
+weapon knife
+arena $arena $reach
+wait 1
+case jitter_ref0 anti-aim jitter $jitter, step yaw from reference 0
+arena $arena $reach
+set strafe_yaw_ref 0
+set strafe_mode 1
+set aa_yaw 2
+set aa_yaw_offset 0
+set aa_jitter $jitter
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_wish_n >= 50
+expect stab_wish_p95 <= 2
+expect strafe_model_err_max <= 2
+expect dv2_air_avg >= 300
+expect air_dir_err_avg <= 5
+case spin_ref0 anti-aim spin $spin, step yaw from reference 0
+arena $arena $reach
+set strafe_yaw_ref 0
+set strafe_mode 1
+set aa_yaw 3
+set aa_spin_speed $spin
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_wish_n >= 50
+expect stab_wish_p95 <= 2
+expect strafe_model_err_max <= 2
+expect dv2_air_avg >= 300
+expect air_dir_err_avg <= 6
+case turn_ref0 the view turning $turn deg per tick, step yaw from reference 0
+arena $arena $reach
+set strafe_yaw_ref 0
+set strafe_mode 1
+move w
+bhop on
+turn $turn
+wait $skip
+mark
+wait $secs
+turn off
+bhop off
+move off
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_wish_n >= 50
+expect stab_wish_p95 <= 2
+expect strafe_model_err_max <= 2
+expect dv2_air_avg >= 300
+case jitter_ref1 anti-aim jitter $jitter (control), step yaw from reference 1
+arena $arena $reach
+set strafe_yaw_ref 1
+set strafe_mode 1
+set aa_yaw 2
+set aa_yaw_offset 0
+set aa_jitter $jitter
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_wish_n >= 50
+expect stab_wish_p95 >= $jitter_off
+case spin_ref1 anti-aim spin $spin (control), step yaw from reference 1
+arena $arena $reach
+set strafe_yaw_ref 1
+set strafe_mode 1
+set aa_yaw 3
+set aa_spin_speed $spin
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_wish_n >= 50
+expect stab_wish_p95 >= $spin_off
+case turn_ref1 the view turning $turn deg per tick (control), step yaw from reference 1
+arena $arena $reach
+set strafe_yaw_ref 1
+set strafe_mode 1
+move w
+bhop on
+turn $turn
+wait $skip
+mark
+wait $secs
+turn off
+bhop off
+move off
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_wish_n >= 50
+expect stab_wish_p95 >= $turn_off
+set strafe_yaw_ref 0

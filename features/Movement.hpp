@@ -330,6 +330,13 @@ namespace Movement {
     inline int           g_strafePool   = 0;    // spare objects for the last applied plan (freeAfter)
     inline int           g_strafeWant   = 0;     // segments it wanted then
     inline bool          g_strafeCapped = false; // the last applied plan was pool-capped
+    inline float         g_strafePlanWish = 0.f; // world yaw of the last segment's wish direction (tests: measured vs the velocity change)
+    // Tests (tests/Script.hpp test hook "strafe_yaw_ref"): which yaw the server's running sum
+    // of step yaw deltas starts from. 0: this command's base yaw; 1: the previous sent command's.
+    inline int           g_testYawRef = 0;
+    inline int           g_sBaseTick = -1;          // tick of g_sBaseYaw
+    inline float         g_sBaseYaw = 0.f;          // base yaw at the last call (what the command is sent with: nothing after us changes it)
+    inline float         g_sPrevBaseYaw = NAN;      // the previous tick's sent base yaw (NaN: unknown)
 
     // The plan for n segments from the tick-start state (pure: the same n gives the same plan
     // on every call of the tick). Returns the predicted velocity after the tick.
@@ -440,6 +447,12 @@ namespace Movement {
     template<typename VmaxFn>
     inline void Strafe(TickContext& ctx, bool rageOwns, float fric, VmaxFn&& vmaxFn) {
         if (ctx.tick < 0) return;
+        {   // the base yaw this call's command goes out with (anti-aim ran before us), and the last tick's
+            Vector3 va{};
+            bool have = ctx.cmd.ViewAngles(va);
+            if (ctx.tick != g_sBaseTick) g_sPrevBaseYaw = g_sBaseTick == ctx.tick - 1 ? g_sBaseYaw : NAN;
+            if (have) { g_sBaseYaw = va.y; g_sBaseTick = ctx.tick; }
+        }
         if (ctx.tick != g_sTick) {
             g_sTick = ctx.tick;
             StrafeDecide(ctx, vmaxFn);
@@ -486,7 +499,7 @@ namespace Movement {
         int added = -1;
         for (; n >= 1 && added < 0; --n) {
             PlanStrafe(n, p, vx, vy);
-            added = cmd.ApplyYawPlan(p, kStrafeMaxTotal);
+            added = cmd.ApplyYawPlan(p, kStrafeMaxTotal, g_testYawRef == 1 ? g_sPrevBaseYaw : NAN);
             if (added >= 0) break;
         }
         if (added < 0) { g_strafeWhy = "no steps"; StrafeSkip(ctx.tick, g_strafeStarved); return; }
@@ -507,6 +520,7 @@ namespace Movement {
         if (total > g_strafeTotalMax) g_strafeTotalMax = total;
         g_strafePredSpeed = sqrtf(vx * vx + vy * vy);
         g_strafePredGain  = vx * vx + vy * vy - (g_sVx * g_sVx + g_sVy * g_sVy);
+        g_strafePlanWish  = AntiAim::Normalize(p.yaw[p.n - 1] + g_sKeyAng);
         g_strafeWhy = n < want ? "air (capped)" : "air";
     }
 }

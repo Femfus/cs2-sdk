@@ -531,8 +531,9 @@ namespace UserCmd {
         // Applies the plan: every step's angle delta (mouse deltas replaced), angle-only steps
         // at the segment ends (none where a kept step already ends a segment), all in time
         // order. Nothing is changed unless the whole plan fits: kept + added <= maxTotal and
-        // enough objects. Returns the angle steps added, or -1.
-        inline int ApplyYawPlan(CBaseUserCmdPB* base, const YawPlan& p, int maxTotal) {
+        // enough objects. Returns the angle steps added, or -1. refYaw: the yaw the running sum
+        // starts from (NaN: this command's base yaw).
+        inline int ApplyYawPlan(CBaseUserCmdPB* base, const YawPlan& p, int maxTotal, float refYaw = NAN) {
             auto& f = base->subtick_moves;
             auto* rep = f.rep;
             int n = f.current_size;
@@ -580,7 +581,7 @@ namespace UserCmd {
             f.current_size = live;
 
             // running yaw: base + the deltas so far; each step's delta makes it the plan's yaw
-            float cur = base->viewangles->y;
+            float cur = std::isfinite(refYaw) ? refYaw : base->viewangles->y;
             for (int i = 0; i < live; ++i) {
                 CSubtickMoveStep* st = out[i];
                 float want = PlanYawAt(p, st->when);
@@ -941,13 +942,13 @@ namespace UserCmd {
             } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
         // Raw::ApplyYawPlan: angle steps added, -1 if the plan did not fit (nothing changed).
-        int ApplyYawPlan(const YawPlan& p, int maxTotal) {
+        int ApplyYawPlan(const YawPlan& p, int maxTotal, float refYaw = NAN) {
             if (!cmd) return -1;
             __try {
                 CBaseUserCmdPB* base = Raw::Base(C());
                 if (!base) return -1;
                 Touch();
-                return Raw::ApplyYawPlan(base, p, maxTotal);
+                return Raw::ApplyYawPlan(base, p, maxTotal, refYaw);
             } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
         }
         // Live steps now, and whether they pass the local copy of the server's check.
