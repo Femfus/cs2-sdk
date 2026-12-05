@@ -30,6 +30,7 @@ namespace ConfigIO {
     X(glow_enabled) X(glow_team) X(glow_col_enemy) X(glow_col_team) X(glow_range)               \
     X(chams_enabled) X(chams_xqz) X(chams_material) X(chams_col_vis) X(chams_col_xqz) X(chams_team) \
     X(chams_col_sec) X(chams_anim_speed) X(chams_anim_scale) X(chams_rim_width) X(chams_rainbow_sat) X(chams_brightness) \
+    X(chams_ov_enabled) X(chams_ov_type) X(chams_ov_col) X(chams_ov_col2) X(chams_ov_intensity) X(chams_ov_speed) X(chams_ov_xqz) \
     X(aimbot_enabled) X(aimbot_team_check) X(aimbot_no_nade) X(aimbot_fov) X(aimbot_smooth)     \
     X(aimbot_key) X(aimbot_vis_only) X(aimbot_silent) X(aimbot_draw_fov) X(aimbot_fov_col)                       \
     X(bhop_enabled) X(bhop_key) X(strafe_mode) X(strafe_steps)                                  \
@@ -293,6 +294,10 @@ namespace ConfigIO {
         clampF(c.chams_rim_width, 0.5f, 8.f);
         clampF(c.chams_rainbow_sat, 0.f, 1.f);
         clampF(c.chams_brightness, 0.1f, 1.f);
+        clampI(c.chams_ov_type, 0, 5);            // Chams::OverlayCount - 1
+        col(c.chams_ov_col); col(c.chams_ov_col2);
+        clampF(c.chams_ov_intensity, 0.05f, 1.f);
+        clampF(c.chams_ov_speed, 0.f, 5.f);
         clampF(c.aimbot_fov, 1.f, 45.f);
         clampF(c.aimbot_smooth, 1.f, 20.f);
         key(c.aimbot_key, def.aimbot_key);

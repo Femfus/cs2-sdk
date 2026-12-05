@@ -20,12 +20,12 @@ spot nuke
 setup
 bots 1
 weapon ak47
-wait 5                             # setup's mp_warmup_start restarts the round ~4 s later (everyone back to spawn)
 
 case load hook and materials, chams on
 set chams_enabled 1
 set chams_xqz 0
 set chams_team 0
+set chams_ov_enabled 0               # the overlay has its own script (chams_overlay.txt)
 set chams_material 0
 wait 0.5
 expect chams_hooked == 1

@@ -142,7 +142,9 @@ namespace Tests { namespace Script {
         "chams_enemy_draws", "chams_team_draws", "chams_xqz_draws", "chams_draws_frame", "chams_hooked",
         "chams_material_ok", "chams_owner_ok", "chams_active", "chams_entities", "chams_enemies", "chams_mates",
         "chams_styles_ok", "chams_style_ok", "chams_passes", "chams_col_r", "chams_col_g", "chams_col_b", "chams_col_a",
-        "chams_col_changes", "chams_remade",
+        "chams_col_changes", "chams_remade", "chams_ov_draws", "chams_ov_xqz_draws", "chams_orig_draws", "chams_ov_col_changes",
+        "chams_tex_missing", "chams_ov_passes", "chams_ov_ok", "chams_ovs_ok", "chams_ov_col_r", "chams_ov_col_g", "chams_ov_col_b",
+        "chams_textures_ok", "chams_tex_check", "chams_test_missing",
         // exact prediction + server truth (features/ShotLog.hpp, engine/ServerLog.hpp)
         "agree", "disagree", "predicted", "predicted_hits", "truth_ok", "truth_lines", "truth_missing", "truth_extra",
         "late_hits", "seed_match", "seed_n", "inacc_err_max", "spread_err_max", "lc_checked", "lc_head_max", "lc_head_p95",

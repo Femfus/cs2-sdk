@@ -70,6 +70,7 @@ namespace Tests { namespace Script {
         float tpMin = 1e9f, tpMax = -1.f; int tpLeaving = 0;
         long chE0 = 0, chT0 = 0, chX0 = 0;   // chams draw counters at the case start / mark
         long chCC0 = 0, chR0 = 0;            // chams colour changes / material remakes at the case start / mark
+        long chO0 = 0, chOX0 = 0, chOr0 = 0, chOC0 = 0, chTM0 = 0;   // chams overlay draws (visible / xqz), original-material draws, overlay colour changes, missing textures
         // slow walk: speed on ticks with the plan on for 10+ ticks in a row
         int slowStreak = 0, slowSpTicks = 0; float slowSpMax = 0.f;
         // movement direction vs the held keys (anti-aim sweep): ticks >= 50 u/s on the ground
@@ -140,7 +141,7 @@ namespace Tests { namespace Script {
         c.hfx0 = HitFx::g_spawned.load(); c.hfxMerged0 = HitFx::g_merged.load(); c.hfxLast = c.hfx0;
         c.penRuns0 = PenCrosshair::g_runs.load();
         c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
-        c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load();
+        c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load(); c.chO0 = Chams::g_ovDraws.load(); c.chOX0 = Chams::g_ovXqzDraws.load(); c.chOr0 = Chams::g_origDraws.load(); c.chOC0 = Chams::g_ovColChanges.load(); c.chTM0 = Chams::g_texMissing.load();
         c.selfTp0 = Ragebot::g_selfTpWaits;
         c.spCalls0 = Tests::g_spareCalls; c.spObjs0 = Tests::g_spareObjs; c.spStale0 = Tests::g_spareStale;
         c.spStaleCalls0 = Tests::g_spareStaleCalls;
@@ -413,6 +414,20 @@ namespace Tests { namespace Script {
         else if (m == "chams_col_a") v = (Chams::g_colShown.load() >> 24) & 0xFF;
         else if (m == "chams_col_changes") v = Chams::g_colChanges.load() - c.chCC0;
         else if (m == "chams_remade") v = Chams::g_remade.load() - c.chR0;
+        else if (m == "chams_ov_draws") v = Chams::g_ovDraws.load() - c.chO0;
+        else if (m == "chams_ov_xqz_draws") v = Chams::g_ovXqzDraws.load() - c.chOX0;
+        else if (m == "chams_orig_draws") v = Chams::g_origDraws.load() - c.chOr0;
+        else if (m == "chams_ov_col_changes") v = Chams::g_ovColChanges.load() - c.chOC0;
+        else if (m == "chams_tex_missing") v = Chams::g_texMissing.load() - c.chTM0;
+        else if (m == "chams_ov_passes") v = Chams::g_ovPasses.load();
+        else if (m == "chams_ov_ok") { int o = g_cfg.chams_ov_type; v = o >= 0 && o < Chams::OverlayCount && Chams::g_ovOk[o].load() ? 1.0 : 0.0; }
+        else if (m == "chams_ovs_ok") { int k = 0; for (auto& o : Chams::g_ovOk) k += o.load() ? 1 : 0; v = k; }
+        else if (m == "chams_ov_col_r") v = Chams::g_ovColShown.load() & 0xFF;
+        else if (m == "chams_ov_col_g") v = (Chams::g_ovColShown.load() >> 8) & 0xFF;
+        else if (m == "chams_ov_col_b") v = (Chams::g_ovColShown.load() >> 16) & 0xFF;
+        else if (m == "chams_textures_ok") v = Chams::g_texturesOk.load();
+        else if (m == "chams_tex_check") v = Chams::g_texCheck.load() ? 1.0 : 0.0;
+        else if (m == "chams_test_missing") v = Chams::g_testMissing.load();
         else return false;
         return true;
     }
@@ -1454,7 +1469,7 @@ namespace Tests { namespace Script {
         if (r.StepMs() < 300) return Wait;
         if (Dist2D(o, Vector3(sp.x, sp.y, 0.f)) > 24.f || !Grounded(r.local)) {
             if ((r.tick % 32) == 0) r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw);
-            return r.StepMs() > 3000 ? r.Failf("wallspot: not on the spot after 3 s") : Wait;
+            return r.StepMs() > 3000 ? r.Failf("wallspot: not on the spot after 3 s (at %.0f %.0f %.0f, spot %.0f %.0f %.0f, %s)", o.x, o.y, o.z, sp.x, sp.y, sp.z, Grounded(r.local) ? "grounded" : "not grounded") : Wait;
         }
         Vector3 eye = EyePos(r.local);
         double startYaw = sp.yaw;
@@ -1633,6 +1648,10 @@ namespace Tests { namespace Script {
         }
 
         case VSetup:
+            // mp_warmup_start restarts the round ~4 s later (measured: everyone back to spawn, a
+            // placed bot moved, a draw counted before it lost). Setup waits that out once its
+            // commands are sent, so no script needs its own wait: setupwait=S (default 5, 0 = none).
+            if (!r.First()) return r.StepMs() >= (ULONGLONG)(r.ParamF("setupwait", 5.f) * 1000.f) ? Next : Wait;
             if (!Console::Ok()) return r.Failf("console commands unavailable (see the [console] line at injection)");
             if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first (offline with bots)");
             if (!Trace::Ok()) return r.Failf("engine trace unavailable");
@@ -1658,8 +1677,9 @@ namespace Tests { namespace Script {
                 r.cleanup.push_back("weapon_accuracy_nospread 0");
                 r.cleanup.push_back("mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1");
             }
-            r.Out("setup: aimpunch %s, hit counter %s", AimPunch::Ok() ? "ok" : "OFF", ShotLog::HitCounter(r.local) >= 0 ? "ok" : "OFF (health fallback)");
-            return Next;
+            r.Out("setup: aimpunch %s, hit counter %s; waiting %.1f s for the warmup restart", AimPunch::Ok() ? "ok" : "OFF",
+                  ShotLog::HitCounter(r.local) >= 0 ? "ok" : "OFF (health fallback)", r.ParamF("setupwait", 5.f));
+            return r.ParamF("setupwait", 5.f) > 0.f ? Wait : Next;
 
         case VCmd: {
             r.Cmd("%s", in.tail1.c_str());
@@ -1675,6 +1695,11 @@ namespace Tests { namespace Script {
 
         case VSet: {
             std::string err, v;
+            if (a[1] == "chams_test_missing") {   // test hook, not a setting: the chams overlay draws a material with a missing texture (1; 2 with a fallback)
+                Chams::g_testMissing = atoi(in.tail2.c_str());
+                r.Out("set chams_test_missing = %d (test hook)", Chams::g_testMissing.load());
+                return Next;
+            }
             if (!CfgSet(g_cfg, a[1].c_str(), in.tail2.c_str(), err)) return r.Failf("set: %s", err.c_str());
             CfgGet(g_cfg, a[1].c_str(), v);
             r.Out("set %s = %s", a[1].c_str(), v.c_str());
@@ -2052,7 +2077,7 @@ namespace Tests { namespace Script {
             for (int& t : c.penTicks) t = 0;
             c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0;
             c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
-            c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load();
+            c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load(); c.chO0 = Chams::g_ovDraws.load(); c.chOX0 = Chams::g_ovXqzDraws.load(); c.chOr0 = Chams::g_origDraws.load(); c.chOC0 = Chams::g_ovColChanges.load(); c.chTM0 = Chams::g_texMissing.load();
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);
@@ -2150,7 +2175,7 @@ namespace Tests { namespace Script {
         size_t n = in.a.size() - 1;
         switch (in.v) {
         case VMap: case VSpot: return 90000;
-        case VSetup:  return 3000;
+        case VSetup:  return 15000;   // + the warmup-restart wait (setupwait, default 5 s)
         case VTruth:  return 5000;      // the probe: 64 ticks + console latency
         case VBots:   Int(in.a[1], iv, 1, 10); return 10000 + 3000 * iv;
         case VPlace:  return 8000;
@@ -2192,9 +2217,14 @@ namespace Tests { namespace Script {
 
         auto S = std::make_shared<State>();
         S->file = name;
+        Chams::g_testMissing = 0;   // test hook: off unless the script sets it
         std::string err;
         SetCheck check = [](const std::string& field, const std::string& value, std::string& e) {
             Config c = g_cfg;
+            if (field == "chams_test_missing") {   // test hook (VSet)
+                if (value == "0" || value == "1" || value == "2") return true;
+                e = "chams_test_missing takes 0, 1 or 2"; return false;
+            }
             return CfgSet(c, field.c_str(), value.c_str(), e);
         };
         if (!Parse(text, r.params, check, S->prog, err)) { r.failMsg = "script " + name + ", " + err; return -1; }

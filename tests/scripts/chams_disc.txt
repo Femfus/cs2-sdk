@@ -1,4 +1,4 @@
-# Chams survival: a map change and a disconnect while chams draw (features/Chams.hpp).
+# Chams survival: a map change and a disconnect while chams and the overlay draw (features/Chams.hpp).
 # Ends at the main menu (disconnect is its last line); the next run loads a map by itself.
 # The full sequence (tests/README.md "Feature scripts", chams):
 #   python tests/run.py set chams_enabled 1 && python tests/run.py set chams_xqz 1
@@ -9,6 +9,7 @@ case reload chams on through a map change (de_nuke -> de_dust2), then disconnect
 set chams_enabled 1
 set chams_xqz 1
 set chams_team 1
+set chams_ov_enabled 1               # the overlay too (chams_overlay.txt)
 wait 1
 expect chams_material_ok == 1
 expect chams_active == 1
@@ -17,4 +18,6 @@ wait 2
 expect chams_material_ok == 1
 expect chams_active == 1
 expect chams_hooked == 1
+expect chams_ov_passes >= 1
+expect chams_textures_ok == 1
 cleanup disconnect                # sent after the run ends: the run itself needs game ticks to finish

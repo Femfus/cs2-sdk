@@ -421,7 +421,7 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `repeat <n> ... end` / `for <var> <v1> <v2> ... end` | the block n times (`$i` = 1..n) / once per value (`$var`); unrolled when the run starts |
 | `map <name>` | loads the map, waits until the player is alive (8 s at least) |
 | `spot nuke \| here \| <x> <y> <z> <yaw>` | stand there (`nuke`: the `rage` spot, checks the line of sight for the farthest `place`, loads de_nuke once and starts the script again if not usable) |
-| `setup` | the rage scenarios' server: `sv_cheats`, endless warmup, respawn, no spawn immunity, `bot_stop`, `bot_dont_shoot`, infinite ammo, damage x0.05 / x0.02, ShotLog on (reset); restored at the end. Bots already there stay |
+| `setup` | the rage scenarios' server: `sv_cheats`, endless warmup, respawn, no spawn immunity, `bot_stop`, `bot_dont_shoot`, infinite ammo, damage x0.05 / x0.02, ShotLog on (reset); restored at the end. Bots already there stay. Then waits out the warmup restart `mp_warmup_start` causes ~4 s later (`setupwait=S`, default 5, 0 = none), so no script needs its own wait |
 | `cmd <console line>` / `cleanup <console line>` | send now / send at the end of the run (also after a failure) |
 | `set <field> <value>` | any setting (as `cfg.`), e.g. `set rage_enabled 1` |
 | `bots <n>` | n enemy bots: kept when exactly n enemies and no team mates are there already, else kicked and added |
@@ -624,7 +624,15 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
   `chams_enemy_draws`, `chams_team_draws`, `chams_xqz_draws` (the through-walls pass); now:
   `chams_draws_frame` (entries in the last frame), `chams_hooked`, `chams_material_ok` (1 made, -1 failed,
   0 not yet), `chams_owner_ok` (a draw's owner handle matched a player pawn), `chams_active`,
-  `chams_entities` / `chams_enemies` / `chams_mates` (players in the hook's snapshot).
+  `chams_entities` / `chams_enemies` / `chams_mates` (players in the hook's snapshot); overlay:
+  `chams_ov_draws` / `chams_ov_xqz_draws` (entries the overlay drew over, visible / through walls) and
+  `chams_orig_draws` (entries drawn with their own material: chams off, overlay on) since the mark,
+  `chams_ov_col_changes`, now `chams_ov_passes`, `chams_ov_ok` (the selected overlay available),
+  `chams_ovs_ok` (overlays available), `chams_ov_col_r/g/b`; textures: `chams_tex_check` (binding
+  layout verified), `chams_textures_ok` (every texture of the drawn materials loaded now, no error
+  texture), `chams_tex_missing` (textures found missing since the mark). Test hook (not a setting):
+  `set chams_test_missing 1` makes the overlay a material whose texture does not exist (must be
+  found missing and never drawn), `2` the same with a fallback that loads (the fallback draws).
 
 ### Feature scripts
 
@@ -642,6 +650,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `chams.txt` | chams: hook verified and materials made; an enemy bot in front drawn with our material (no team / XQZ draws); a team mate in view not drawn with `chams_team` 0, drawn with 1; flat / shaded / glow each draw; the bot behind the thin wall (`bot_visible` 0) drawn by the XQZ pass; still drawn after `bot_kill` + respawn; nothing drawn when off | ~30 entries a frame per bot (9,400-9,600 in 1 s), the same through the wall |
 | `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
 | `chams_mats.txt` | chams materials: all 9 styles available and each draws the enemy bot; Flat paints the set colour; Pulse / Rainbow / Rim colour changes every frame when animated, stands still at speed 0 (pulse half way, rainbow grey at saturation 0 + brightness 0.5, rim = the rim colour); a new speed / scale / rim width remakes the layer materials and they still draw; Galaxy's three passes through the wall (XQZ); nothing drawn when off | ~300 colour changes a second animated |
+| `chams_overlay.txt` | chams textures and overlays: texture check verified, all 9 styles and 6 overlays available with every texture loaded; chams off + each overlay: the model's own material, then the overlay; each overlay over each style; pulse / rainbow overlay colour changes every frame, steady at speed 0, glow = colour x intensity; a new overlay speed remakes the galaxy / energy overlay materials; overlay through walls (chams off) draws the bot behind the thin wall; overlay off = no overlay draws; test hook: a missing texture found and never drawn (the style still draws), with a fallback the fallback draws | 390 checks pass in ~75 s |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
 
@@ -651,7 +660,7 @@ from the main menu:
 
 ```
 python tests/run.py set chams_enabled 1 && python tests/run.py set chams_xqz 1
-python tests/run.py scripts/chams_disc.txt scripts/chams.txt scripts/chams_mats.txt   # map change + disconnect + reload
+python tests/run.py scripts/chams_disc.txt scripts/chams.txt scripts/chams_mats.txt scripts/chams_overlay.txt   # map change + disconnect + reload
 python tests/run.py --eject && python tests/run.py scripts/chams.txt   # unload while drawing, reinject
 ```
 

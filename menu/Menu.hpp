@@ -402,8 +402,10 @@ namespace Menu {
 
         SectionLabel("Chams");
         ImGui::Checkbox("Enable chams", &g_cfg.chams_enabled);
-        ImGui::BeginDisabled(!g_cfg.chams_enabled);
+        ImGui::BeginDisabled(!g_cfg.chams_enabled && !g_cfg.chams_ov_enabled);   // the overlay draws on teammates too
         ImGui::Checkbox("Include teammates##c", &g_cfg.chams_team);
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!g_cfg.chams_enabled);
         {
             // style names; "(unavailable)" once materials were made and a style's did not
             static char names[512];
@@ -447,6 +449,36 @@ namespace Menu {
         ImGui::BeginDisabled(!g_cfg.chams_xqz);
         ImGui::ColorEdit4("Hidden##c", g_cfg.chams_col_xqz, ImGuiColorEditFlags_NoInputs);
         ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        // overlay: its own layer over the chams style, or over the normal model with chams off
+        ImGui::Checkbox("Overlay##co", &g_cfg.chams_ov_enabled);
+        ImGui::BeginDisabled(!g_cfg.chams_ov_enabled);
+        {
+            static char names[256];
+            int o = 0;
+            for (int i = 0; i < Chams::OverlayCount; ++i)
+                o += sprintf_s(names + o, sizeof(names) - o - 1, "%s%s", Chams::kOverlayNames[i],
+                               Chams::g_matTried && !Chams::g_ovOk[i].load() ? " (unavailable)" : "") + 1;
+            names[o] = 0;
+            ImGui::SetNextItemWidth(160.f);
+            ImGui::Combo("Type##co", &g_cfg.chams_ov_type, names);
+        }
+        const int ot = g_cfg.chams_ov_type;
+        const bool otRainbow = ot == Chams::ORainbow, otGalaxy = ot == Chams::OGalaxy;
+        const bool otAnim = ot == Chams::OPulse || otRainbow || otGalaxy || ot == Chams::OEnergy;
+        if (!otRainbow)
+            ImGui::ColorEdit4("Colour##co", g_cfg.chams_ov_col, ImGuiColorEditFlags_NoInputs);
+        if (otGalaxy) {
+            ImGui::SameLine(0.f, 16.f);
+            ImGui::ColorEdit4("Sparkles##co", g_cfg.chams_ov_col2, ImGuiColorEditFlags_NoInputs);
+        }
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderFloat("Intensity##co", &g_cfg.chams_ov_intensity, 0.05f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (otAnim) {
+            ImGui::SetNextItemWidth(200.f);
+            ImGui::SliderFloat("Speed##co", &g_cfg.chams_ov_speed, 0.f, 5.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+        }
+        ImGui::Checkbox("Overlay through walls##co", &g_cfg.chams_ov_xqz);
         ImGui::EndDisabled();
         // ---- end chams ----
         EndColumns(cols);

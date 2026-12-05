@@ -1,0 +1,248 @@
+# Chams overlays and texture checks (features/Chams.hpp). The overlay is its own layer, drawn
+# over the chams style or, with chams off, over the model's own material. Checked from the chams
+# counters: chams_ov_draws (entries the overlay drew over since the mark), chams_orig_draws
+# (entries drawn with their own material: chams off), chams_ov_col_r/g/b + chams_ov_col_changes
+# (the overlay's first colour this frame), chams_textures_ok (every texture of the drawn
+# materials bound to a loaded texture right now, not the error texture), chams_tex_missing
+# (textures found missing since the mark).
+#   textures: the texture check verified; every style and overlay available, textures loaded
+#   baseoff:  chams off + each overlay: the model's own material, then the overlay over it
+#   bases:    each overlay over each of the 9 styles
+#   animated: pulse / rainbow change every frame, steady at speed 0 / glow (colour x intensity);
+#             a new speed remakes the galaxy / energy overlay materials and they still draw
+#   wall:     the overlay through walls (chams off): its XQZ pass draws the bot behind the wall
+#   off:      overlay off = no overlay draws; both off = nothing drawn
+#   missing:  test hook chams_test_missing 1: the overlay is a material whose texture does not
+#             exist; it is found missing (one log line) and never drawn, the style still is
+#   fallback: chams_test_missing 2: the same texture with a fallback that loads: the fallback draws
+# Run: python tests/run.py scripts/chams_overlay.txt [dist=800 min=150 max=1200 thinyaw=-90.7]
+param dist 800
+param min 150
+param max 1200
+param thinyaw -90.7
+map de_nuke
+cmd sv_cheats 1                    # spot teleports with setpos (a fresh listen server may start without cheats)
+spot nuke
+setup
+bots 1
+weapon ak47
+
+case textures every style and overlay available, its textures loaded (no error texture)
+set chams_enabled 1
+set chams_xqz 0
+set chams_team 0
+set chams_material 0
+set chams_ov_enabled 0
+set chams_ov_type 0
+set chams_ov_xqz 0
+set chams_ov_speed 1
+set chams_ov_intensity 1
+set chams_ov_col 0.3,0.85,1,1
+set chams_ov_col2 1,1,1,1
+set chams_test_missing 0
+wait 0.5
+expect chams_tex_check == 1
+expect chams_material_ok == 1
+expect chams_styles_ok == 9
+expect chams_ovs_ok == 6
+for m 0 1 2 3 4 5 6 7 8
+  set chams_material $m
+  wait 0.3
+  expect chams_style_ok == 1
+  expect chams_textures_ok == 1
+end
+set chams_enabled 0
+set chams_ov_enabled 1
+for o 0 1 2 3 4 5
+  set chams_ov_type $o
+  wait 0.3
+  expect chams_ov_ok == 1
+  expect chams_textures_ok == 1
+end
+
+case baseoff chams off + each overlay: the model's own material, the overlay over it
+set chams_enabled 0
+set chams_ov_enabled 1
+for o 0 1 2 3 4 5
+  place bot $dist                  # again each time: a round restart can move us back to spawn
+  set chams_ov_type $o
+  wait 0.3
+  mark
+  wait 0.5
+  expect chams_active == 1
+  expect chams_passes == 0
+  expect chams_ov_passes >= 1
+  expect chams_orig_draws > 0
+  expect chams_ov_draws > 0
+  expect chams_enemy_draws > 0
+end
+
+case bases each overlay over each of the 9 styles
+set chams_enabled 1
+set chams_ov_enabled 1
+for m 0 1 2 3 4 5 6 7 8
+  place bot $dist
+  set chams_material $m
+  for o 0 1 2 3 4 5
+    set chams_ov_type $o
+    wait 0.2
+    mark
+    wait 0.3
+    expect chams_passes >= 1
+    expect chams_ov_passes >= 1
+    expect chams_ov_draws > 0
+    expect chams_orig_draws == 0
+    expect chams_textures_ok == 1
+  end
+end
+
+case animated pulse / rainbow change every frame; still at speed 0; glow = colour x intensity
+set chams_enabled 0
+set chams_ov_enabled 1
+place bot $dist
+set chams_ov_type 1
+set chams_ov_speed 1
+wait 0.3
+mark
+wait 1
+expect chams_ov_col_changes >= 20
+expect chams_ov_draws > 0
+set chams_ov_col 1,0,0,1
+set chams_ov_speed 0
+wait 0.3
+mark
+wait 0.5
+expect chams_ov_col_changes == 0
+expect chams_ov_col_r == 255
+expect chams_ov_col_g == 0
+set chams_ov_type 3
+set chams_ov_speed 1
+wait 0.3
+mark
+wait 1
+expect chams_ov_col_changes >= 20
+set chams_ov_type 0
+set chams_ov_col 1,1,1,1
+set chams_ov_intensity 0.5
+wait 0.3
+mark
+wait 0.5
+expect chams_ov_col_changes == 0
+expect chams_ov_col_r == 128
+expect chams_ov_col_g == 128
+expect chams_ov_col_b == 128
+set chams_ov_intensity 1
+set chams_ov_type 4
+wait 1
+mark
+set chams_ov_speed 2.5
+wait 1.2
+expect chams_remade >= 2
+expect chams_ov_ok == 1
+expect chams_ov_passes == 2
+set chams_ov_type 5
+mark
+set chams_ov_speed 0.5
+wait 1.2
+expect chams_remade >= 1
+expect chams_ov_ok == 1
+place bot $dist
+mark
+wait 0.5
+expect chams_ov_draws > 0
+expect chams_textures_ok == 1
+
+case wall chams off, overlay through walls: its XQZ pass draws the bot behind the thin wall
+set chams_enabled 0
+set chams_ov_enabled 1
+set chams_ov_type 0
+set chams_ov_xqz 1
+wallspot thin $min $max $thinyaw
+place bot wall
+aim bot chest
+wait 0.4
+mark
+wait 1
+expect bot_visible == 0
+expect chams_ov_xqz_draws > 0
+expect chams_xqz_draws == 0
+set chams_ov_xqz 0
+wait 0.3
+mark
+wait 0.5
+expect chams_ov_xqz_draws == 0
+
+case off overlay off: no overlay draws; chams and overlay off: nothing drawn
+set chams_enabled 1
+set chams_material 0
+set chams_ov_enabled 0
+place bot $dist
+wait 0.3
+mark
+wait 0.5
+expect chams_enemy_draws > 0
+expect chams_ov_passes == 0
+expect chams_ov_draws == 0
+set chams_enabled 0
+wait 0.3
+mark
+wait 0.5
+expect chams_active == 0
+expect chams_enemy_draws == 0
+expect chams_ov_draws == 0
+expect chams_orig_draws == 0
+
+case missing an overlay material with a texture that does not exist: found missing, never drawn
+set chams_enabled 1
+set chams_material 0
+set chams_ov_enabled 1
+set chams_ov_type 0
+place bot $dist
+wait 0.3
+mark
+set chams_test_missing 1
+wait 0.5
+expect chams_test_missing == 1
+expect chams_tex_missing >= 1
+expect chams_ov_passes == 0
+expect chams_textures_ok == 0
+mark
+wait 2.5                           # past the "still loading" grace: still never drawn
+expect chams_ov_draws == 0
+expect chams_ov_xqz_draws == 0
+expect chams_enemy_draws > 0
+expect chams_passes == 1
+set chams_enabled 0
+wait 0.3
+mark
+wait 0.5
+expect chams_active == 0
+expect chams_ov_draws == 0
+expect chams_orig_draws == 0
+set chams_test_missing 0
+set chams_enabled 1
+wait 0.3
+mark
+wait 0.5
+expect chams_ov_passes == 1
+expect chams_ov_draws > 0
+expect chams_textures_ok == 1
+
+case fallback an overlay texture that does not exist, with a fallback that does: found missing, the fallback draws
+set chams_enabled 0
+set chams_ov_enabled 1
+set chams_ov_type 0
+place bot $dist
+wait 0.3
+mark
+set chams_test_missing 2
+wait 0.5
+expect chams_test_missing == 2
+expect chams_tex_missing >= 1
+mark
+wait 0.5
+expect chams_ov_passes == 1
+expect chams_ov_draws > 0
+expect chams_orig_draws > 0
+expect chams_textures_ok == 1
+set chams_test_missing 0

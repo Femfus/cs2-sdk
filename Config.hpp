@@ -41,6 +41,13 @@ struct Config {
     float chams_rim_width   = 2.f;    // 0.5..8: rim / crystal fresnel width
     float chams_rainbow_sat = 1.f;    // 0..1
     float chams_brightness  = 1.f;    // 0.1..1: rainbow brightness
+    bool  chams_ov_enabled  = false;  // overlay layer over the chams style, or over the normal model with chams off
+    int   chams_ov_type     = 0;      // Chams::Overlay (glow, pulse glow, rim, rainbow glow, galaxy, energy)
+    float chams_ov_col[4]   = { 0.30f, 0.85f, 1.f, 1.f };
+    float chams_ov_col2[4]  = { 1.f, 1.f, 1.f, 1.f };   // galaxy overlay sparkles
+    float chams_ov_intensity = 1.f;   // 0.05..1: overlay brightness
+    float chams_ov_speed    = 1.f;    // 0..5: pulse / rainbow rate, galaxy / energy scroll speed
+    bool  chams_ov_xqz      = false;  // overlay also through walls
 
     // ---- Aimbot ----
     bool  aimbot_enabled    = false;
