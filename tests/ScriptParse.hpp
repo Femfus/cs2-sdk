@@ -124,7 +124,7 @@ namespace Tests { namespace Script {
         "strafe_pool_min", "strafe_pool_max", "strafe_pool_avg", "strafe_pool_gap", "dv2_air_avg", "dv2_air_min", "dv2_air_n",
         "air_dir_err_avg", "air_dir_err_max", "strafe_model_err_max", "jumps", "jump_gain_avg", "jump_gain_min", "jump_capped",
         "takeoff_speed_last", "ground_ticks_max", "ground_ticks_avg", "gate_fail", "strafe_starved", "strafe_yields",
-        "strafe_classic_ticks", "subtick_view_angles", "aa_restores", "aa_cam_leaks", "aa_leak_frames", "view_pitch_absmax",
+        "strafe_classic_ticks", "strafe_classic_turns", "subtick_view_angles", "aa_restores", "aa_cam_leaks", "aa_leak_frames", "aa_view_fixes", "view_pitch_absmax",
         "trace_faults", "trace_resumes", "ffa",
         // movement stability (tests/Script.hpp StabCompute / StabVerdict; tests/scripts/stability.txt)
         "stab_gain_pct", "stab_kept_pct", "stab_model_pct", "stab_cv", "stab_lost_pct", "stab_ground_pct", "stab_drop_max",

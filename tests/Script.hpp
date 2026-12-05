@@ -120,8 +120,8 @@ namespace Tests { namespace Script {
             float airPeak = 0.f, takeoffMax = 0.f, takeoffX = 0.f, takeoffY = 0.f;
             int capJumps = 0, chainCuts = 0;
             float capMin = 1e9f;            // the least gain of the capped jumps (jump_gain_min when only they were measured)
-            long gate0 = 0, starved0 = 0, yields0 = 0, classic0 = 0;
-            long aaRest0 = 0, aaLeak0 = 0, aaFrames0 = 0;   // anti-aim camera counters (AntiAim::RestoreView / SampleCamera)
+            long gate0 = 0, starved0 = 0, yields0 = 0, classic0 = 0, turns0 = 0;
+            long aaRest0 = 0, aaLeak0 = 0, aaFrames0 = 0, aaView0 = 0;   // anti-aim camera counters (AntiAim::RestoreView / SampleCamera / RestoreCamera)
             float pitchAbsMax = 0.f;                         // |view pitch| over the case's sampled ticks (anti-aim camera checks)
             // velocity graph (features/VelocityGraph.hpp): its sample of the last tick vs the
             // speed read here then (the graph samples after the script in the same call)
@@ -153,8 +153,8 @@ namespace Tests { namespace Script {
         c.st = {};
         c.st.gate0 = Movement::g_strafeGateFails; c.st.starved0 = Movement::g_strafeStarved;
         c.st.yields0 = Movement::g_strafeYields;
-        c.st.classic0 = Movement::g_strafeClassicTicks;
-        c.st.aaRest0 = AntiAim::g_restores; c.st.aaLeak0 = AntiAim::g_camLeaks; c.st.aaFrames0 = AntiAim::g_leakFrames;
+        c.st.classic0 = Movement::g_strafeClassicTicks; c.st.turns0 = Movement::g_strafeClassicTurns;
+        c.st.aaRest0 = AntiAim::g_restores; c.st.aaLeak0 = AntiAim::g_camLeaks; c.st.aaFrames0 = AntiAim::g_leakFrames; c.st.aaView0 = AntiAim::g_viewFixes;
         c.st.vgSamples0 = VelocityGraph::g_samples.load(); c.st.vgJumps0 = VelocityGraph::g_jumps.load();
         c.st.vgLost0 = VelocityGraph::g_lost.load(); c.st.vgStrafed0 = VelocityGraph::g_strafed.load();
         c.st.vgLanded = VelocityGraph::g_landed.load();
@@ -636,11 +636,13 @@ namespace Tests { namespace Script {
         else if (m == "strafe_starved") v = Movement::g_strafeStarved - c.st.starved0;
         else if (m == "strafe_yields") v = Movement::g_strafeYields - c.st.yields0;
         else if (m == "strafe_classic_ticks") v = Movement::g_strafeClassicTicks - c.st.classic0;
+        else if (m == "strafe_classic_turns") v = Movement::g_strafeClassicTurns - c.st.turns0;
         else if (m == "subtick_view_angles") v = Movement::SubtickViewAngles();
         // anti-aim camera (features/AntiAim.hpp): restores, mid-command restores, frames with a fake in the camera
         else if (m == "aa_restores") v = AntiAim::g_restores - c.st.aaRest0;
         else if (m == "aa_cam_leaks") v = AntiAim::g_camLeaks - c.st.aaLeak0;
         else if (m == "aa_leak_frames") v = AntiAim::g_leakFrames - c.st.aaFrames0;
+        else if (m == "aa_view_fixes") v = AntiAim::g_viewFixes - c.st.aaView0;
         else if (m == "view_pitch_absmax") v = c.st.pitchAbsMax;
         // stability (StabCompute; -1 = no such tick / jump)
         else if (m.compare(0, 5, "stab_") == 0) {
