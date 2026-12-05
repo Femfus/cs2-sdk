@@ -25,6 +25,7 @@
 #include "../features/ShotLog.hpp"
 #include "../features/Movement.hpp"
 #include "../engine/Console.hpp"
+#include "../engine/GameState.hpp"
 #include "../engine/TickContext.hpp"
 
 // tests/Overlay.hpp (included at the end): the in-game panel and shot markers, fed from here
@@ -34,6 +35,8 @@ namespace TestOverlay {
     inline void OnFinish(const Tests::Run& r, int pass, int fail, double secs, const char* failLine, bool gameThread);
     inline void SetCase(int idx, int count, const char* name, const char* desc, const char* params, int want, int logStart);
     inline void OnShotLogReset();   // ShotLog::Reset mid-run (script "setup"): the case counts from 0
+    // A request waiting for a map (Tests::OnFrame, render thread): the panel shows it.
+    inline void PublishWait(const std::string& line, const char* status, ULONGLONG start, bool done, const char* failLine);
     // Panel frames drawn for the current run, its last rect (x, y, w, h), the screen (w, h)
     // and whether F8 hides it; buf gets the "N panel frames at x,y wxh" text.
     inline int Stats(char* buf, size_t n, float* rect4, float* screen2, bool* hidden);
@@ -45,7 +48,8 @@ namespace TestOverlay {
 // a hook: waiting is "return Wait and look again next tick". Steps run on the game
 // thread, so they may send console commands and call the engine trace.
 //
-// Triggers (all end up in Request(), picked up by the next game tick):
+// Triggers (all end up in Request(), picked up by the next game tick in a map; outside a map
+// OnFrame loads one first: MapWaitFrame below, tests/README.md "Not in a map"):
 //   F6  run the default scenario ("rage"), F7 abort the running one (F8 hides the overlay)
 //   %APPDATA%\MollySDK\tests\run.txt: one line "<scenario> [key=value ...]", or "abort",
 //       or "eject" (unload the SDK like INSERT), or "set <field> <value>" / "get [field]"
@@ -334,6 +338,7 @@ namespace Tests {
     inline volatile bool g_shutdown = false; // unloading: no new runs (Shutdown)
     inline const char* volatile g_abortWhy = nullptr;   // abort the run at the next game tick (Shutdown)
     inline volatile ULONGLONG g_lastTickMs = 0;
+    inline volatile LONG g_runsStarted = 0;  // Start calls (OnFrame: was the waiting request taken?)
     inline Config       g_savedCfg;
     // ragebot cost while a run is active (hkCreateMove)
     inline int64_t      g_rageQpc = 0, g_rageMaxQpc = 0;
@@ -503,6 +508,7 @@ namespace Tests {
             if (eq == std::string::npos) r->params.push_back({ tok, "1" });
             else r->params.push_back({ tok.substr(0, eq), tok.substr(eq + 1) });
         }
+        InterlockedIncrement(&g_runsStarted);
         r->runStart = r->stepStart = GetTickCount64();
         r->client = client; r->local = local;
         g_savedCfg = g_cfg;
@@ -631,9 +637,12 @@ namespace Tests {
             if (g_run) Finish(true, why, true);
         }
 
+        // A new run starts only in a map (GameState InMap: in game, local controller, ticking);
+        // until then it stays in g_request and OnFrame loads a map for it. "abort", and any
+        // request while a run is going (ignored below), are taken at once.
         std::string req;
         AcquireSRWLockExclusive(&g_reqLock);
-        req.swap(g_request);
+        if (g_request == "abort" || g_run || GameState::IsInMap()) req.swap(g_request);
         ReleaseSRWLockExclusive(&g_reqLock);
         if (!req.empty()) {
             if (req == "abort") { if (g_run) Finish(true, "abort requested", true); }
@@ -687,7 +696,179 @@ namespace Tests {
         return lim;
     }
 
-    // Present: keys, the request file, and a run whose game ticks stopped.
+    // ---- a run requested outside a map (render thread) ----
+    // The request stays in g_request (RunTick takes it once the state is InMap); meanwhile this
+    // loads the map (console "map <name>" through the window thread: Console::Queue), says
+    // what is going on every 5 s and ends the request with a DONE line (result=abort) when the
+    // map does not come within kMapWaitMs, the request is aborted or replaced, or the SDK unloads.
+    // Map: "map=<name>" in the request, else the script's first "map <name>" line, else de_nuke.
+    struct MapWait {
+        std::string line, scenario, map;
+        ULONGLONG   start = 0, lastLog = 0, lastPub = 0, sentAt = 0;
+        int         sends = 0;
+        LONG        runsAt = 0;                   // g_runsStarted when the wait began
+        bool        readyLogged = false;
+    };
+    inline MapWait g_wait;                        // render thread only
+    inline volatile bool g_waiting = false;
+    constexpr ULONGLONG kMapWaitMs = 120000;
+
+    inline std::string FirstTok(const std::string& line, size_t* end = nullptr) {
+        size_t a = 0;
+        while (a < line.size() && isspace((unsigned char)line[a])) ++a;
+        size_t b = a;
+        while (b < line.size() && !isspace((unsigned char)line[b])) ++b;
+        if (end) *end = b;
+        return line.substr(a, b - a);
+    }
+    inline std::string MapFor(const std::string& line) {
+        size_t p = 0;
+        std::string scen = FirstTok(line, &p), tok;
+        while (p < line.size()) {
+            size_t e = 0;
+            tok = FirstTok(line.substr(p), &e);
+            p += e ? e : line.size();
+            if (tok.compare(0, 4, "map=") == 0 && tok.size() > 4) return tok.substr(4);
+        }
+        std::string d = Dir("scripts");
+        for (const std::string& f : { scen, scen + ".txt" }) {
+            if (d.empty() || f.find_first_of("\\/:") != std::string::npos) break;
+            FILE* fp = fopen((d + "\\" + f).c_str(), "rb");
+            if (!fp) continue;
+            char l[512];
+            std::string found;
+            while (found.empty() && fgets(l, sizeof(l), fp)) {
+                char verb[16] = {}, arg[64] = {};
+                if (sscanf_s(l, " %15s %63s", verb, (unsigned)sizeof(verb), arg, (unsigned)sizeof(arg)) == 2 &&
+                    !strcmp(verb, "map") && arg[0] != '$')
+                    found = arg;
+            }
+            fclose(fp);
+            return found.empty() ? "de_nuke" : found;
+        }
+        return "de_nuke";
+    }
+    inline void ClearRequestIf(const std::string& line) {
+        AcquireSRWLockExclusive(&g_reqLock);
+        if (g_request == line) g_request.clear();
+        ReleaseSRWLockExclusive(&g_reqLock);
+    }
+    // The wait is over. fail: no run came of it, the request gets its DONE line here.
+    inline void WaitEnd(bool fail, const char* why) {
+        if (fail) {
+            Log::Error("[test] \x1b[31m[FAIL]\x1b[0m %s: %s", g_wait.scenario.c_str(), why);
+            Log::Info("DONE %s pass=0 fail=1 result=abort", g_wait.scenario.c_str());
+            TestOverlay::PublishWait(g_wait.line, "map load failed", g_wait.start, true, why);
+        }
+        g_wait = MapWait{};
+        g_waiting = false;
+    }
+    inline void SendMap(ULONGLONG now) {
+        ++g_wait.sends;
+        g_wait.sentAt = now;
+        Log::Info("[test] > map %s (main menu: sent through the window thread)", g_wait.map.c_str());
+        char c[96]; snprintf(c, sizeof(c), "map %s", g_wait.map.c_str());
+        Console::Queue(c);
+    }
+    inline void MapWaitFrame(ULONGLONG now) {
+        std::string pending;
+        AcquireSRWLockShared(&g_reqLock);
+        pending = g_request;
+        ReleaseSRWLockShared(&g_reqLock);
+        GameState::State st = GameState::Get();
+        char gs[96]; GameState::Summary(gs, sizeof(gs));
+        if (!g_wait.start) {
+            if (pending.empty() || pending == "abort" || g_active || g_shutdown || st == GameState::InMap) return;
+            g_wait.line = pending;
+            g_wait.scenario = FirstTok(pending);
+            g_wait.map = MapFor(pending);
+            g_wait.start = g_wait.lastLog = g_wait.sentAt = now;
+            g_wait.runsAt = g_runsStarted;
+            g_waiting = true;
+            Log::Info("[test] waiting for map: not in a map (state %s), loading %s for \"%s\" (up to %llu s)",
+                      gs, g_wait.map.c_str(), pending.c_str(), (unsigned long long)(kMapWaitMs / 1000));
+            if (!Console::Ok()) {
+                ClearRequestIf(pending);
+                WaitEnd(true, "map load failed: console commands unavailable (see the [console] line at injection); load a map yourself");
+                return;
+            }
+            if (st == GameState::MainMenu) SendMap(now);
+            else Log::Info("[test] waiting for map: the game is %s, waiting before sending \"map\"", gs);
+            g_wait.lastPub = 0;                  // the panel: next frame (below)
+            return;
+        }
+        if (pending != g_wait.line) {
+            if (pending.empty() && g_runsStarted != g_wait.runsAt) {
+                Log::Info("[test] map ready after %.1f s (%s): run started", (now - g_wait.start) / 1000.0, gs);
+                WaitEnd(false, nullptr);
+            } else if (pending.empty() || pending == "abort") {
+                ClearRequestIf("abort");
+                WaitEnd(true, "ABORTED while waiting for the map: abort requested");
+            } else {
+                WaitEnd(true, "ABORTED while waiting for the map: replaced by a new request");   // the new one waits next frame
+            }
+            return;
+        }
+        ULONGLONG el = now - g_wait.start;
+        if (g_shutdown) { ClearRequestIf(g_wait.line); WaitEnd(true, "ABORTED while waiting for the map: SDK ejected"); return; }
+        if (st == GameState::InMap) {
+            if (!g_wait.readyLogged) {
+                g_wait.readyLogged = true;
+                Log::Info("[test] waiting for map: %s after %.1f s, starting \"%s\" with the next tick", gs, el / 1000.0, g_wait.line.c_str());
+            }
+            return;
+        }
+        if (el > kMapWaitMs) {
+            ClearRequestIf(g_wait.line);
+            char why[200];
+            snprintf(why, sizeof(why), "map load failed: not in a map %llu s after the request (state %s)", (unsigned long long)(el / 1000), gs);
+            WaitEnd(true, why);
+            return;
+        }
+        // at the main menu (or in game without ticks) 10 s after the request / 30 s after "map": (again)
+        if ((st == GameState::MainMenu || st == GameState::NoTicks) && now - g_wait.sentAt > (g_wait.sends ? 30000ull : 10000ull)) {
+            if (g_wait.sends >= 2) {
+                ClearRequestIf(g_wait.line);
+                char why[200];
+                snprintf(why, sizeof(why), "map load failed: still %s 30 s after \"map %s\" (sent twice)", gs, g_wait.map.c_str());
+                WaitEnd(true, why);
+                return;
+            }
+            if (g_wait.sends) Log::Warn("[test] waiting for map: still %s 30 s after \"map %s\": sending it again", gs, g_wait.map.c_str());
+            SendMap(now);
+        }
+        if (now - g_wait.lastLog >= 5000) {
+            g_wait.lastLog = now;
+            Log::Info("[test] waiting for map %s: %s, %.0f s", g_wait.map.c_str(), gs, el / 1000.0);
+        }
+        if (now - g_wait.lastPub >= 250) {
+            g_wait.lastPub = now;
+            char t[64]; snprintf(t, sizeof(t), "loading %s", g_wait.map.c_str());
+            TestOverlay::PublishWait(g_wait.line, t, g_wait.start, false, nullptr);
+        }
+    }
+
+    // tests\state.txt for tests/run.py (--status, and before every run): rewritten when it changes.
+    inline void WriteState() {
+        static std::string s_last;
+        char m[64]; GameState::Map(m, sizeof(m));
+        char gs[96]; GameState::Summary(gs, sizeof(gs));
+        char buf[768];
+        snprintf(buf, sizeof(buf), "pid=%lu\nstate=%s\nmap=%s\nsignon=%d\nengine=%d\nmenu_ui_open=%d\nsummary=%s\nwaiting=%s\nrunning=%s\n",
+                 GetCurrentProcessId(), GameState::Name(GameState::Get()), m, GameState::Signon(), (int)GameState::EngineOk(),
+                 (int)GameState::MenuUiOpen(), gs, g_wait.start ? g_wait.line.c_str() : "", g_active ? "1" : "0");
+        if (s_last == buf) return;
+        std::string d = Dir();
+        if (d.empty()) return;
+        std::string tmp = d + "\\state.tmp", dst = d + "\\state.txt";
+        if (FILE* f = fopen(tmp.c_str(), "wb")) {
+            fputs(buf, f);
+            fclose(f);
+            if (MoveFileExA(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) s_last = buf;
+        }
+    }
+
+    // Present: keys, the request file, a request waiting for a map, and a run whose game ticks stopped.
     inline void OnFrame() {
         static Input::Edge f6, f7;
         if (f6.Pressed(VK_F6)) Request("rage");
@@ -712,14 +893,17 @@ namespace Tests {
                 }
             }
         }
+        MapWaitFrame(now);                       // a request outside a map: load one first
+        WriteState();
         // a run but no game tick for 30 s (or the step's timeout: StallLimitMs): stop it here.
         // Only if the game thread is not inside OnCreateMove right now (it holds the lock while
         // it uses the run); the cleanup lines go out with the next game tick (g_pendingCmds).
         if (g_active && g_lastTickMs && now - g_lastTickMs > 30000 && TryAcquireSRWLockExclusive(&g_runLock)) {
             ULONGLONG lim = StallLimitMs(), quiet = GetTickCount64() - g_lastTickMs;
             if (g_run && quiet > lim) {
-                char why[128];
-                snprintf(why, sizeof(why), "no game ticks for %llu s (not in a map?)", (unsigned long long)(lim / 1000));
+                char why[192], gs[96];
+                GameState::Summary(gs, sizeof(gs));
+                snprintf(why, sizeof(why), "no game ticks for %llu s (game state %s)", (unsigned long long)(lim / 1000), gs);
                 Finish(true, why, false);
             }
             ReleaseSRWLockExclusive(&g_runLock);
@@ -732,6 +916,7 @@ namespace Tests {
     // cannot be sent (console commands are game thread only) and are logged.
     inline void Shutdown() {
         g_shutdown = true;                       // no new runs from here on
+        for (int k = 0; k < 25 && g_waiting; ++k) Sleep(20);   // a request waiting for a map ends (OnFrame)
         if (g_active) {
             g_abortWhy = "SDK ejected";
             for (int k = 0; k < 150 && g_active; ++k) Sleep(20);
@@ -752,7 +937,7 @@ namespace Tests {
         g_pendingCmds.clear();
         ReleaseSRWLockExclusive(&g_runLock);
         std::string d = Dir();
-        if (!d.empty()) DeleteFileA((d + "\\loaded.txt").c_str());
+        if (!d.empty()) { DeleteFileA((d + "\\loaded.txt").c_str()); DeleteFileA((d + "\\state.txt").c_str()); }
     }
 
     // dllmain, the very last thing before FreeLibraryAndExitThread (instance mutex released):

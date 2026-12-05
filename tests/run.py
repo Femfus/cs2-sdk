@@ -4,6 +4,7 @@
   python tests/run.py set <field> <value>     change one setting now (run or not)
   python tests/run.py get [field]             print one setting (or all)
   python tests/run.py list                    scenarios, scripts and settings (no game needed)
+  python tests/run.py --status                CS2, the loaded SDK and the game state (no injection)
 
 Examples:
   python tests/run.py smoke rage_quick scripts/cond.txt          three runs, one summary
@@ -27,8 +28,12 @@ setting on top of the scenario's start config, pin.<field>=<value> holds it ever
      with build/bin/sdk_inject.exe from a copy in %TEMP%/MollySDK (the build output is
      never locked by the game). A copy of the SDK that doesn't answer (no loaded.txt) stops
      it: eject that one with INSERT in game.
-  3. Per run: writes "<name> key=value ..." to %APPDATA%/MollySDK/tests/run.txt, prints the
-     run's [test] lines from log.txt until "DONE <name> pass=N fail=M result=<file>".
+  3. Per run: prints the game state (tests/state.txt: MainMenu / Loading / InMap / NoTicks
+     and the map), writes "<name> key=value ..." to %APPDATA%/MollySDK/tests/run.txt, prints
+     the run's [test] lines from log.txt until "DONE <name> pass=N fail=M result=<file>".
+     Not in a map: the DLL loads one first (map=<name> in the run, else the script's "map"
+     line, else de_nuke; up to 120 s, "[test] waiting for map ..." lines) and then runs; a
+     map that does not come ends the run with "DONE <name> pass=0 fail=1 result=abort".
   The SDK stays injected afterwards (--eject unloads it at the end).
 
 Exit code: 0 all checks of all runs passed, 1 a check failed, 2 CS2 not running / not
@@ -37,7 +42,7 @@ Exit code: 0 all checks of all runs passed, 1 a check failed, 2 CS2 not running 
 
 Options: --timeout=S (per run, default 240), --no-inject (use whatever is loaded),
 --reinject (always eject + inject), --eject (eject at the end; alone: only eject),
---keep (stay injected: the default), --abort (stop the running test).
+--keep (stay injected: the default), --abort (stop the running test), --status.
 """
 import glob, hashlib, os, re, sys, time, shutil, subprocess
 
@@ -49,6 +54,7 @@ LOG = os.path.join(APP, "log.txt")
 LOADED = os.path.join(TESTS, "loaded.txt")
 RUNTXT = os.path.join(TESTS, "run.txt")
 UNLOADED = os.path.join(TESTS, "unloaded.txt")
+STATE = os.path.join(TESTS, "state.txt")
 DLL = os.path.join(ROOT, "build", "bin", "cs2_internal.dll")
 INJ = os.path.join(ROOT, "build", "bin", "sdk_inject.exe")
 LOCAL_SCRIPTS = os.path.join(ROOT, "tests", "scripts")
@@ -344,12 +350,48 @@ def cmd_cfg(pid, line):
     return 4
 
 
+# ---- game state ----
+def game_state(pid):
+    """One line from tests/state.txt (written by the DLL when it changes), or None."""
+    d = read_kv(STATE)
+    if not d or d.get("pid") != str(pid) or not loaded(pid):
+        return None
+    s = "state=%s map=%s" % (d.get("state", "?"), d.get("map", ""))
+    if d.get("state") == "Loading":
+        s += " signon=%s" % d.get("signon", "?")
+    if d.get("engine") == "0":
+        s += " (engine state unavailable: from ticks only)"
+    if d.get("state") == "InMap" and d.get("menu_ui_open") == "1":
+        s += " menu_ui_open=1"
+    if d.get("waiting"):
+        s += ' waiting="%s"' % d["waiting"]
+    if d.get("running") == "1":
+        s += " (a test is running)"
+    return s
+
+
+def cmd_status(pid, cmd):
+    print("cs2: pid %d, %s" % (pid, "-insecure" if "-insecure" in (cmd or "") else "NOT -insecure"))
+    have = loaded(pid)
+    if not have:
+        print("sdk: no SDK with test support loaded%s" % (" (but log.txt is live: another copy?)" if log_alive() else ""))
+        return 3
+    print("sdk: loaded (%s)%s" % (have.get("build", "?"),
+          "; build/bin/cs2_internal.dll changed since" if os.path.exists(DLL) and dll_changed(pid, have) else ""))
+    st = game_state(pid)
+    print("game:", st or "no state.txt yet (the game has not rendered a frame since injection?)")
+    return 0
+
+
 # ---- runs ----
-def run_one(line, name, timeout):
+def run_one(line, name, timeout, pid=None):
     """(passed, failed, result file, status) of one run."""
     log = LogReader()
+    st = game_state(pid) if pid else None
     request(line)
     print("\n=== requested:", line)
+    if st:
+        print("game:", st)
     done = re.compile(r"DONE %s pass=(\d+) fail=(\d+) result=(.*)$" % re.escape(name))
     ignored = '"%s" ignored' % line
     end = time.time() + timeout
@@ -398,7 +440,7 @@ def main():
 
     if args and args[0] == "list":
         return cmd_list()
-    if not args and not ({"eject", "abort"} & set(opts)):
+    if not args and not ({"eject", "abort", "status"} & set(opts)):
         print(__doc__)
         return 2
     if args and args[0] in ("set", "get") and (args[0] == "get" and len(args) > 2 or args[0] == "set" and len(args) < 3):
@@ -413,6 +455,8 @@ def main():
         print("CS2 is running WITHOUT -insecure: refusing to inject. Command line:", cmd)
         return 2
 
+    if "status" in opts:
+        return cmd_status(pid, cmd)
     if args and args[0] in ("set", "get"):
         return cmd_cfg(pid, " ".join(args))
     if "abort" in opts:
@@ -442,7 +486,7 @@ def main():
 
     results = []
     for r in staged:
-        p, f, res, status = run_one(" ".join(r), r[0], timeout)
+        p, f, res, status = run_one(" ".join(r), r[0], timeout, pid)
         results.append((r, p, f, res, status))
         if status.startswith("timeout"):
             print(status)

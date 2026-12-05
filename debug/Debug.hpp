@@ -14,6 +14,7 @@
 #include "../engine/Trace.hpp"
 #include "../engine/Visibility.hpp"
 #include "../engine/ServerLog.hpp"
+#include "../engine/GameState.hpp"
 #include "../offsets/Runtime.hpp"
 #include "../offsets/SchemaTable.hpp"
 #include "SelfTest.hpp"
@@ -115,8 +116,11 @@ namespace Debug {
         Log::Info("fps=%d  res=%dx%d  menu=%s", fps, sw, sh, Menu::g_open ? "open" : "closed");
         Log::Info("entlist=%p  controllers=%d  pawns=%d  alive_others=%d  enemies=%d",
                   (void*)list, controllers, pawns, alive, enemies);
-        Log::Info("createmove=%s ticks=%ld",
-                  CreateMove::g_installed ? "hooked" : "NO", (long)CreateMove::g_ticks);
+        {
+            char gs[96]; GameState::Summary(gs, sizeof(gs));
+            Log::Info("createmove=%s ticks=%ld  game=%s",
+                      CreateMove::g_installed ? "hooked" : "NO", (long)CreateMove::g_ticks, gs);
+        }
         {
             int alive_cached = 0;
             for (const CachedPlayer& p : EntityCache::Alive()) { (void)p; ++alive_cached; }

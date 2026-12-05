@@ -109,6 +109,9 @@ namespace Tests { namespace Script {
         "air_presses", "speed_at_press_max", "speed_at_press_avg", "shot_speed_max", "ticks_to_press_median",
         "ticks_to_press_max", "target_ticks", "rage_ticks", "ticks", "speed", "grounded", "bot_dist", "nofire_rate",
         "view_pitch", "view_yaw", "console_ok", "trace_ok", "aimpunch_ok", "hitcounter",
+        // game state (engine/GameState.hpp; game_state 0 MainMenu, 1 Loading, 2 InMap, 3 NoTicks), and
+        // map.<name> (1 on that map, e.g. map.de_nuke)
+        "game_state", "in_map", "connected", "signon", "state_engine_ok", "menu_ui_open", "tick_age_ms",
         // movement conditions (sampled once per tick over the case)
         "air_ticks", "duck_ticks", "walking_ticks", "takeoffs", "landings", "alive_ticks", "speed_max", "speed_avg",
         "speed_ratio_max", "dir_err_avg", "dir_err_max", "along_speed_avg", "dir_n", "bot_duck_ticks", "bot_air_ticks", "bot_speed_max", "bot_dmg", "bot_deaths", "bot_hp",
@@ -140,7 +143,11 @@ namespace Tests { namespace Script {
         "misses.nofire", "misses.seed", "misses.accuracy", "misses.eye", "misses.lagcomp_time", "misses.pose_angle",
         "misses.pose_position", "misses.pose_anim", "misses.predicted", "misses.hitbox",
     };
-    inline bool KnownMetric(const std::string& m) { for (auto* k : kMetrics) if (m == k) return true; return false; }
+    inline bool KnownMetric(const std::string& m) {
+        if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>
+        for (auto* k : kMetrics) if (m == k) return true;
+        return false;
+    }
     inline bool KnownOp(const std::string& o) { return o == "<" || o == "<=" || o == ">" || o == ">=" || o == "==" || o == "!="; }
     inline bool Compare(double v, const std::string& op, double x) {
         if (op == "<") return v < x;   if (op == "<=") return v <= x;

@@ -28,6 +28,7 @@
 #include "../interfaces/Schema.hpp"
 #include "../engine/Trace.hpp"
 #include "../engine/Console.hpp"
+#include "../engine/GameState.hpp"
 #include "../features/AimPunch.hpp"
 #include "../features/ShotLog.hpp"
 #include "../features/HitFx.hpp"
@@ -91,6 +92,7 @@ namespace Hooks {
         InFlight::Guard inflight(InFlight::SetRelMouse);   // R7: unload waits for this hook to return
         if (window) g_sdlWindow = window;        // guaranteed-correct window handle
         if (!Menu::g_open) g_savedRel = enabled;  // track what the game actually wants
+        GameState::SetGameRelMouse(enabled);      // off in a map = a game UI with a cursor is up
         if (Menu::g_open) enabled = false;        // keep the cursor free while the menu is up
         return oSetRelMouse(window, enabled);
     }
@@ -155,6 +157,8 @@ namespace Hooks {
     LRESULT WINAPI hkWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         InFlight::Guard inflight(InFlight::WndProc);   // R7: unload waits for this hook to return
         Input::OnWndProc(msg, wp, lp);   // ROADMAP R6: record every key/button, even ones we swallow
+        GameState::NoteWndThread();
+        Console::Pump();                 // console lines queued off the game thread (main menu: no CreateMove)
         bool swallow = false;
         // Announce ImGui use before checking g_unloading (seq_cst on both sides): either
         // teardown sees the count and waits before DestroyContext, or this call sees
@@ -294,6 +298,7 @@ namespace Hooks {
 
             // hook WndProc so ImGui gets keyboard/mouse
             Input::g_hwnd = g_hWnd;
+            Console::g_wakeWnd = g_hWnd;   // Console::Queue wakes the window thread with WM_NULL
             // the old proc is read first: a message can reach hkWndProc as soon as it is in
             g_oWndProc = (WNDPROC)GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC);
             if (WNDPROC prev = (WNDPROC)SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc))
@@ -324,6 +329,8 @@ namespace Hooks {
         Profile::Scope frameScope(pzFrame);
 
         g_client_base = Offsets::ClientBase();
+        GameState::NotePresentThread();
+        GameState::Update();                         // main menu / loading / in a map (engine/GameState.hpp)
         { Profile::Scope z(pzCache);
         EntityCache::Update(g_client_base); }        // the one entity-list walk per frame
         uintptr_t local_pawn = EntityCache::g_localPawn;
@@ -445,6 +452,7 @@ namespace Hooks {
         AimPunch::Resolve();       // recoil: the game's aim punch function (ragebot recoil compensation)
         ShotLog::Resolve();        // server hit counter (shot log / tests)
         Console::Resolve();        // client console commands (tests)
+        GameState::Resolve();      // main menu / loading / in a map: engine IsInGame, signon, level name
 
         WNDCLASSEXA wc = { sizeof(wc), 0, DefWindowProcA, 0, 0, GetModuleHandleA(nullptr),
                            nullptr, nullptr, nullptr, nullptr, "tmp_dx11", nullptr };

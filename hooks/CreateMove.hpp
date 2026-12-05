@@ -16,6 +16,8 @@
 #include "../features/VelocityGraph.hpp"
 #include "../engine/Visibility.hpp"
 #include "../engine/TickContext.hpp"
+#include "../engine/GameState.hpp"
+#include "../engine/Console.hpp"
 #include "../tests/Tests.hpp"
 #include "InFlight.hpp"
 
@@ -62,6 +64,8 @@ namespace CreateMove {
         static int s_lastTick = -1;
         TickContext ctx;
         ctx.Build(input, cmd, (Movement::g_active && Input::Focused()) || Tests::Active(), s_lastTick);
+        GameState::OnTick(ctx.controller != 0);   // ticks running + local controller (engine/GameState.hpp)
+        Console::Pump();                          // console lines queued by other threads
         AntiAim::FixStaleCmd(ctx);   // command started from the last fake angles
         Tests::PreCmd(ctx);          // keys a test run holds, before any feature reads the command
         Tests::ApplyMove(ctx);       // movement a test run simulates, before Movement / Ragebot
