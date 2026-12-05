@@ -1660,6 +1660,15 @@ namespace Tests {
                     }
                 }
                 ss->freshTried = false;
+                if (c.kind == KHitbox && bp) {
+                    // armor / helmet change a hit's health drop (ShotLog tells head from body by it)
+                    int helmet = -1;
+                    if (Autowall::detail::m_pItemServices && Autowall::detail::m_bHasHelmet) {
+                        uintptr_t is = Read<uintptr_t>(bp + Autowall::detail::m_pItemServices);
+                        if (is) helmet = Read<bool>(is + Autowall::detail::m_bHasHelmet) ? 1 : 0;
+                    }
+                    r.Out("%s: bot health %d armor %d helmet %d", c.rc.name, hp, Read<int32_t>(bp + EO::m_ArmorValue), helmet);
+                }
             }
             uintptr_t pawn = 0;
             int lineSlot = EnemySlot(r.local, pawn);
@@ -1835,14 +1844,20 @@ namespace Tests {
                 if (pending && GetTickCount64() - ss->winMs < (ULONGLONG)c.ms + 1000) return Wait;   // let them resolve
                 x.presses = (int)(Ragebot::g_shots - ss->shots0);
                 x.scopes = (int)(Ragebot::g_scopes - ss->scopes0);
+                static const char* kState[] = { "pending", "HIT", "miss", "nofire" };
                 if (r.ParamI("trace", 0)) {
-                    static const char* kState[] = { "pending", "HIT", "miss", "nofire" };
                     for (int i = st->logStart; i < ShotLog::g_count; ++i)
                         r.Out("  tr shot tick %d: %s", ShotLog::g_shots[i].in.tick, kState[ShotLog::g_shots[i].state]);
                 }
                 int lastSlot = 0;
                 for (int i = st->logStart; i < ShotLog::g_count; ++i) {
                     const ShotLog::Shot& s = ShotLog::g_shots[i];
+                    // hitbox cases: each shot's hitbox, health drop and latency (a body count
+                    // tells an aim point outside the head from two hits read off one drop)
+                    if (c.kind == KHitbox)
+                        r.Out("  shot %2d tick %d %-6s hitbox %d point %d dmg %2d%s lat %d when %.3f",
+                              i - st->logStart, s.in.tick, kState[s.state], s.in.hitbox, s.in.index, s.dmg,
+                              s.dmg >= 3 ? " head" : "     ", s.latency, s.in.when);
                     if (s.in.hc >= 0 && s.in.hc < x.hcMin) x.hcMin = s.in.hc;
                     if (c.rc.hc > 0.f && s.in.hc < (int)c.rc.hc) ++x.hcBelow;
                     if (lastSlot) { ++x.trans; if (s.in.slot != lastSlot) ++x.alt; }
@@ -1851,7 +1866,14 @@ namespace Tests {
                     ++x.fired;
                     if (s.state == ShotLog::Hit) {
                         ++x.hits;
-                        if (s.killed) ++x.killed; else if (s.head) ++x.headHits; else ++x.bodyHits;
+                        // hitbox cases: head by a drop >= kBoxHeadDrop, not ShotLog's kHeadDrop (5).
+                        // A bot with a helmet takes ~5.4 a head hit here (measured 5/6 alternating,
+                        // mp_free_armor 2), unarmored 7, body 0-1: 5 sat at the edge and an armored
+                        // bot read as "head 4 body 4" (2026-12-05 regression, 2 runs; not the aim:
+                        // every point in the head, 8/8 hits with nospread).
+                        constexpr int kBoxHeadDrop = 3;
+                        bool head = c.kind == KHitbox ? s.dmg >= kBoxHeadDrop : s.head;
+                        if (s.killed) ++x.killed; else if (head) ++x.headHits; else ++x.bodyHits;
                     } else { ++x.misses; if (s.reason == ShotLog::RRecoil) ++x.recoil; }
                 }
                 if (c.kind == KTarget) {

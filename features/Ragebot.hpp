@@ -1691,6 +1691,7 @@ namespace Ragebot {
     // vis: 0 seen visible (recent visibility result), 1 unknown, 2 seen hidden
     struct Cand { int slot; uintptr_t pawn; float score; int vis; };
     inline int g_lastShotSlot = 0;   // cycle mode: the next slot after this one comes first
+    inline int g_lastShotMode = -1;  // rage_target g_lastShotSlot was shot under (a change forgets it)
 
     inline int Candidates(uintptr_t local, const Vector3& eye, const Vector3& view, Cand* out) {
         int localTeam = Read<uint8_t>(local + EO::m_iTeamNum);
@@ -1712,10 +1713,6 @@ namespace Ragebot {
             c.slot = i; c.pawn = pawn;
             Visibility::State vs = Visibility::Get(i, pawn);
             c.vis = vs == Visibility::State::Visible ? 0 : vs == Visibility::State::Hidden ? 2 : 1;
-            // the player shot last, still in sight, first (FOV / distance / health modes):
-            // its points are the likeliest to be visible again and it keeps the aim on one
-            // target instead of flicking between two close scores
-            if (c.vis == 0 && i == g_lastShotSlot && g_cfg.rage_target != SelCycle) c.vis = -1;
             switch (g_cfg.rage_target) {
                 case SelDistance: c.score = (head - eye).Length(); break;
                 case SelHealth:   c.score = (float)Read<int32_t>(pawn + EO::m_iHealth); break;
@@ -1723,13 +1720,21 @@ namespace Ragebot {
                 default:          c.score = fov; break;
             }
         }
-        // the last target in sight, then seen visible, unknown, hidden; then by score
+        // seen visible, unknown, hidden; then by score; on an equal score the player shot
+        // last first (FOV / distance / health: keeps the aim on one target between two equal
+        // ones, e.g. the same health). Only a tie: the scan takes the first candidate with a
+        // point, so moving the last target ahead of a better score made the selection break
+        // the target mode (tests: rage_settings tgt_dist chose the farther bot on every tick
+        // after tgt_fov shot it).
         // (insertion sort, n <= 64)
+        if (g_lastShotMode != g_cfg.rage_target) { g_lastShotMode = g_cfg.rage_target; g_lastShotSlot = 0; }
+        int last = g_cfg.rage_target != SelCycle ? g_lastShotSlot : 0;
         for (int i = 1; i < n; ++i) {
             Cand k = out[i]; int j = i - 1;
-            auto before = [](const Cand& a, const Cand& b) {
+            auto before = [last](const Cand& a, const Cand& b) {
                 if (a.vis != b.vis) return a.vis < b.vis;
-                return a.score < b.score;
+                if (a.score != b.score) return a.score < b.score;
+                return a.slot == last && b.slot != last;
             };
             while (j >= 0 && before(k, out[j])) { out[j + 1] = out[j]; --j; }
             out[j + 1] = k;
@@ -1999,6 +2004,7 @@ namespace Ragebot {
         g_pressWhen = 0.f; g_engageTick = -1; g_engageSlot = 0;
         g_aimNow = false; g_target = 0; g_scopeWait = 0;
         g_cur = {}; g_sticky = {}; g_awTick = false;
+        g_lastShotSlot = 0;   // a new engagement: no "last target" from an old one
         g_acc.ok = false; g_mo.ok = false;
         g_walkPrev = g_walkRelease = false;
         g_predTick = -1;

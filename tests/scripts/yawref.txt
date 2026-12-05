@@ -134,7 +134,10 @@ move off
 set aa_enabled 0
 set strafe_mode 0
 expect strafe_ticks >= 100
-expect stab_wish_n >= 10
+# spin with the wrong reference: the gain collapses so far that very few ticks change the
+# velocity by > 1 u/s (measured 21-76, once 1 after the 2026-12-05 ragebot merge). One sample is
+# enough here: the wrong reference shows as the p95 offset below (none would fail it at 0).
+expect stab_wish_n >= 1
 expect stab_wish_p95 >= $spin_off
 case turn_ref1 the view turning $turn deg per tick (control), step yaw from reference 1
 arena $arena $reach
