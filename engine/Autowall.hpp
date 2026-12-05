@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include "../debug/Log.hpp"
+#include "../debug/Profile.hpp"
 #include "../memory/Memory.hpp"
 #include "../memory/Pattern.hpp"
 #include "../offsets/patterns.hpp"
@@ -375,6 +376,9 @@ namespace Autowall {
     struct Weapon { float damage, hsMult, armorRatio, pen, range, rangeMod; int bullets; };
     inline Weapon g_weapon{};
     inline bool   g_haveWeapon = false;
+    // Shotguns: the spread cone (spread + inaccuracy, tangent) of this tick, set by the
+    // ragebot (SetCone) for the expected pellet hits; 0 = unknown (every pellet counted).
+    inline float  g_cone = 0.f;
 
     inline bool ReadWeapon(uintptr_t weapon, Weapon& w) {
         using namespace detail;
@@ -397,6 +401,7 @@ namespace Autowall {
     // Once per tick before Damage / OpenDamage: the shooter and the weapon. False = no
     // prediction this tick (weapon data unreadable, or autowall off).
     inline bool Begin(uintptr_t localPawn, uintptr_t weapon) {
+        g_cone = 0.f;
         g_haveWeapon = detail::g_ok && localPawn && ReadWeapon(weapon, g_weapon);
         detail::g_local = localPawn;
         detail::g_team  = localPawn ? Read<uint8_t>(localPawn + EO::m_iTeamNum) : 0;
@@ -440,6 +445,24 @@ namespace Autowall {
         return dmg > 0.f ? dmg : 0.f;
     }
 
+    inline void SetCone(float cone) { g_cone = (std::isfinite(cone) && cone > 0.f) ? cone : 0.f; }
+
+    // Pellets expected to hit at `dist` (shotguns; 1 bullet: 1). Damage x bullets assumed
+    // every pellet hits. A pellet leaves at r x cone off the aim line with r uniform in
+    // [0, 1] (the spread function, see Ragebot's hit chance), so the share inside a target
+    // of radius kPelletR units is about kPelletR / (dist x cone). An estimate (one radius
+    // for every hitbox, spread and inaccuracy taken as one cone), at least 1 pellet.
+    constexpr float kPelletR = 8.f;
+    inline float ExpectedPellets(float dist) {
+        const Weapon& w = g_weapon;
+        if (w.bullets <= 1) return 1.f;
+        if (!(g_cone > 0.f) || !(dist > 0.f)) return (float)w.bullets;
+        float frac = kPelletR / (dist * g_cone);
+        if (frac > 1.f) frac = 1.f;
+        float n = (float)w.bullets * frac;
+        return n > 1.f ? n : 1.f;
+    }
+
     // Damage at a point the eye sees directly (no wall, no penetration): range falloff and
     // scaling only, no engine call. hitgroup: of the capsule the point is on.
     inline float OpenDamage(const Vector3& eye, const Vector3& point, uintptr_t target, int hitgroup) {
@@ -448,7 +471,23 @@ namespace Autowall {
         float dist = (point - eye).Length();
         if (dist > w.range) return 0.f;
         float d = w.damage * powf(w.rangeMod, dist / 500.f);
-        return Scale(d, hitgroup, target, w) * (float)w.bullets;
+        return Scale(d, hitgroup, target, w) * ExpectedPellets(dist);
+    }
+
+    // The most any bullet through `point` can do: open air (a wall only takes damage away),
+    // at the best hitgroup factor it could land on. limb: the point is on an arm / leg
+    // (hitgroup 4-7): the bullet meets that limb first, so its own factor bounds it.
+    // The autowall call is skipped when this is under the damage wanted.
+    inline float MaxDamage(const Vector3& eye, const Vector3& point, uintptr_t target, int group) {
+        if (!g_haveWeapon) return 0.f;
+        bool limb = group >= 4 && group <= 7;
+        if (limb) return OpenDamage(eye, point, target, group);
+        float best = 0.f;
+        for (int g : { 1, 2, 3, 6 }) {
+            float d = OpenDamage(eye, point, target, g);
+            if (d > best) best = d;
+        }
+        return best;
     }
 
     // Predicted damage to `target` of a bullet from `eye` through `point` (walls included),
@@ -462,6 +501,7 @@ namespace Autowall {
         if (dir.IsZero() || !std::isfinite(dir.x) || !std::isfinite(dir.z)) return 0.f;
         Vector3 delta = dir * g_weapon.range;
 
+        PROFILE_ZONE("autowall", "game");
         LARGE_INTEGER t0, t1;
         QueryPerformanceCounter(&t0);
         RawOut o;
@@ -482,7 +522,7 @@ namespace Autowall {
         g_lastWalls = o.walls;
         if (!o.found || !(o.damage > 0.f) || !std::isfinite(o.damage)) { g_lastDmg = 0.f; return 0.f; }
         hitgroup = (o.hitgroup >= 0 && o.hitgroup <= 10) ? o.hitgroup : 0;
-        float d = Scale(o.damage, hitgroup, target, g_weapon) * (float)g_weapon.bullets;
+        float d = Scale(o.damage, hitgroup, target, g_weapon) * ExpectedPellets((point - eye).Length());
         g_lastDmg = d;
         return d;
     }
