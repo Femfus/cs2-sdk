@@ -113,13 +113,46 @@ namespace ConfigIO {
                 }
                 return Eat('"');
             }
+            // from_chars, not strtod: strtod follows the CRT locale (a ',' decimal point after
+            // a setlocale anywhere in the process), the writer's to_chars never does. Same
+            // accepted forms as before except hex ("0x..."), which the writer never produces.
             bool Number(double& v) {
                 Ws();
-                char* e = nullptr;
-                v = strtod(p, &e);
-                if (e == p || e > end) return false;
-                if (!std::isfinite(v)) return false;   // strtod also reads "inf", "nan" and 1e999
-                p = e; return true;
+                const char* s = p;
+                if (s < end && *s == '+') {                    // strtod took a leading '+'
+                    ++s;
+                    if (s < end && (*s == '+' || *s == '-')) return false;
+                }
+                auto r = std::from_chars(s, end, v, std::chars_format::general);
+                if (r.ptr == s) return false;
+                if (r.ec == std::errc::result_out_of_range) {
+                    // strtod: overflow -> inf (refused below), underflow -> 0 (kept)
+                    if (Magnitude(s, r.ptr) > 0) return false;
+                    v = *s == '-' ? -0.0 : 0.0;
+                } else if (r.ec != std::errc{}) return false;
+                if (!std::isfinite(v)) return false;   // also reads "inf", "nan"
+                p = r.ptr; return true;
+            }
+            // rough decimal exponent of a number text: > 0 for huge, <= 0 for tiny
+            static long Magnitude(const char* s, const char* e) {
+                if (s < e && *s == '-') ++s;
+                long mag = 0; bool lead = true, frac = false;
+                for (; s < e && *s != 'e' && *s != 'E'; ++s) {
+                    if (*s == '.') { frac = true; continue; }
+                    if (lead && *s == '0') { if (frac) --mag; continue; }
+                    if (lead) { lead = false; if (frac) break; }
+                    if (!frac) ++mag;
+                }
+                if (lead) return 0;                            // all zeros
+                while (s < e && *s != 'e' && *s != 'E') ++s;
+                if (s < e) {
+                    long x = 0; const char* q = s + 1;
+                    if (q < e && *q == '+') ++q;
+                    if (std::from_chars(q, e, x).ec == std::errc::result_out_of_range)
+                        x = (q < e && *q == '-') ? -1000000 : 1000000;
+                    mag += x;
+                }
+                return mag;
             }
             bool Lit(const char* w) {
                 size_t n = strlen(w);
@@ -318,7 +351,9 @@ namespace ConfigIO {
     inline bool Save(const char* name, std::string& err) {
         if (!ValidName(name)) { err = "use letters, digits, space, - or _ (max 32)"; return false; }
         if (Dir().empty())    { err = "APPDATA not set"; return false; }
-        std::string path = PathFor(name), tmp = path + ".tmp", text = Serialize(g_cfg);
+        Config c = g_cfg;
+        Sanitize(c);                                     // the file holds what Load will give back
+        std::string path = PathFor(name), tmp = path + ".tmp", text = Serialize(c);
         FILE* f = nullptr;
         if (fopen_s(&f, tmp.c_str(), "wb") || !f) { err = "cannot write " + tmp; return false; }
         bool wrote = fwrite(text.data(), 1, text.size(), f) == text.size();

@@ -48,13 +48,17 @@ DWORD WINAPI MainThread(LPVOID) {
     Log::Info("ejecting");
     // waits for render-thread teardown and for every hook call to return (R7)
     bool idle = Hooks::Shutdown();
-    if (!idle) return 0;                  // something is still executing our code: never free it
-                                          // (the log stays open: hooks may still write to it)
+    if (!idle) {                          // something is still executing our code: never free it
+        Tests::MarkUnloaded(false);       // (the log stays open: hooks may still write to it)
+        return 0;
+    }
     if (!Log::Shutdown()) {               // log writer stuck in a console write: same
         Log::Warn("unload: log writer blocked for 2 s; staying loaded to avoid a crash");
+        Tests::MarkUnloaded(false);
         return 0;
     }
     CloseHandle(g_instance);              // a new copy may be injected from here on
+    Tests::MarkUnloaded(true);            // tests/run.py waits for this (tests/unloaded.txt)
     FreeLibraryAndExitThread(g_hInst, 0);
     return 0;
 }

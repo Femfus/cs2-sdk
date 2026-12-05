@@ -752,7 +752,7 @@ namespace Ragebot {
         g_tpLast = tick;
         for (int i = 1; i <= 64; ++i) {
             uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
-            if (!pawn || !IsAlive(pawn)) { g_tpPawn[i] = 0; continue; }
+            if (!pawn || !IsAlive(pawn) || IsDormant(pawn)) { g_tpPawn[i] = 0; continue; }   // out of dormancy = appeared
             Vector3 o = GetAbsOrigin(pawn);
             bool jump = g_tpPawn[i] != pawn ? !first : (o - g_tpPos[i]).Length() > kTpJump;
             if (jump) { g_tpTick[i] = tick; InterlockedIncrement(&g_tpJumps); }
@@ -982,8 +982,10 @@ namespace Ragebot {
         if (shot && mode == StopQuick) g_stopLeft = 0;   // this tick still stops; the player's keys from the next
         else --g_stopLeft;
 
+        // max speed unknown (another weapon since the latch started): don't brake with the old one's
         float vmax = 0.f;
-        if (MaxSpeed(ctx.weapon, vmax)) { g_stopVmax = vmax; g_stopThr = kAccurate * vmax; }
+        if (!MaxSpeed(ctx.weapon, vmax)) { StopEnd(); return; }
+        g_stopVmax = vmax; g_stopThr = kAccurate * vmax;
         float goal = mode == StopQuick ? g_stopThr - kQuickMargin : kFullGoal;
         float sp = g_speed2D;
         bool counter = false;
@@ -1116,15 +1118,19 @@ namespace Ragebot {
     inline Vector3  g_lastOrigin{};          // SelfTpTrack: the origin at g_originTick
     inline int      g_originTick = -1;
     inline int      g_selfTpTick = -1;       // our last teleport seen; -1 = settled
+    inline bool     g_selfDead = false;      // dead / no pawn seen since the last alive tick (a respawn follows)
     inline volatile LONG g_selfTpWaits = 0;  // presses held by it (kept apart from g_tpHeld)
 
     // Every tick (the ragebot on or not): a teleport of the LOCAL player starts the settle
-    // wait (kSelfTpDist). Target teleports are the separate guard TpTrack / TpHold.
+    // wait (kSelfTpDist), and so does the first alive tick after a dead one (respawn; not
+    // the first tick after inject while alive). Target teleports are the separate guard
+    // TpTrack / TpHold.
     inline void SelfTpTrack(TickContext& ctx) {
         if (ctx.tick < 0 || ctx.tick == g_originTick) return;
-        if (!ctx.pawn || !ctx.alive) { g_originTick = -1; return; }
+        if (!ctx.pawn || !ctx.alive) { g_originTick = -1; g_selfDead = true; return; }
         Vector3 o = GetAbsOrigin(ctx.pawn);
-        if (g_originTick == ctx.tick - 1) {
+        if (g_selfDead) { g_selfTpTick = ctx.tick; g_selfDead = false; }
+        else if (g_originTick == ctx.tick - 1) {
             float dx = o.x - g_lastOrigin.x, dy = o.y - g_lastOrigin.y;   // horizontal: a long fall is no teleport
             if (dx * dx + dy * dy > kSelfTpDist * kSelfTpDist) g_selfTpTick = ctx.tick;
         }
@@ -1483,6 +1489,7 @@ namespace Ragebot {
         float apexSpread = Read<float>(vd + vd_spread + 4 * modeApex);
         if (!std::isfinite(apexSpread) || apexSpread < 0.f || apexSpread > 1.f) return false;
         float inacc = n.stand + n.jump;   // turning / leftover penalty left out: optimistic on purpose
+        if (inacc > 1.f) inacc = 1.f;     // FX_FireBullets: min(inaccuracy, 1)
         int hcSave = g_hc; float spSave = g_hcSpread, inSave = g_hcInacc;
         bool ok = HitChanceWith(weapon, target, eye, bullet, apexSpread, inacc, want, false);
         g_hc = hcSave; g_hcSpread = spSave; g_hcInacc = inSave;
@@ -1521,7 +1528,7 @@ namespace Ragebot {
         int n = 0;
         for (int i = 1; i <= 64; ++i) {
             uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
-            if (!pawn || pawn == local || !IsAlive(pawn)) continue;
+            if (!pawn || pawn == local || !IsAlive(pawn) || IsDormant(pawn)) continue;   // dormant: stale pose
             if (g_cfg.rage_team_check && Read<uint8_t>(pawn + EO::m_iTeamNum) == localTeam) continue;
             if (m_bGunGameImmunity && Read<bool>(pawn + m_bGunGameImmunity)) continue;
             Vector3 head;
@@ -1783,25 +1790,27 @@ namespace Ragebot {
         return false;
     }
 
+    // Off, dead or no pawn: let go of what we hold, then Reset.
+    inline void ReleaseAndReset(UserCmd::Cmd& cmd) {
+        // a press of ours must still be let go, or the server keeps "holding" attack
+        if ((g_pressNow || g_scopeNow) && cmd.cmd) {
+            if (g_pressNow) cmd.Release(UserCmd::IN_ATTACK);
+            if (g_scopeNow) cmd.Release(UserCmd::IN_ATTACK2);
+        }
+        // walk (IN_SPEED) of ours too, unless the player holds it
+        if (g_walkNow && cmd.cmd && !(cmd.Buttons() & UserCmd::IN_SPEED)) SetWalk(cmd, false);
+        Reset();
+    }
+
     // Called from hkCreateMove after the original, before anti-aim. Returns true if the
     // command was aimed (silently): the caller then skips the key sync like for silent aim.
     inline bool OnCreateMove(TickContext& ctx) {
         UserCmd::Cmd& cmd = ctx.cmd;
         SelfTpTrack(ctx);   // the local player teleported: wait for the movement to settle
         TpTrack(ctx.tick);  // a target teleported / appeared: per-target hold
-        if (!g_cfg.rage_enabled || !ctx.active || AntiAim::g_stop || !cmd.Ok()) {
-            // a press of ours must still be let go, or the server keeps "holding" attack
-            if ((g_pressNow || g_scopeNow) && cmd.cmd) {
-                if (g_pressNow) cmd.Release(UserCmd::IN_ATTACK);
-                if (g_scopeNow) cmd.Release(UserCmd::IN_ATTACK2);
-            }
-            // walk (IN_SPEED) of ours too, unless the player holds it
-            if (g_walkNow && cmd.cmd && !(cmd.Buttons() & UserCmd::IN_SPEED)) SetWalk(cmd, false);
-            Reset();
-            return false;
-        }
+        if (!g_cfg.rage_enabled || !ctx.active || AntiAim::g_stop || !cmd.Ok()) { ReleaseAndReset(cmd); return false; }
         uintptr_t local = ctx.pawn;
-        if (!local || !ctx.alive) { Reset(); return false; }
+        if (!local || !ctx.alive) { ReleaseAndReset(cmd); return false; }
 
         int tick = ctx.tick;
         bool userAttack = false;

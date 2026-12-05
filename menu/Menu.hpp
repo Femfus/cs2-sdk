@@ -156,15 +156,15 @@ namespace Menu {
         ImGui::Combo("Yaw", &g_cfg.aa_yaw, AntiAim::kYawNames);
         if (g_cfg.aa_yaw == AntiAim::YawBackward || g_cfg.aa_yaw == AntiAim::YawJitter) {
             ImGui::SetNextItemWidth(220.f);
-            ImGui::SliderFloat("Yaw offset", &g_cfg.aa_yaw_offset, -180.f, 180.f, "%.0f deg");
+            ImGui::SliderFloat("Yaw offset", &g_cfg.aa_yaw_offset, -180.f, 180.f, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
         }
         if (g_cfg.aa_yaw == AntiAim::YawJitter) {
             ImGui::SetNextItemWidth(220.f);
-            ImGui::SliderFloat("Jitter range", &g_cfg.aa_jitter, 0.f, 180.f, "%.0f deg");
+            ImGui::SliderFloat("Jitter range", &g_cfg.aa_jitter, 0.f, 180.f, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
         }
         if (g_cfg.aa_yaw == AntiAim::YawSpin) {
             ImGui::SetNextItemWidth(220.f);
-            ImGui::SliderFloat("Spin speed", &g_cfg.aa_spin_speed, 1.f, 60.f, "%.0f deg/tick");
+            ImGui::SliderFloat("Spin speed", &g_cfg.aa_spin_speed, 1.f, 60.f, "%.0f deg/tick", ImGuiSliderFlags_AlwaysClamp);
         }
         ImGui::TextDisabled("-insecure / HvH servers only. Off while shooting, using,");
         ImGui::TextDisabled("holding a grenade, on ladders and in noclip.");
@@ -185,7 +185,7 @@ namespace Menu {
         ImGui::SetNextItemWidth(160.f);
         ImGui::Combo("Target", &g_cfg.rage_target, Ragebot::kSelectNames);
         ImGui::SetNextItemWidth(220.f);
-        ImGui::SliderFloat("Max FOV", &g_cfg.rage_fov, 1.f, 180.f, "%.0f deg");
+        ImGui::SliderFloat("Max FOV", &g_cfg.rage_fov, 1.f, 180.f, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Checkbox("Team check##rage", &g_cfg.rage_team_check);
 
         SectionLabel("Hitboxes");
@@ -196,9 +196,9 @@ namespace Menu {
         ImGui::Checkbox("Multipoint", &g_cfg.rage_multipoint);
         ImGui::BeginDisabled(!g_cfg.rage_multipoint);
         ImGui::SetNextItemWidth(220.f);
-        ImGui::SliderFloat("Head scale", &g_cfg.rage_head_scale, 0.f, 100.f, "%.0f%%");
+        ImGui::SliderFloat("Head scale", &g_cfg.rage_head_scale, 0.f, 100.f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetNextItemWidth(220.f);
-        ImGui::SliderFloat("Body scale", &g_cfg.rage_body_scale, 0.f, 100.f, "%.0f%%");
+        ImGui::SliderFloat("Body scale", &g_cfg.rage_body_scale, 0.f, 100.f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
 
         ImGui::Checkbox("Autofire", &g_cfg.rage_autofire);
@@ -208,7 +208,7 @@ namespace Menu {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Aims against the weapon's recoil (aim punch), so sprays stay on the target.");
         ImGui::SetNextItemWidth(220.f);
-        ImGui::SliderFloat("Hit chance", &g_cfg.rage_hitchance, 0.f, 100.f, "%.0f%%");
+        ImGui::SliderFloat("Hit chance", &g_cfg.rage_hitchance, 0.f, 100.f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Autofire waits until this share of the weapon's spread hits the target. 0 = off.");
         ImGui::Checkbox("Exact seed hit chance", &g_cfg.rage_seedhc);
@@ -226,7 +226,7 @@ namespace Menu {
             ImGui::SetTooltip("Also shoots through walls when the predicted damage reaches the minimum damage.");
         ImGui::BeginDisabled(!g_cfg.rage_autowall);
         ImGui::SetNextItemWidth(220.f);
-        ImGui::SliderInt("Minimum damage", &g_cfg.rage_mindmg, 1, 120);
+        ImGui::SliderInt("Minimum damage", &g_cfg.rage_mindmg, 1, 120, "%d", ImGuiSliderFlags_AlwaysClamp);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Least predicted damage for a shot (visible or through walls). A target with less health left is shot anyway.");
         ImGui::EndDisabled();
@@ -244,10 +244,10 @@ namespace Menu {
         ImGui::Checkbox("Team check", &g_cfg.aimbot_team_check);
         ImGui::Checkbox("Hold-fire with grenade", &g_cfg.aimbot_no_nade);
         ImGui::SetNextItemWidth(220.f);
-        ImGui::SliderFloat("FOV",    &g_cfg.aimbot_fov,    1.f, 45.f, "%.1f deg");
+        ImGui::SliderFloat("FOV",    &g_cfg.aimbot_fov,    1.f, 45.f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetNextItemWidth(220.f);
         ImGui::BeginDisabled(g_cfg.aimbot_silent);
-        ImGui::SliderFloat("Smooth", &g_cfg.aimbot_smooth, 1.f, 20.f, "%.1f");
+        ImGui::SliderFloat("Smooth", &g_cfg.aimbot_smooth, 1.f, 20.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
         ImGui::Checkbox("Silent aim", &g_cfg.aimbot_silent);
         if (ImGui::IsItemHovered())
@@ -279,7 +279,7 @@ namespace Menu {
             ImGui::Combo("Style", &g_cfg.esp_box_style, "Full\0Cornered\0");
             if (g_cfg.esp_box_style == 1) {
                 ImGui::SetNextItemWidth(200.f);
-                ImGui::SliderFloat("Corner length", &g_cfg.esp_box_corner, 0.05f, 0.5f, "%.2f");
+                ImGui::SliderFloat("Corner length", &g_cfg.esp_box_corner, 0.05f, 0.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             }
             ImGui::Checkbox("Outer border", &g_cfg.esp_box_outline);
             ImGui::SameLine(0.f, 16.f);
@@ -315,7 +315,7 @@ namespace Menu {
         ImGui::BeginDisabled(!g_cfg.glow_enabled);
         ImGui::Checkbox("Include teammates", &g_cfg.glow_team);
         ImGui::SetNextItemWidth(200.f);
-        ImGui::SliderInt("Range", &g_cfg.glow_range, 50, 1000);
+        ImGui::SliderInt("Range", &g_cfg.glow_range, 50, 1000, "%d", ImGuiSliderFlags_AlwaysClamp);
         ImGui::ColorEdit4("Enemy##g", g_cfg.glow_col_enemy, ImGuiColorEditFlags_NoInputs);
         ImGui::SameLine(0.f, 24.f);
         ImGui::ColorEdit4("Team##g",  g_cfg.glow_col_team,  ImGuiColorEditFlags_NoInputs);
@@ -329,13 +329,13 @@ namespace Menu {
         ImGui::Checkbox("Third person", &g_cfg.thirdperson_enabled);
         ImGui::BeginDisabled(!g_cfg.thirdperson_enabled);
         ImGui::SetNextItemWidth(200.f);
-        ImGui::SliderFloat("Distance", &g_cfg.thirdperson_dist, 50.f, 300.f, "%.0f");
+        ImGui::SliderFloat("Distance", &g_cfg.thirdperson_dist, 50.f, 300.f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Checkbox("Zoom animation", &g_cfg.thirdperson_anim);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("The camera glides out when third person turns on, back in before it turns off,\nand to a new distance when you move the slider.");
         ImGui::BeginDisabled(!g_cfg.thirdperson_anim);
         ImGui::SetNextItemWidth(200.f);
-        ImGui::SliderFloat("Zoom speed", &g_cfg.thirdperson_anim_speed, 0.25f, 4.f, "%.2fx");
+        ImGui::SliderFloat("Zoom speed", &g_cfg.thirdperson_anim_speed, 0.25f, 4.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
         SectionLabel("Press V to toggle in game");
         ImGui::EndDisabled();
@@ -355,9 +355,9 @@ namespace Menu {
         ImGui::SameLine(0.f, 24.f);
         ImGui::ColorEdit4("Kill##hit",   g_cfg.hitfx_col_kill,   ImGuiColorEditFlags_NoInputs);
         ImGui::SetNextItemWidth(200.f);
-        ImGui::SliderFloat("Duration", &g_cfg.hitfx_duration, 0.3f, 3.f, "%.1f s");
+        ImGui::SliderFloat("Duration", &g_cfg.hitfx_duration, 0.3f, 3.f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetNextItemWidth(200.f);
-        ImGui::SliderFloat("Size##hit", &g_cfg.hitfx_size, 0.5f, 2.f, "%.1fx");
+        ImGui::SliderFloat("Size##hit", &g_cfg.hitfx_size, 0.5f, 2.f, "%.1fx", ImGuiSliderFlags_AlwaysClamp);
         ImGui::BeginDisabled(!g_cfg.hitfx_numbers);
         ImGui::Checkbox("Stack quick hits", &g_cfg.hitfx_stack);
         if (ImGui::IsItemHovered())
@@ -472,7 +472,7 @@ namespace Menu {
         ImGui::Combo("Auto-strafe", &g_cfg.strafe_mode, Movement::kStrafeNames);
         ImGui::BeginDisabled(g_cfg.strafe_mode != Movement::StrafeSubtick);
         ImGui::SetNextItemWidth(200.f);
-        ImGui::SliderInt("Strafe steps", &g_cfg.strafe_steps, 2, 11);
+        ImGui::SliderInt("Strafe steps", &g_cfg.strafe_steps, 2, 11, "%d", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
         ImGui::TextDisabled("In the air with bhop / jump: speeds up toward WASD (none: the view).");
         ImGui::Spacing();
@@ -488,7 +488,7 @@ namespace Menu {
         ImGui::Combo("Animation", &g_cfg.clantag_anim, ClanTag::kAnimNames);
         ImGui::BeginDisabled(g_cfg.clantag_anim == ClanTag::Static);
         ImGui::SetNextItemWidth(200.f);
-        ImGui::SliderFloat("Speed", &g_cfg.clantag_speed, 0.5f, 10.f, "%.1f steps/s");
+        ImGui::SliderFloat("Speed", &g_cfg.clantag_speed, 0.5f, 10.f, "%.1f steps/s", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
         ImGui::TextDisabled("Preview:");
         ImGui::SameLine();

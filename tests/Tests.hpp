@@ -33,6 +33,7 @@ namespace TestOverlay {
     inline void Publish(const Tests::Run& r);
     inline void OnFinish(const Tests::Run& r, int pass, int fail, double secs, const char* failLine, bool gameThread);
     inline void SetCase(int idx, int count, const char* name, const char* desc, const char* params, int want, int logStart);
+    inline void OnShotLogReset();   // ShotLog::Reset mid-run (script "setup"): the case counts from 0
     // Panel frames drawn for the current run, its last rect (x, y, w, h), the screen (w, h)
     // and whether F8 hides it; buf gets the "N panel frames at x,y wxh" text.
     inline int Stats(char* buf, size_t n, float* rect4, float* screen2, bool* hidden);
@@ -83,6 +84,7 @@ namespace Tests {
         std::vector<Check> checks;
         std::string out;                     // result file text
         std::string failMsg;
+        bool        focusSleepOff = false;   // "engine_no_focus_sleep 0" sent at Start (the overlay frame check)
         // per-tick context (set before every step call)
         int         tick = -1;
         uintptr_t   client = 0, local = 0;
@@ -117,8 +119,10 @@ namespace Tests {
             Log::Info("[test] > %s", buf);
             return Console::Exec(buf);
         }
+        // The last key=value with this key wins (run.py puts the global ones before a run's
+        // own; cfg./pin. ones are applied in order, so the last wins there too).
         const char* Param(const char* key, const char* def) const {
-            for (auto& p : params) if (p.first == key) return p.second.c_str();
+            for (size_t k = params.size(); k-- > 0;) if (params[k].first == key) return params[k].second.c_str();
             return def;
         }
         int   ParamI(const char* key, int def) const   { const char* v = Param(key, nullptr); return v ? atoi(v) : def; }
@@ -316,9 +320,19 @@ namespace Tests {
     // ---- state ----
     inline SRWLOCK      g_reqLock = SRWLOCK_INIT;
     inline std::string  g_request;           // pending "<scenario> k=v ..." / "abort"
-    inline std::unique_ptr<Run> g_run;       // game thread only
+    // g_run is used by the game thread (OnCreateMove, PreCmd) and freed by Finish, which may
+    // also run on the render thread (a stalled run, OnFrame) or the unload thread (Shutdown).
+    // Everything that touches g_run or g_pendingCmds holds g_runLock (never held while
+    // waiting on another thread; the render thread only ever tries it).
+    inline SRWLOCK      g_runLock = SRWLOCK_INIT;
+    inline std::unique_ptr<Run> g_run;       // under g_runLock
+    // Cleanup lines of a run that ended off the game thread (console commands are game
+    // thread only): sent by the next game tick, before any new run starts. Under g_runLock.
+    inline std::vector<std::string> g_pendingCmds;
     inline volatile bool g_active = false;   // a run is going (read by the hooks)
     inline volatile bool g_eject  = false;   // "eject" requested through run.txt
+    inline volatile bool g_shutdown = false; // unloading: no new runs (Shutdown)
+    inline const char* volatile g_abortWhy = nullptr;   // abort the run at the next game tick (Shutdown)
     inline volatile ULONGLONG g_lastTickMs = 0;
     inline Config       g_savedCfg;
     // ragebot cost while a run is active (hkCreateMove)
@@ -387,19 +401,19 @@ namespace Tests {
         std::string d = Dir();
         if (d.empty()) return;
         if (FILE* f = fopen((d + "\\loaded.txt").c_str(), "w")) {
-            fprintf(f, "pid=%lu\nbuild=%s %s\n", GetCurrentProcessId(), __DATE__, __TIME__);
+            // unload=marker: this build writes unloaded.txt when it is gone (MarkUnloaded)
+            fprintf(f, "pid=%lu\nbuild=%s %s\nunload=marker\n", GetCurrentProcessId(), __DATE__, __TIME__);
             fclose(f);
         }
         DeleteFileA((d + "\\run.txt").c_str());   // a stale request from before injection
+        DeleteFileA((d + "\\unloaded.txt").c_str());   // the last copy's (MarkUnloaded)
         Log::Info("[test] tests: F6 = run \"rage\", F7 = abort, F8 = hide the overlay, or write \"<scenario> [k=v ...]\" to %s\\run.txt (scenarios: %s; scripts: %s\\scripts\\*.txt)",
                   d.c_str(), ScenarioList(), d.c_str());
     }
-    inline void Shutdown() {
-        std::string d = Dir();
-        if (!d.empty()) DeleteFileA((d + "\\loaded.txt").c_str());
-    }
-
-    // ---- run lifecycle (game thread, except Finish from the render thread on a stall) ----
+    // ---- run lifecycle (game thread, except Finish from the render thread on a stall or
+    // from the unload thread; always with g_runLock held) ----
+    // canSendCmds: on the game thread (the cleanup lines are sent now); otherwise they wait
+    // in g_pendingCmds for the next game tick.
     inline void Finish(bool aborted, const char* why, bool canSendCmds) {
         Run& r = *g_run;
         g_cfg = g_savedCfg;                      // the player's config back
@@ -413,6 +427,7 @@ namespace Tests {
         ShotLog::g_noSpread = false;
         ServerLog::Disable();                    // server truth ("truth on") ends with the run
         if (canSendCmds) for (auto& c : r.cleanup) r.Cmd("%s", c.c_str());
+        else for (auto& c : r.cleanup) g_pendingCmds.push_back(c);
         // the overlay really drew (tests/Overlay.hpp): frames of this run's panel, its rect
         if (r.tick >= 0) {
             char ov[160]; float rc[4] = {}, scr[2] = {}; bool hidden = false;
@@ -421,10 +436,13 @@ namespace Tests {
             bool on = r.ParamI("overlay", 1) != 0 && !hidden;
             r.Out("overlay: %s (overlay=%d%s, %.1f s)", ov, r.ParamI("overlay", 1), hidden ? ", hidden by F8" : "", s);
             if (on) {
-                int want = (int)(25.0 * s);   // ~30 fps x run time, a little under (unfocused frame rate)
+                // ~30 fps x run time, a little under (unfocused frame rate). Only when Start could
+                // send "engine_no_focus_sleep 0": without it an unfocused game draws ~20 fps.
+                int want = r.focusSleepOff ? (int)(25.0 * s) : 1;
                 bool inside = frames > 0 && rc[2] > 0.f && rc[3] > 0.f && rc[0] >= 0.f && rc[1] >= 0.f &&
                               rc[0] + rc[2] <= scr[0] + 0.5f && rc[1] + rc[3] <= scr[1] + 0.5f;
-                r.AddCheck(frames > 0 && frames >= want, "overlay: panel drawn in %d frames (> 0, >= %d = 25/s)", frames, want);
+                r.AddCheck(frames > 0 && frames >= want, "overlay: panel drawn in %d frames (> 0, >= %d%s)", frames, want,
+                           r.focusSleepOff ? " = 25/s" : ": engine_no_focus_sleep not sent, no frame rate floor");
                 r.AddCheck(inside, "overlay: panel rect %.0f,%.0f %.0fx%.0f inside the screen %.0fx%.0f", rc[0], rc[1], rc[2], rc[3], scr[0], scr[1]);
             } else r.AddCheck(frames == 0, "overlay: hidden, panel drawn in %d frames (== 0)", frames);
         }
@@ -501,6 +519,10 @@ namespace Tests {
             Finish(false, nullptr, false);
             return;
         }
+        // every run: the frame rate up while CS2 is unfocused (the overlay frame check in
+        // Finish needs >= 25 frames/s), back to the game's default (50 ms) at the end
+        run.focusSleepOff = run.Cmd("engine_no_focus_sleep 0");
+        run.cleanup.push_back("engine_no_focus_sleep 50");
         bool isScript = run.scenario.size() > 4 && !_stricmp(run.scenario.c_str() + run.scenario.size() - 4, ".txt");
         if (isScript || !BuildScenario(run)) {
             run.steps.clear();
@@ -535,7 +557,11 @@ namespace Tests {
 
     // hkCreateMove, right after the context is built, before any feature: the held keys.
     inline void PreCmd(TickContext& ctx) {
-        if (g_active && g_run) { std::string e; ApplyCfgParams(*g_run, "pin.", e); }   // "pin.<field>=" held every tick
+        if (g_active) {                                   // "pin.<field>=" held every tick
+            AcquireSRWLockExclusive(&g_runLock);
+            if (g_run) { std::string e; ApplyCfgParams(*g_run, "pin.", e); }
+            ReleaseSRWLockExclusive(&g_runLock);
+        }
         if (!(g_holdButtons | g_releaseButtons) && !g_holdMove) return;
         if (!ctx.cmd.Ok()) return;
         for (int b = 0; b < 64; ++b) {
@@ -588,13 +614,22 @@ namespace Tests {
         g_cfg.rage_autostop = cfgSave;
     }
 
-    // hkCreateMove, after the ragebot.
-    inline void OnCreateMove(TickContext& ctx) {
-        g_lastTickMs = GetTickCount64();
+    // OnCreateMove with g_runLock held.
+    inline void RunTick(TickContext& ctx) {
         int tick = ctx.tick;
         uintptr_t client = ctx.client;
         uintptr_t local  = ctx.pawn;
-        ShotLog::Tick(ctx);
+
+        // cleanup lines of a run that ended off the game thread (stall / unload)
+        if (!g_pendingCmds.empty()) {
+            std::vector<std::string> cmds;
+            cmds.swap(g_pendingCmds);
+            for (auto& c : cmds) { Log::Info("[test] > %s (cleanup of the last run)", c.c_str()); Console::Exec(c.c_str()); }
+        }
+        if (const char* why = g_abortWhy) {
+            g_abortWhy = nullptr;
+            if (g_run) Finish(true, why, true);
+        }
 
         std::string req;
         AcquireSRWLockExclusive(&g_reqLock);
@@ -602,6 +637,7 @@ namespace Tests {
         ReleaseSRWLockExclusive(&g_reqLock);
         if (!req.empty()) {
             if (req == "abort") { if (g_run) Finish(true, "abort requested", true); }
+            else if (g_shutdown) Log::Warn("[test] \"%s\" ignored: the SDK is unloading", req.c_str());
             else if (g_run) Log::Warn("[test] \"%s\" ignored: \"%s\" is still running (F7 / \"abort\" stops it)", req.c_str(), g_run->scenario.c_str());
             else Start(req, client, local);
         }
@@ -630,6 +666,27 @@ namespace Tests {
         if (r.i >= r.steps.size()) Finish(false, nullptr, true);
     }
 
+    // hkCreateMove, after the ragebot.
+    inline void OnCreateMove(TickContext& ctx) {
+        g_lastTickMs = GetTickCount64();
+        ShotLog::Tick(ctx);
+        AcquireSRWLockExclusive(&g_runLock);
+        RunTick(ctx);
+        ReleaseSRWLockExclusive(&g_runLock);
+    }
+
+    // No game tick for this long ends a run off the game thread (map load failed, main menu).
+    // Never shorter than the current step's own timeout + 5 s: "map" / "spot" wait up to 90 s
+    // for a map load, during which CreateMove does not run. g_runLock held.
+    inline ULONGLONG StallLimitMs() {
+        ULONGLONG lim = 30000;
+        if (g_run && g_run->i < g_run->steps.size()) {
+            ULONGLONG t = g_run->steps[g_run->i].timeoutMs;
+            if (t && t + 5000 > lim) lim = t + 5000;
+        }
+        return lim;
+    }
+
     // Present: keys, the request file, and a run whose game ticks stopped.
     inline void OnFrame() {
         static Input::Edge f6, f7;
@@ -655,9 +712,61 @@ namespace Tests {
                 }
             }
         }
-        // a run but no game tick for 30 s (map load failed, main menu): stop it here
-        if (g_active && g_lastTickMs && now - g_lastTickMs > 30000 && g_run)
-            Finish(true, "no game ticks for 30 s (not in a map?)", false);
+        // a run but no game tick for 30 s (or the step's timeout: StallLimitMs): stop it here.
+        // Only if the game thread is not inside OnCreateMove right now (it holds the lock while
+        // it uses the run); the cleanup lines go out with the next game tick (g_pendingCmds).
+        if (g_active && g_lastTickMs && now - g_lastTickMs > 30000 && TryAcquireSRWLockExclusive(&g_runLock)) {
+            ULONGLONG lim = StallLimitMs(), quiet = GetTickCount64() - g_lastTickMs;
+            if (g_run && quiet > lim) {
+                char why[128];
+                snprintf(why, sizeof(why), "no game ticks for %llu s (not in a map?)", (unsigned long long)(lim / 1000));
+                Finish(true, why, false);
+            }
+            ReleaseSRWLockExclusive(&g_runLock);
+        }
+    }
+
+    // The unload thread (dllmain), before the hooks come off: the active run is aborted the
+    // normal way by the game thread (cleanup lines sent, player config back, DONE line). If
+    // the game does not tick within 3 s it is finished here instead; its cleanup lines then
+    // cannot be sent (console commands are game thread only) and are logged.
+    inline void Shutdown() {
+        g_shutdown = true;                       // no new runs from here on
+        if (g_active) {
+            g_abortWhy = "SDK ejected";
+            for (int k = 0; k < 150 && g_active; ++k) Sleep(20);
+            AcquireSRWLockExclusive(&g_runLock);
+            if (g_run) Finish(true, "SDK ejected (no game ticks for 3 s: cleanup not sent)", false);
+            ReleaseSRWLockExclusive(&g_runLock);
+        }
+        // anything still queued: give the game thread a moment, then say what was not sent
+        for (int k = 0; k < 50; ++k) {
+            AcquireSRWLockExclusive(&g_runLock);
+            bool empty = g_pendingCmds.empty();
+            ReleaseSRWLockExclusive(&g_runLock);
+            if (empty) break;
+            Sleep(20);
+        }
+        AcquireSRWLockExclusive(&g_runLock);
+        for (auto& c : g_pendingCmds) Log::Warn("[test] not sent (no game tick before unload): %s", c.c_str());
+        g_pendingCmds.clear();
+        ReleaseSRWLockExclusive(&g_runLock);
+        std::string d = Dir();
+        if (!d.empty()) DeleteFileA((d + "\\loaded.txt").c_str());
+    }
+
+    // dllmain, the very last thing before FreeLibraryAndExitThread (instance mutex released):
+    // tests/run.py waits for this before it injects a new copy. ok = false: the unload gave up
+    // (something still runs our code), this copy stays loaded.
+    inline void MarkUnloaded(bool ok) {
+        std::string d = Dir();
+        if (d.empty()) return;
+        std::string tmp = d + "\\unloaded.tmp", dst = d + "\\unloaded.txt";
+        if (FILE* f = fopen(tmp.c_str(), "w")) {
+            fprintf(f, "pid=%lu\nresult=%s\n", GetCurrentProcessId(), ok ? "ok" : "stuck");
+            fclose(f);
+            MoveFileExA(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
     }
 
     inline void AddRageCost(int64_t qpc) {
@@ -687,6 +796,7 @@ namespace Tests {
     inline bool EjectRequested() { return false; }
     inline void Init() {}
     inline void Shutdown() {}
+    inline void MarkUnloaded(bool) {}
     inline void PreCmd(TickContext&) {}
     inline void ApplyMove(TickContext&) {}
     inline void OnCreateMove(TickContext&) {}

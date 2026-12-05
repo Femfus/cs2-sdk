@@ -136,13 +136,17 @@ namespace ServerLog {
                 uint32_t tid = GetCurrentThreadId();
                 char buf[kSlotText];
                 uint32_t off = 0;
+                bool cut = true;                           // stays true only if all 8 slots were full
                 for (int k = 0; k < 8; ++k) {              // at most 8 slots (~1.9 KB) per call
                     uint32_t n = 0;
-                    if (!CopyText(text + off, buf, kSlotText, n) || !n) break;
+                    if (!CopyText(text + off, buf, kSlotText, n) || !n) { cut = false; break; }
                     Push(tid, buf, n);
-                    if (n < kSlotText) break;
+                    if (n < kSlotText) { cut = false; break; }
                     off += n;
                 }
+                // the rest is dropped: end the line here, or the next message would be glued
+                // onto the partial one (an empty line from an exact fit is skipped by Emit)
+                if (cut) Push(tid, "\n", 1);
             }
             g_inLog.fetch_sub(1, std::memory_order_acq_rel);
         }

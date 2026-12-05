@@ -161,18 +161,34 @@ namespace Hooks {
         // which can sit in a modal loop (window drag) for as long as the user likes.
         g_wndInImGui.fetch_add(1);
         if (!g_unloading.load() && Menu::g_open) {
-            ImGui_ImplWin32_WndProcHandler(hWnd, msg, wp, lp);
+            // ImGui is not thread-safe: Present runs NewFrame / Render under g_renderLock, so
+            // the handler and the io read take it too (recursive on the render thread). Only
+            // a bounded try: teardown holds the lock while it waits for g_wndInImGui to drop,
+            // and the render thread must never be able to stall the window thread for long.
+            bool locked = TryEnterCriticalSection(&g_renderLock) != FALSE;
+            for (ULONGLONG end = GetTickCount64() + 100; !locked && GetTickCount64() < end; )
+                { Sleep(1); locked = TryEnterCriticalSection(&g_renderLock) != FALSE; }
+            bool wantText = false;
+            if (locked) {
+                if (g_ImGuiInit && !g_cleanedUp && ImGui::GetCurrentContext()) {
+                    ImGui_ImplWin32_WndProcHandler(hWnd, msg, wp, lp);
+                    wantText = ImGui::GetIO().WantTextInput;
+                }
+                LeaveCriticalSection(&g_renderLock);
+            }
             // keep mouse input away from the game; let keyboard through so WASD still works
             if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL ||
                 (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
                 (msg >= WM_NCMOUSEMOVE && msg <= WM_NCXBUTTONDBLCLK)) swallow = true;
             // only block keys when actually typing in an ImGui field
-            else if (ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput &&
+            else if (wantText &&
                 (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_CHAR ||
                  msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP)) swallow = true;
         }
         g_wndInImGui.fetch_sub(1);
         if (swallow) return 0;
+        // g_oWndProc is set before the hook goes in; DefWindowProc only as a last resort
+        if (!g_oWndProc) return DefWindowProcA(hWnd, msg, wp, lp);
         return CallWindowProcA(g_oWndProc, hWnd, msg, wp, lp);
     }
 
@@ -277,7 +293,10 @@ namespace Hooks {
 
             // hook WndProc so ImGui gets keyboard/mouse
             Input::g_hwnd = g_hWnd;
-            g_oWndProc = (WNDPROC)SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc);
+            // the old proc is read first: a message can reach hkWndProc as soon as it is in
+            g_oWndProc = (WNDPROC)GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC);
+            if (WNDPROC prev = (WNDPROC)SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc))
+                g_oWndProc = prev;
 
             g_screenW = (int)sd.BufferDesc.Width;
             g_screenH = (int)sd.BufferDesc.Height;
@@ -518,8 +537,14 @@ namespace Hooks {
     inline bool Shutdown() {
         // Fake angles stop first, while CreateMove is still hooked: the last commands go
         // out with the real angles, so the camera is not left on fake ones after unhooking.
+        // The camera only gets the real view back from RestoreView on the next command, so
+        // wait (up to 2 s: the game may be paused or hitching) until no fake angle is pending.
+        // The first 100 ms also let a call that read g_stop before it was set finish.
         AntiAim::g_stop = true;
         Sleep(100);
+        for (int i = 0; i < 38 && *(volatile bool*)&AntiAim::g_fakeSent; ++i) Sleep(50);
+        if (*(volatile bool*)&AntiAim::g_fakeSent)
+            Log::Warn("unload: fake angles still pending after 2 s (no new command); the camera may keep them");
         g_unloading = true;
         for (int i = 0; i < 40 && !g_cleanedUp; ++i) Sleep(50); // up to 2 s for a frame
         {

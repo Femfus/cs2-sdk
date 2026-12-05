@@ -50,7 +50,7 @@ namespace Tests { namespace Script {
         { "fire",         "fire <shots> [timeout seconds: then the step ends, no fail]" },
         { "case",         "case <name> [description]" },
         { "expect",       "expect <metric> <op> <value>" },
-        { "expect_binom", "expect_binom hits <p> [alpha]" },
+        { "expect_binom", "expect_binom hits <p 0..1 | N%> [alpha]" },
         { "print",        "print <text>" },
         { "wallspot",     "wallspot thin|thick [min enter] [max enter] [start yaw]" },
         { "aim",          "aim bot head|chest | sky | down | wall" },
@@ -175,6 +175,20 @@ namespace Tests { namespace Script {
         return true;
     }
 
+    // expect_binom's rate: "0.62" (a fraction, 0 < p <= 1) or "62%" (percent, 0 < p <= 100).
+    // A plain number above 1 is an error, so "1" is always 100 % and never 1 %.
+    inline bool Rate(const std::string& s, double& p) {
+        double d;
+        if (!s.empty() && s.back() == '%') {
+            if (!Num(s.substr(0, s.size() - 1), d) || d <= 0.0 || d > 100.0) return false;
+            p = d / 100.0;
+            return true;
+        }
+        if (!Num(s, d) || d <= 0.0 || d > 1.0) return false;
+        p = d;
+        return true;
+    }
+
     struct Instr {
         int line = 0;
         Verb v = VCount;
@@ -243,7 +257,7 @@ namespace Tests { namespace Script {
 
             bool Lookup(const std::string& n, std::string& v) const {
                 for (size_t i = loop.size(); i-- > 0;) if (loop[i].first == n) { v = loop[i].second; return true; }
-                for (auto& p : params)   if (p.first == n) { v = p.second; return true; }
+                for (size_t i = params.size(); i-- > 0;) if (params[i].first == n) { v = params[i].second; return true; }   // the last one wins
                 for (auto& p : defaults) if (p.first == n) { v = p.second; return true; }
                 return false;
             }
@@ -354,7 +368,8 @@ namespace Tests { namespace Script {
                     if (!KnownOp(a[2])) return Fail(in.line, "unknown operator \"" + a[2] + "\" (< <= > >= == !=)");
                     return Num(a[3], d) ? true : usage();
                 case VExpectBinom:
-                    if (n < 2 || n > 3 || a[1] != "hits" || !Num(a[2], d) || d <= 0.0 || d > 100.0) return usage();
+                    if (n < 2 || n > 3 || a[1] != "hits") return usage();
+                    if (!Rate(a[2], d)) return Fail(in.line, "expect_binom: bad rate \"" + a[2] + "\": a fraction 0 < p <= 1 (0.62) or a percentage with % (62%)");
                     return n == 2 || (Num(a[3], d) && d > 0.0 && d < 1.0) ? true : usage();
                 case VWallSpot:
                     if (n < 1 || n > 4 || (a[1] != "thin" && a[1] != "thick")) return usage();
