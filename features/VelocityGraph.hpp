@@ -19,13 +19,18 @@
 //   dots: takeoff (green), landing (white), a landing with the bhop held that was still on
 //         the ground on the next tick = lost bhop (red)
 //   faint line: the weapon's max ground speed (Ragebot::MaxSpeed)
-//   line colour: blue on ticks the strafer applied a plan
+//   line colour: blue into a sample whose previous tick the strafer applied a plan (the speed
+//                change from that tick's command)
 // and two lines of text beside it: the last jump's takeoff -> landing speed (gain), and the
 // strafe mode / what it did this tick (Movement::g_strafeWhy).
 //
 // Game thread (Tick, from hkCreateMove after the strafer, once per client tick): one sample
 // into the ring, under g_lock (SRW, like HitFx). Render thread (Draw): copies the ring under
 // the lock and draws. No pawn / dead / switched off: the ring is emptied.
+// The sample of tick t is the speed after tick t-1's command, so its strafe mark and the strafe
+// text are tick t-1's FINAL state (Movement::g_strafeDone / g_strafeWhyDone: the last call of a
+// tick is the one sent; a later call may still yield or apply). Before, the mark was this tick's
+// first call: one tick early, and wrong when a later call changed it (review finding 7).
 namespace VelocityGraph {
 
     constexpr int kCap = 256;   // 4 s at 64 tick
@@ -50,12 +55,12 @@ namespace VelocityGraph {
         inline float  g_takeoffSp = 0.f, g_landSp = 0.f;
         inline bool   g_haveJump = false;          // a takeoff -> landing pair to show
         inline int    g_mode = 0;                  // strafe mode at the last sample
-        inline bool   g_acted = false;             // the strafer applied a plan on the last tick
+        inline bool   g_acted = false;             // the strafer applied a plan on the tick before the last sample
         inline const char* g_why = "off";          // Movement::g_strafeWhy (string literals only)
         // game thread only
         inline int   g_lastTick = -1;
         inline int   g_prevGround = -1;            // -1 unknown
-        inline float g_prevVz = 0.f, g_pendTakeoff = 0.f;
+        inline float g_prevVz = 0.f, g_pendTakeoff = 0.f, g_prevSp = 0.f;
         inline bool  g_inJump = false;             // takeoff seen, landing not yet
         inline int   g_landTick = -1;              // landing tick waiting for the next tick's verdict
         inline bool  g_landHeld = false;           // bhop / jump held at that landing
@@ -99,7 +104,7 @@ namespace VelocityGraph {
         float sp = sqrtf(v.x * v.x + v.y * v.y);
         bool gr = Movement::OnGround(ctx.pawn);
         bool held = Movement::g_bhopOn || Movement::g_rawJump;
-        bool acted = Movement::g_strafeApplied == ctx.tick;
+        bool acted = Movement::g_strafeDone && Movement::g_strafeDoneTick == ctx.tick - 1;
         // takeoff: ground -> air, or straight out of the air (the bhop jumped at a mid-tick
         // landing: vz up by > 150 u/s in one tick; the same rule as tests/Script.hpp)
         bool airBefore = g_prevGround == 0;
@@ -121,8 +126,12 @@ namespace VelocityGraph {
             g_landTick = -1;
         }
         if ((landing || reJump) && g_inJump) {
-            g_takeoffSp = g_pendTakeoff; g_landSp = sp; g_haveJump = true;
-            g_lastGain = sp - g_pendTakeoff;
+            // a jump straight out of the air (at a mid-tick landing): this sample is already the
+            // new takeoff's speed (the game scales it down to its bhop cap there), so the landing
+            // speed is the last air sample's
+            float land = reJump ? g_prevSp : sp;
+            g_takeoffSp = g_pendTakeoff; g_landSp = land; g_haveJump = true;
+            g_lastGain = land - g_pendTakeoff;
             g_landed.fetch_add(1);
         }
         if (landing) { g_landTick = ctx.tick; g_landHeld = held; }
@@ -131,7 +140,7 @@ namespace VelocityGraph {
         if (g_count < kCap) ++g_count;
         g_mode = g_cfg.strafe_mode;
         g_acted = acted;
-        g_why = Movement::g_strafeWhy ? Movement::g_strafeWhy : "-";
+        g_why = Movement::g_strafeWhyDone ? Movement::g_strafeWhyDone : "-";
         ReleaseSRWLockExclusive(&g_lock);
 
         if (takeoff) { g_inJump = true; g_pendTakeoff = sp; g_jumps.fetch_add(1); }
@@ -140,6 +149,7 @@ namespace VelocityGraph {
         g_samples.fetch_add(1);
         g_prevGround = gr ? 1 : 0;
         g_prevVz = v.z;
+        g_prevSp = sp;
     }
 
     // Tests: the speed the graph holds for `tick` (false if it has no sample of it).
