@@ -142,6 +142,9 @@ namespace Tests { namespace Script {
         "tp_held", "tp_presses", "seed_held", "self_tp_waits",
         "misses.nofire", "misses.seed", "misses.accuracy", "misses.eye", "misses.lagcomp_time", "misses.pose_angle",
         "misses.pose_position", "misses.pose_anim", "misses.predicted", "misses.hitbox",
+        // bug-fix checks (tests/Tests.hpp FixChecks; tests/scripts/fixes.txt)
+        "spare_calls", "spare_objs", "spare_stale", "spare_stale_calls", "sim_ticks", "dead_ticks", "dead_attack_ticks",
+        "dead_speed_ticks", "deaths", "deaths_held", "respawn_attack_ticks", "respawns", "respawn_tp", "attack_now",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>

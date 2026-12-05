@@ -72,6 +72,10 @@ namespace Tests { namespace Script {
         int dirN = 0; float dirMax = 0.f; double dirSum = 0.0, alongSum = 0.0;
         LONG tpHeld0 = 0, seedHeld0 = 0;    // Ragebot counters at the case start
         long selfTp0 = 0;                   // Ragebot::g_selfTpWaits at the case start
+        // bug-fix checks (Tests::FixChecks, tests/scripts/fixes.txt): counters at the case start
+        long spCalls0 = 0, spObjs0 = 0, spStale0 = 0, spStaleCalls0 = 0;
+        long simTicks0 = 0, simDead0 = 0, simDeadAtk0 = 0, simDeadSpd0 = 0, simDeaths0 = 0, simDeathsHeld0 = 0, simRespAtk0 = 0;
+        int respawns = 0, respawnTp = 0, prevAlive = -1;
         // auto-strafe (Movement::Strafe): sampled on the tick after a strafed tick, and per
         // jump (a takeoff: ground -> air, or straight out of the air when the bhop jumped at
         // a mid-tick landing: vz up by > 150 u/s in one tick)
@@ -106,6 +110,11 @@ namespace Tests { namespace Script {
         c.hfx0 = HitFx::g_spawned.load(); c.hfxMerged0 = HitFx::g_merged.load(); c.hfxLast = c.hfx0;
         c.penRuns0 = PenCrosshair::g_runs.load();
         c.selfTp0 = Ragebot::g_selfTpWaits;
+        c.spCalls0 = Tests::g_spareCalls; c.spObjs0 = Tests::g_spareObjs; c.spStale0 = Tests::g_spareStale;
+        c.spStaleCalls0 = Tests::g_spareStaleCalls;
+        c.simTicks0 = Tests::g_simTicks; c.simDead0 = Tests::g_simDeadTicks; c.simDeadAtk0 = Tests::g_simDeadAttack;
+        c.simDeadSpd0 = Tests::g_simDeadSpeed; c.simDeaths0 = Tests::g_simDeaths; c.simDeathsHeld0 = Tests::g_simDeathsHeld;
+        c.simRespAtk0 = Tests::g_simAfterRespawnAttack;
     }
     constexpr int kSettleTicks = 2;         // a standing bot at its place this many ticks: settled
 
@@ -496,6 +505,21 @@ namespace Tests { namespace Script {
         else if (m == "tp_presses") v = x.tpPresses;
         else if (m == "seed_held") v = (double)(Ragebot::g_seedHeld - S.cur.seedHeld0);
         else if (m == "self_tp_waits") v = (double)(Ragebot::g_selfTpWaits - S.cur.selfTp0);
+        // bug-fix checks (Tests::FixChecks; respawns: Sample)
+        else if (m == "spare_calls") v = (double)(Tests::g_spareCalls - S.cur.spCalls0);
+        else if (m == "spare_objs") v = (double)(Tests::g_spareObjs - S.cur.spObjs0);
+        else if (m == "spare_stale") v = (double)(Tests::g_spareStale - S.cur.spStale0);
+        else if (m == "spare_stale_calls") v = (double)(Tests::g_spareStaleCalls - S.cur.spStaleCalls0);
+        else if (m == "sim_ticks") v = (double)(Tests::g_simTicks - S.cur.simTicks0);
+        else if (m == "dead_ticks") v = (double)(Tests::g_simDeadTicks - S.cur.simDead0);
+        else if (m == "dead_attack_ticks") v = (double)(Tests::g_simDeadAttack - S.cur.simDeadAtk0);
+        else if (m == "dead_speed_ticks") v = (double)(Tests::g_simDeadSpeed - S.cur.simDeadSpd0);
+        else if (m == "deaths") v = (double)(Tests::g_simDeaths - S.cur.simDeaths0);
+        else if (m == "deaths_held") v = (double)(Tests::g_simDeathsHeld - S.cur.simDeathsHeld0);
+        else if (m == "respawn_attack_ticks") v = (double)(Tests::g_simAfterRespawnAttack - S.cur.simRespAtk0);
+        else if (m == "respawns") v = S.cur.respawns;
+        else if (m == "respawn_tp") v = S.cur.respawnTp;
+        else if (m == "attack_now") v = (r.ctx && (r.ctx->cmd.Buttons() & UserCmd::IN_ATTACK)) ? 1.0 : 0.0;
         else return false;
         return true;
     }
@@ -719,6 +743,16 @@ namespace Tests { namespace Script {
         if (r.tick == S.lastTick) return;
         S.lastTick = r.tick;
         ++S.cur.ticks;
+        {   // respawn: the first alive tick after a dead one starts the self-teleport settle wait
+            int alive = (r.local && IsAlive(r.local)) ? 1 : 0;
+            if (S.cur.prevAlive == 0 && alive) {
+                ++S.cur.respawns;
+                bool tp = Ragebot::g_selfTpTick == r.tick;
+                if (tp) ++S.cur.respawnTp;
+                Log::Info("[test] respawn at tick %d: self-teleport wait tick %d (%s)", r.tick, Ragebot::g_selfTpTick, tp ? "started" : "NOT started");
+            }
+            S.cur.prevAlive = alive;
+        }
         if (!r.local || !IsAlive(r.local)) return;
         float sp = Speed2D(Velocity(r.local));
         bool gr = Grounded(r.local);

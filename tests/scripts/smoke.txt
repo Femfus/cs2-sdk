@@ -1,5 +1,7 @@
 # smoke as a script (the C++ one: tests/Scenarios.hpp BuildSmoke): console, aim punch,
 # server hit counter, engine trace. Run: python tests/run.py scripts/smoke.txt
+cmd sv_cheats 1                 # setang needs it (a fresh map, e.g. the auto-loaded one, has it off)
+wait 2t
 case plumbing console, aim punch, hit counter, trace
 expect console_ok == 1
 cmd setang 10 30 0

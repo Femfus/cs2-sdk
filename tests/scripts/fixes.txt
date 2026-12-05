@@ -1,0 +1,99 @@
+# Checks for the bug-fix batch (features/Ragebot.hpp ReleaseAndReset / SelfTpTrack respawn,
+# engine/UserCmd.hpp ClearStep). Counters: tests/Tests.hpp FixChecks (every CreateMove call)
+# and tests/Script.hpp Sample (respawns).
+#   die_attack: the ragebot fires the AK at a bot; the local player is killed (console "kill")
+#     while it holds attack. Every dead tick's sent command (the server's simulated button
+#     state: the changed bits take the value's state) holds neither IN_ATTACK nor IN_SPEED.
+#     deaths_held >= 1: at least one death came with attack held on the last alive tick (else
+#     the case proved nothing).
+#   die_walk: the same with slow walk on and A held (the ragebot's own IN_SPEED).
+#   respawn: every respawn starts the self-teleport settle wait on its first alive tick
+#     (Ragebot::g_selfTpTick == that tick; before the fix nothing did: no origin the tick before).
+#   spares_*: bhop + W + anti-aim jitter (and the auto-strafe modes): every step object behind
+#     current_size is empty when the game hands the command to us (spare_stale == 0).
+# Run: python tests/run.py scripts/fixes.txt [reps=4 secs=4]
+param reps 4
+param secs 4
+spot nuke
+setup
+bots 1
+weapon ak47
+place bot 800
+case die_attack ragebot holding attack when the local player dies
+repeat $reps
+  weapon ak47
+  place bot 800
+  set rage_enabled 1
+  wait 0.5
+  cmd kill
+  wait 0.5
+  set rage_enabled 0
+  wait 3
+end
+expect deaths >= $reps
+expect dead_ticks > 0
+expect deaths_held >= 1
+expect dead_attack_ticks == 0
+expect dead_speed_ticks == 0
+expect respawns >= $reps
+expect respawn_tp >= $reps
+case die_walk ragebot slow walk (IN_SPEED) when the local player dies
+set rage_slowwalk 1
+set rage_hitchance 90
+repeat $reps
+  weapon ak47
+  place bot 800
+  set rage_enabled 1
+  move a
+  wait 0.5
+  cmd kill
+  wait 0.5
+  move off
+  set rage_enabled 0
+  wait 3
+end
+set rage_slowwalk 0
+set rage_hitchance 0
+expect deaths >= $reps
+expect dead_attack_ticks == 0
+expect dead_speed_ticks == 0
+expect respawn_tp >= $reps
+case spares_plain bhop + W + anti-aim jitter, strafe off
+weapon knife
+set aa_enabled 1
+set aa_yaw 2
+set aa_jitter 90
+set strafe_mode 0
+move w
+bhop on
+wait $secs
+bhop off
+move off
+expect jumps >= 2
+expect spare_calls > 0
+expect spare_stale == 0
+case spares_dir bhop + W + anti-aim jitter, directional strafe
+set strafe_mode 1
+move w
+bhop on
+wait $secs
+bhop off
+move off
+expect jumps >= 2
+expect strafe_ticks > 0
+expect spare_calls > 0
+expect spare_stale == 0
+case spares_sub bhop + W + anti-aim jitter, subtick strafe 8
+set strafe_mode 2
+set strafe_steps 8
+move w
+bhop on
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+set aa_enabled 0
+expect jumps >= 2
+expect strafe_ticks > 0
+expect spare_calls > 0
+expect spare_stale == 0

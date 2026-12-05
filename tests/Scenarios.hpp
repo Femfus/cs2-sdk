@@ -1910,7 +1910,129 @@ namespace Tests {
         r.steps[5].timeoutMs = 30000;
     }
 
-    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, smoke, bhop, antiaim, probe, cmd"; }
+
+    // ---- scenario "cfg_roundtrip": config save / load with out-of-range values (< 1 s) ----
+    // Fix check (config/ConfigIO.hpp Save writes a sanitized copy, Deserialize sanitizes):
+    // the run's config gets values outside every menu range, is saved to a throwaway profile
+    // (never "autoload"), loaded back, and must equal the same config with each value put at
+    // the bound written out here (not computed by Sanitize). A hand-written file with the same
+    // values (bypassing Save) must load to the same. The profile is deleted at the end; the
+    // autoload profile's bytes are compared before / after.
+    inline std::string CfgDiff(const Config& a, const Config& b) {
+        std::string ta = ConfigIO::Serialize(a), tb = ConfigIO::Serialize(b), out;
+        size_t pa = 0, pb = 0;
+        while (pa < ta.size() && pb < tb.size()) {
+            size_t ea = ta.find('\n', pa), eb = tb.find('\n', pb);
+            std::string la = ta.substr(pa, ea - pa), lb = tb.substr(pb, eb - pb);
+            if (la != lb && out.size() < 600) out += " [" + la + " vs" + lb + "]";
+            if (ea == std::string::npos || eb == std::string::npos) break;
+            pa = ea + 1; pb = eb + 1;
+        }
+        return out;
+    }
+    inline void BuildCfgRoundtrip(Run& r) {
+        r.steps.push_back({ "roundtrip", [](Run& r) -> Res {
+            const char* kName = "zz_test_roundtrip";
+            auto readAll = [](const std::string& path, bool& ok) {
+                std::string t; ok = false;
+                FILE* f = nullptr;
+                if (fopen_s(&f, path.c_str(), "rb") || !f) return t;
+                char buf[4096]; size_t n;
+                while ((n = fread(buf, 1, sizeof(buf), f)) > 0) t.append(buf, n);
+                fclose(f); ok = true; return t;
+            };
+            bool autoOk0 = false, autoOk1 = false;
+            std::string auto0 = readAll(ConfigIO::PathFor("autoload"), autoOk0);
+            Config base = g_cfg;
+            Config bad = base, want = base;
+            // out of range                                   // the menu's bound
+            bad.esp_box_style = 9;                             want.esp_box_style = 1;
+            bad.esp_box_corner = 2.f;                          want.esp_box_corner = 0.5f;
+            bad.esp_col_enemy[0] = 2.f; bad.esp_col_enemy[1] = -1.f; bad.esp_col_enemy[2] = 0.5f; bad.esp_col_enemy[3] = 9.f;
+            want.esp_col_enemy[0] = 1.f; want.esp_col_enemy[1] = 0.f; want.esp_col_enemy[2] = 0.5f; want.esp_col_enemy[3] = 1.f;
+            bad.glow_range = 5000;                             want.glow_range = 1000;
+            bad.aimbot_fov = -3.f;                             want.aimbot_fov = 1.f;
+            bad.aimbot_smooth = 0.f;                           want.aimbot_smooth = 1.f;
+            bad.aimbot_key = 999;                              want.aimbot_key = Config{}.aimbot_key;
+            bad.strafe_mode = 7;                               want.strafe_mode = 2;
+            bad.strafe_steps = 1;                              want.strafe_steps = 2;
+            bad.velgraph_seconds = 99.f;                       want.velgraph_seconds = 4.f;
+            bad.thirdperson_dist = 10.f;                       want.thirdperson_dist = 50.f;
+            bad.hitfx_duration = std::nanf("");                want.hitfx_duration = 0.3f;
+            bad.hitfx_size = 7.f;                              want.hitfx_size = 2.f;
+            bad.aa_pitch = -1;                                 want.aa_pitch = 0;
+            bad.aa_yaw = 10;                                   want.aa_yaw = 3;
+            bad.aa_yaw_offset = 400.f;                         want.aa_yaw_offset = 180.f;
+            bad.aa_jitter = -5.f;                              want.aa_jitter = 0.f;
+            bad.aa_spin_speed = 100.f;                         want.aa_spin_speed = 60.f;
+            bad.rage_key = 0x1234;                             want.rage_key = Config{}.rage_key;
+            bad.rage_target = 9;                               want.rage_target = 3;
+            bad.rage_fov = 0.f;                                want.rage_fov = 1.f;
+            bad.rage_hitboxes = 0xFFF;                         want.rage_hitboxes = 0x7F;
+            bad.rage_head_scale = 150.f;                       want.rage_head_scale = 100.f;
+            bad.rage_body_scale = -20.f;                       want.rage_body_scale = 0.f;
+            bad.rage_hitchance = -10.f;                        want.rage_hitchance = 0.f;
+            bad.rage_autostop = 5;                             want.rage_autostop = 2;
+            bad.rage_mindmg = 500;                             want.rage_mindmg = 120;
+            bad.rage_seedwait = 9;                             want.rage_seedwait = 2;
+            bad.clantag_anim = 99;                             want.clantag_anim = 4;
+            bad.clantag_speed = 0.f;                           want.clantag_speed = 0.5f;
+            // in range: must come back as it was
+            bad.rage_fov = 0.f; bad.aimbot_fov = -3.f;
+            bad.glow_range = 5000;
+            bad.rage_rcs = !base.rage_rcs;                     want.rage_rcs = bad.rage_rcs;
+            bad.thirdperson_anim_speed = 1.75f;                want.thirdperson_anim_speed = 1.75f;
+            bool baseSane = true;
+            { Config t = base; ConfigIO::Sanitize(t); baseSane = CfgDiff(t, base).empty(); }
+            r.AddCheck(baseSane, "the run's start config is inside the ranges (else the expected values are off)");
+
+            // 1) Save (writes a sanitized copy) -> Load
+            std::string err;
+            g_cfg = bad;
+            bool saved = ConfigIO::Save(kName, err);
+            r.AddCheck(saved, "save \"%s\": %s", kName, saved ? "ok" : err.c_str());
+            g_cfg = base;
+            bool loaded = saved && ConfigIO::Load(kName, err);
+            r.AddCheck(loaded, "load \"%s\": %s", kName, loaded ? "ok" : err.c_str());
+            std::string d1 = loaded ? CfgDiff(g_cfg, want) : "not loaded";
+            r.AddCheck(d1.empty(), "save -> load: every out-of-range value came back at its bound%s%s", d1.empty() ? "" : ", differs:", d1.c_str());
+
+            // 2) a file written by hand with the out-of-range values (Save bypassed) -> Load
+            std::string text = ConfigIO::Serialize(bad);
+            // the NaN goes out as whatever Num writes; put a plain out-of-range number there instead
+            size_t k = text.find("\"hitfx_duration\": ");
+            if (k != std::string::npos) { size_t e = text.find(',', k); text.replace(k, e - k, "\"hitfx_duration\": -7.5"); }
+            bool wrote = false;
+            { FILE* f = nullptr; std::string path = ConfigIO::PathFor(kName);
+              if (!fopen_s(&f, path.c_str(), "wb") && f) { wrote = fwrite(text.data(), 1, text.size(), f) == text.size(); fclose(f); } }
+            r.AddCheck(wrote, "hand-written profile with out-of-range values written");
+            g_cfg = base;
+            bool loaded2 = wrote && ConfigIO::Load(kName, err);
+            std::string d2 = loaded2 ? CfgDiff(g_cfg, want) : "not loaded: " + err;
+            r.AddCheck(loaded2 && d2.empty(), "hand-written -> load: every value at its bound%s%s", d2.empty() ? "" : ", differs:", d2.c_str());
+            // the saved file holds no out-of-range value either (it holds what Load gives back)
+            g_cfg = bad;
+            if (ConfigIO::Save(kName, err)) {
+                bool ok = false; std::string t = readAll(ConfigIO::PathFor(kName), ok);
+                Config parsed; std::string e2;
+                bool p = ok && ConfigIO::Deserialize(t, parsed, e2);
+                // Deserialize sanitizes again; compare the raw text with the expected one instead
+                std::string wantText = ConfigIO::Serialize(want);
+                r.AddCheck(p && t == wantText, "the saved file is the sanitized config (%zu bytes, want %zu)", t.size(), wantText.size());
+            } else r.AddCheck(false, "second save failed: %s", err.c_str());
+            g_cfg = base;
+
+            // 3) clean up: delete the profile, autoload untouched
+            bool removed = ConfigIO::Remove(kName, err);
+            r.AddCheck(removed && GetFileAttributesA(ConfigIO::PathFor(kName).c_str()) == INVALID_FILE_ATTRIBUTES,
+                       "throwaway profile deleted");
+            std::string auto1 = readAll(ConfigIO::PathFor("autoload"), autoOk1);
+            r.AddCheck(autoOk0 == autoOk1 && auto0 == auto1, "autoload profile unchanged (%s, %zu bytes)", autoOk0 ? "present" : "absent", auto0.size());
+            return Next;
+        }, 3000 });
+    }
+
+    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
@@ -1924,6 +2046,7 @@ namespace Tests {
         if (r.scenario == "antiaim")    { BuildAntiAim(r); return true; }
         if (r.scenario == "probe")      { BuildProbe(r); return true; }
         if (r.scenario == "cmd")        { BuildCmd(r); return true; }
+        if (r.scenario == "cfg_roundtrip") { BuildCfgRoundtrip(r); return true; }
         return false;
     }
 }

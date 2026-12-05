@@ -561,8 +561,89 @@ namespace Tests {
         Log::Info("CFG END");
     }
 
+    // ---- command checks for the bug-fix scripts (tests/scripts/fixes.txt) ----
+    // Spare step objects: every object of the command's subtick step list behind current_size
+    // must be empty (protobuf's Clear() empties the ones the game had; ours are emptied by
+    // UserCmd::Raw::ClearStep). Read at PreCmd: after the game built the command, before any
+    // feature, so what is behind current_size is what the last call on this command object
+    // (ours, all features done) left there.
+    inline volatile LONG g_spareCalls = 0;    // calls with at least one spare object
+    inline volatile LONG g_spareObjs = 0;     // spare objects checked
+    inline volatile LONG g_spareStale = 0;    // spare objects not empty
+    inline volatile LONG g_spareStaleCalls = 0;
+    // Buttons the server holds (simulated from each tick's sent command: the changed bits
+    // take the value's state, the others stay): IN_ATTACK / IN_SPEED per tick, with the local
+    // player's life state of that tick.
+    inline uint64_t g_simHeld = 0;
+    inline uintptr_t g_simCmd = 0;            // the last tick's command (read at the next tick: its final state)
+    inline int       g_simTick = -1;
+    inline bool      g_simAlive = false;
+    inline volatile LONG g_simTicks = 0, g_simDeadTicks = 0, g_simDeadAttack = 0, g_simDeadSpeed = 0;
+    inline volatile LONG g_simDeaths = 0, g_simDeathsHeld = 0;   // alive -> dead; with attack / walk held on the last alive tick
+    inline volatile LONG g_simAfterRespawnAttack = 0;           // ticks after a respawn (first 64) with attack held, no press of ours
+    inline int       g_simRespawnTick = -1;
+    inline bool      g_simPrevHeldAlive = false;
+
+    inline bool SpareStepEmpty(const CSubtickMoveStep* st) {
+        return !st || (st->has_bits == 0 && st->button == 0 && !st->pressed && st->when == 0.f &&
+                       st->analog_forward_delta == 0.f && st->analog_left_delta == 0.f &&
+                       st->pitch_delta == 0.f && st->yaw_delta == 0.f);
+    }
+    // n spare objects, s of them not empty; false on a fault / bad list
+    inline bool CountSpares(uintptr_t c, int& n, int& s) {
+        n = s = 0;
+        __try {
+            CBaseUserCmdPB* base = UserCmd::Raw::Base(c);
+            if (!base) return false;
+            auto& f = base->subtick_moves;
+            if (!f.rep) return true;
+            int cur = f.current_size, alloc = f.rep->allocated_size;
+            if (cur < 0 || cur > UserCmd::kMaxSteps || alloc < 0 || alloc > UserCmd::kMaxSteps) return false;
+            for (int i = cur; i < alloc; ++i) { ++n; if (!SpareStepEmpty(f.rep->elements[i])) ++s; }
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    inline bool ReadButtons(uintptr_t c, uint64_t& value, uint64_t& changed) {
+        __try { value = *UserCmd::Raw::Value(c); changed = *UserCmd::Raw::Changed(c); return true; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    inline void FixChecks(TickContext& ctx) {
+        if (!ctx.cmd.Ok()) return;
+        uintptr_t c = ctx.cmd.C();
+        int n = 0, s = 0;
+        if (CountSpares(c, n, s) && n > 0) {
+            InterlockedIncrement(&g_spareCalls);
+            InterlockedAdd(&g_spareObjs, n);
+            if (s) { InterlockedAdd(&g_spareStale, s); InterlockedIncrement(&g_spareStaleCalls); }
+        }
+        if (ctx.tick < 0 || ctx.tick == g_simTick) return;
+        // a new tick: the last tick's command is final now
+        uint64_t v = 0, ch = 0;
+        if (g_simCmd && g_simTick >= 0 && ReadButtons(g_simCmd, v, ch)) {
+            constexpr uint64_t kMask = UserCmd::IN_ATTACK | (1ull << 16);   // IN_SPEED
+            g_simHeld = (g_simHeld & ~ch) | (v & ch);
+            // a value bit the server sees set counts as held too (some paths send it without the changed bit)
+            uint64_t held = (g_simHeld | v) & kMask;
+            InterlockedIncrement(&g_simTicks);
+            if (!g_simAlive) {
+                InterlockedIncrement(&g_simDeadTicks);
+                if (held & UserCmd::IN_ATTACK) InterlockedIncrement(&g_simDeadAttack);
+                if (held & (1ull << 16)) InterlockedIncrement(&g_simDeadSpeed);
+            } else if (g_simRespawnTick >= 0 && g_simTick - g_simRespawnTick < 64 && (held & UserCmd::IN_ATTACK) &&
+                       !(g_cfg.rage_enabled)) {
+                InterlockedIncrement(&g_simAfterRespawnAttack);
+            }
+            if (g_simAlive) g_simPrevHeldAlive = held != 0;
+        }
+        bool alive = ctx.pawn && ctx.alive;
+        if (g_simTick >= 0 && g_simAlive && !alive) { InterlockedIncrement(&g_simDeaths); if (g_simPrevHeldAlive) InterlockedIncrement(&g_simDeathsHeld); }
+        if (g_simTick >= 0 && !g_simAlive && alive) g_simRespawnTick = ctx.tick;
+        g_simCmd = c; g_simTick = ctx.tick; g_simAlive = alive;
+    }
+
     // hkCreateMove, right after the context is built, before any feature: the held keys.
     inline void PreCmd(TickContext& ctx) {
+        FixChecks(ctx);
         if (g_active) {                                   // "pin.<field>=" held every tick
             AcquireSRWLockExclusive(&g_runLock);
             if (g_run) { std::string e; ApplyCfgParams(*g_run, "pin.", e); }
