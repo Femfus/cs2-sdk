@@ -490,10 +490,4 @@ namespace ShotLog {
             s.tclass = truthLive ? Classify(s) : TNone;
         }
     }
-
-    inline int PendingCount() {
-        int n = 0;
-        for (int i = 0; i < g_count; ++i) if (g_shots[i].state == Pending) ++n;
-        return n;
-    }
 }
