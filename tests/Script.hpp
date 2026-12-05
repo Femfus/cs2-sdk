@@ -1445,6 +1445,14 @@ namespace Tests { namespace Script {
         return Next;
     }
 
+    // No spot yet: where the player stands, facing the view yaw.
+    inline void SpotHereIfNone(State& S, const Run& r) {
+        if (S.haveSpot) return;
+        Vector3 o = GetAbsOrigin(r.local);
+        S.rs.spot = { o.x, o.y, o.z, ViewAngles(r.client).y };
+        S.haveSpot = true;
+    }
+
     // wallspot thin|thick [min] [max]: from where the player stands (on the spot), the first
     // direction (from the spot's yaw outwards, 2 deg steps) with a flat wall `min`..`max` units
     // away at eye, head-top, chest and pelvis height, of the wanted thickness (thin: 1-14 units,
@@ -1751,11 +1759,7 @@ namespace Tests { namespace Script {
             }
             RageState& st = S.rs;
             if (r.First()) {
-                if (!S.haveSpot) {
-                    Vector3 o = GetAbsOrigin(r.local);
-                    st.spot = { o.x, o.y, o.z, ViewAngles(r.client).y };
-                    S.haveSpot = true;
-                }
+                SpotHereIfNone(S, r);
                 double dist = 0.0, side = 0.0;
                 Num(a[1], dist); if (n >= 2) Num(a[2], side);
                 const float kDeg = 0.017453292f;
@@ -1795,11 +1799,7 @@ namespace Tests { namespace Script {
             RageState& st = S.rs;
             if (r.First()) {
                 if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player");
-                if (!S.haveSpot) {
-                    Vector3 o = GetAbsOrigin(r.local);
-                    st.spot = { o.x, o.y, o.z, ViewAngles(r.client).y };
-                    S.haveSpot = true;
-                }
+                SpotHereIfNone(S, r);
                 double dist = 0.0, side = 0.0;
                 if (a[2] == "wall") {
                     if (!S.haveWall) return r.Failf("place bot wall: no wall found (\"wallspot thin|thick\" first)");
