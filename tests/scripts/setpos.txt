@@ -1,0 +1,32 @@
+# Does setpos keep the player's velocity? (the arena leash re-centres with setpos and assumes it
+# does; tests/README.md "Open arena"). Bhop + directional strafe in the arena to ~300+ u/s, strafe
+# off, then setpos to the arena centre 200 units up (in the air, so no friction) and read the speed
+# 3 and 8 ticks later (still falling). Air with W held along the velocity adds ~nothing, so a kept
+# velocity reads within a few u/s of the speed before.
+# Run: python tests/run.py scripts/setpos.txt [arena=600 x=.. y=.. z=..: the arena centre, see the arena: line]
+param arena 600
+param x -4326
+param y -563
+param z -288
+leash 0
+set aa_enabled 0
+case setpos keeps the 2D speed mid-air
+arena $arena
+weapon knife
+set strafe_mode 1
+move w
+bhop on
+wait 2
+set strafe_mode 0
+bhop off
+print before the setpos:
+expect speed >= 150
+cmd setpos $x $y $z
+wait 3t
+print 3 ticks after:
+expect speed >= 150
+wait 5t
+print 8 ticks after:
+expect speed >= 150
+expect env_retries == 0
+move off
