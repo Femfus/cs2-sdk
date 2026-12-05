@@ -12,6 +12,7 @@
 #   pass: dir_err_avg <= e + 2 deg, along_speed_avg >= 242 (cos e - 2 %)
 #   rage_<mode>: AK at 800, 20 shots; nospread >= 18 hits; spread: binomial floor (p 0.62)
 # Run: python tests/run.py --timeout=900 scripts/aa_sweep.txt
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 spot nuke
 setup
 bots 1

@@ -17,6 +17,10 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+#ifndef SDK_TESTS
+#define SDK_TESTS SDK_DEBUG_CONSOLE   // as tests/Tests.hpp: the test hook below only in test builds
+#endif
+
 // Aimbot (ROADMAP R1): runs in CreateMove, after the original has built the command.
 //
 //   Normal: smoothing scaled by real time (CreateMove runs per frame + per tick). It goes into the command's view
@@ -31,6 +35,14 @@
 //
 // If the CreateMove hook is missing, Present falls back to the old per-frame RunFrame.
 namespace Aimbot {
+
+#if SDK_TESTS
+    // Test hook (tests/scripts/legit.txt "aimkey on|off"): the harness holds the aimbot key. Test runs
+    // drive the game unfocused, where Input::Down is always up. Like Movement::g_testHold for bhop.
+    inline volatile bool g_testKey = false;
+#else
+    constexpr bool g_testKey = false;
+#endif
 
     inline Vector3 CalcAngle(const Vector3& src, const Vector3& dst) {
         Vector3 delta = dst - src;
@@ -95,7 +107,8 @@ namespace Aimbot {
         if (!g_cfg.aimbot_enabled || !local_pawn || !alive) return false;
         if (g_cfg.rage_enabled) return false;   // the ragebot replaces it while on
         bool keyDown = Input::Down(g_cfg.aimbot_key) ||                       // focus-gated
-                       (cmdAttack && g_cfg.aimbot_key == VK_LBUTTON && Input::Focused());
+                       (cmdAttack && g_cfg.aimbot_key == VK_LBUTTON && Input::Focused()) ||
+                       g_testKey;                                             // tests only (false otherwise)
         if (!keyDown) return false;
         // don't fight the throw when a grenade is out
         if (g_cfg.aimbot_no_nade) {

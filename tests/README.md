@@ -47,7 +47,8 @@ The SDK stays injected afterwards, and it is re-injected only when
 
 Options: `--timeout=S` (per run, default 240), `--no-inject` (use what is loaded),
 `--reinject` (always), `--eject` (unload at the end; alone: only unload), `--keep` (the
-default), `--abort` (stop the running test). `python tests/run.py list` lists the C++
+default), `--abort` (stop the running test), `--equiv[=N]` (each script at 1x and at N, see
+"Speed"). `python tests/run.py list` lists the C++
 scenarios, the scripts and every setting with its type and default (no game needed).
 
 The game must be in a map (offline with bots is fine; `rage` loads `de_nuke` itself when
@@ -239,8 +240,15 @@ be told apart exactly.
 
 Checks per case: all shots fired and resolved; at most 3 % of presses did not fire;
 press-to-hit latency <= 8 ticks (or the hit pairing above can't be trusted); the camera
-moved < 0.05 deg during the case (the ragebot aims silently: only the sent command); and,
-with `rcs=1`:
+moved < 0.05 deg during the case (the ragebot aims silently: only the sent command); and
+the `rcs=1` checks below. The camera check samples the view every tick of the fire step with the
+person's mouse input on that tick's command (`Tests::g_input`, read at `PreCmd` before any feature:
+the base command's `mousedx` / `mousedy` and the subtick steps' view deltas, and focus). When the
+camera left its start, the 12 ticks before and 8 from that tick are printed (`camera: tick T+k view
+... (d ...) mouse dx dy step deltas ... focus F`); a camera that moved with mouse input (from 12 ticks
+before it left its start on) is `ENV` (someone touched the mouse while the test ran: `[ENV] ak800: camera moved ...`, run.py
+exit 5), without mouse input it stays a `FAIL`. Before this the flake ("camera moved 0.4-7 deg",
+`deagle800` / `ak1500`, not reproducible) had no way to tell the two apart. With `rcs=1`:
 
 - **no miss that is not spread**: `recoil`, `resolver` and `unknown` must be 0, `occlusion`
   + `moved` (a bot still settling after a respawn) at most 2. This is the regression check:
@@ -462,7 +470,9 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `print <text>` | a line in the output |
 | `mark` | the case's per-tick samples (ticks, speed, air / duck / walking, takeoffs, the bot's, model error, visuals) start again; presses and shots stay the case's |
 | `wallspot thin\|thick [min] [max] [yaw]` | from the spot, the first direction (from `yaw`, 2 deg steps either way) with a flat wall `min`..`max` units away (default 150-900) at eye, head-top, chest, pelvis and knee height: thin 0.5-14 units, thick 32-160 (traced front and back faces), open and floored behind, the bot's width covered. The spot turns to it and prints the values to pin it |
-| `aim bot head\|chest`, `aim sky\|down\|wall` | `setang` at the bot's head / chest centre, straight up / down, the spot's yaw |
+| `aim bot\|mate head\|chest\|point [yaw] [pitch]`, `aim sky\|down\|wall` | `setang` at the bot's (or the `mate`'s) head / chest centre or the legit aimbot's own aim point (`point`: `Aimbot::AimPoint`), turned by the offsets (deg, -45..45); straight up / down, the spot's yaw |
+| `aimkey on\|off` | the legit aimbot's key held by the harness (`Aimbot::g_testKey`, test builds only: unfocused, `Input::Down` is always up); let go at the end of the run |
+| `speed <1..4>` | `host_timescale` from this line (see "Speed"); `speed 1` = this part runs at 1x whatever the request says |
 | `set_from <field> <metric> [offset]` | a setting from a metric now: `set_from rage_mindmg aw_chest 5` |
 | `truth on\|off` | server truth: the server's per-shot logging cvars, the logging listener and its echo probe (fails the run if it does not come back: "server truth unavailable"); off at the end of the run |
 | `mimic on <yaw offset>\|off` | the bot copies our commands (`bot_knives_only 1; bot_mimic 1; bot_mimic_yaw_offset <yaw>`): our anti-aim angles, movement and jumps become its own; off: `bot_mimic 0` |
@@ -495,7 +505,54 @@ damage / the hit chance can't pass), `hc_eq_max`, `hc_eq_n` (2D vs 3D hit chance
 `misses.<nofire|seed|accuracy|eye|lagcomp_time|pose_angle|pose_position|pose_anim|predicted|hitbox>`.
 Open arena: `arena_on`, `arena_ok` (on and found with the radius asked for), `arena_clear` (its smallest
 clearance), `arena_reach` (along its open direction), `arena_resets` (re-centres in the case),
-`env_retries` (environment retries in the run so far).
+`env_retries` (environment retries in the run so far). Legit aimbot (since the case start / `mark`, sampled
+once a tick while `aimbot_enabled`): `legit_ticks` (key held), `legit_target_ticks` (a target aimed),
+`legit_aim_calls` (aimed CreateMove calls, `Aimbot::g_aimTicks`), `view_moved` / `view_step_max` (deg: the
+view's largest distance from where it was at the mark / largest one-tick change), `smooth_est` /
+`smooth_est_n` (the smoothing factor per tick, median: the distance to the aim point shrinks by
+1 - 1/smooth per 1/64 s of real time, so from two ticks dt apart smooth = 1 / (1 - (err / err_prev)^(1 /
+64 dt))); now: `aim_err` (the view's FOV distance to the aimbot's own point), `aim_err_head` /
+`aim_err_chest` (to the bot's head / chest hitbox centre), `aim_err_mate` (to the team mate's aim point),
+`aimkey`, `timescale` (the run's `host_timescale`).
+
+### Speed (`host_timescale`, `timescale=N`, `--equiv`)
+
+Counting scripts can run faster: `python tests/run.py scripts/aw_static.txt timescale=2`. The run sends
+`sv_cheats 1; host_timescale N` at its start and puts 1 back in its cleanup (also on abort, F7, eject; a
+run.py timeout of a run with `timescale=N` sends `abort` so the cleanup runs). Durations in a script are
+game seconds: `wait`, `hold`, `move`, `strafe`, `circle`, `wait still`'s 0.3 s, `fire`'s timeout and
+`setup`'s warmup wait take 1/N of the wall time; `wait Nt`, `fire N` and settling (ticks) are counted in
+ticks and simply come N times faster. Step timeouts, the map / spot waits and the bot re-place interval stay
+wall clock (generous at N > 1).
+
+Rules (`tests/ScriptParse.hpp` `ResolveSpeed` / `MovementVerb`):
+
+- N is 1..4 (`kMaxTimescale`). Before any `speed` line the request's `timescale=N` applies (default 1);
+  `speed N` (N > 1) in a script is its own default, replaced by `timescale=M` when given (`timescale=1`
+  runs it at 1x: the equivalence baseline); `speed 1` makes the rest of the script 1x whatever the request
+  says (a `speed: timescale=N not used ...` line).
+- Movement and timing verbs at N > 1 fail the parse (`line N: "strafe" at host_timescale 3: ...`): `hold` /
+  `move` with movement keys, `crouch` / `walk` / `bhop` / `botmove` / `mimic` / `truth` on, `jump`,
+  `strafe`, `circle`, `turn`, `arena`. Movement, the strafer, auto-stop, jump timing and lag compensation
+  were all measured at 64 ticks a game second with the client's prediction in step with the server (the
+  `rage` scenario's own `timescale=2` broke its hit rate). The movement scripts start with `speed 1`
+  (`aa_sweep`, `arena`, `cond`, `fixes`, `rage_jump`, `rage_runshoot`, `setpos`, `stability`,
+  `stability_spin`, `strafe`, `truth`, `velgraph`, `yawref`), `legit.txt` too (its smoothing is real time:
+  at N the aimbot moves 1/N as far per tick), and `rage_targets.txt` before its walking-bot case.
+- Frame-based things: the ragebot works per tick (its resumable scan carries over ticks, not frames) and
+  ShotLog resolves in ticks, so they keep their meaning. Frames stay wall clock: the overlay check (>= 25
+  frames a wall second) holds as long as the frame rate does; more ticks per frame cost frame time, which
+  is the reason for the cap at 4. Chams counts are per drawn frame: with `wait` scaled a case sees 1/N of
+  the frames (the `chams_*` thresholds are far below one second of frames: `>= 20` colour changes against
+  ~300 a second). Visibility ages and the aimbot's smoothing are wall clock.
+- Not marked faster by default: no script has a `speed N > 1` line yet. Candidates (`hc_sweep`,
+  `aw_static`, `aw_fire`, `chams*`, `vis`, `rage_targets`, `gamestate`, `smoke`) get one once
+  `--equiv` has passed for them in game; start with 2.
+
+`python tests/run.py --equiv=2 scripts/aw_static.txt scripts/hc_sweep.txt` runs each script at 1x and at 2
+and prints, per script: a check that passes at 1x and fails at 2 (`REGRESSION`), each case's hit rate side by
+side with Fisher's exact test (`DIFFERS` at p < 0.01), the expect values that differ, the wall time of both
+and the speedup, then `EQUIVALENT` / `NOT EQUIVALENT` (exit code 1).
 
 ### Open arena and environment failures (`arena`, `tests/Arena.hpp`)
 
@@ -722,6 +779,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `chams_mats.txt` | chams materials: all 9 styles available and each draws the enemy bot; Flat paints the set colour; Pulse / Rainbow / Rim colour changes every frame when animated, stands still at speed 0 (pulse the primary colour, rainbow grey at saturation 0 + brightness 0.5, rim = the rim colour); a new speed / scale / rim width remakes the layer materials and they still draw; a remake still loading (test hook) replaces the drawn pair only once loaded, one pending per material; Galaxy's three passes through the wall (XQZ); nothing drawn when off | ~300 colour changes a second animated |
 | `chams_overlay.txt` | chams textures and overlays: texture check verified, all 9 styles and 6 overlays available with every texture loaded; chams off + each overlay: the model's own material, then the overlay; each overlay over each style; pulse / rainbow overlay colour changes every frame, steady at speed 0, glow = colour x intensity; a new overlay speed remakes the galaxy / energy overlay materials; overlay through walls (chams off) draws the bot behind the thin wall; overlay off = no overlay draws; test hook: a missing texture found and never drawn (the style still draws), with a fallback the fallback draws; a missing `g_tMask2` takes only its own material away; Flat unavailable (test hook): the overlay still draws | 390 checks pass in ~75 s |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
+| `legit.txt` | legit aimbot (key held with `aimkey`, bot at 400 units, the view put a set angle off the aimbot's own point): key not held: no aim; smooth 8 / 3: the camera moves (not silent), `smooth_est` within -25 / +33 % of the setting, ends on the head (not the chest), no one-tick jump; FOV 5: 4.7 deg aimed, 5.3 not, diagonal 4.38 aimed and 5.30 not (a circle, not a square; at pitch 0 the same as the drawn circle's tan(fov) radius); the bot killed while aimed: no aim, no snap; a team mate 3 deg off: not aimed with team check, aimed without; the bot behind the thin wall: not aimed with visible-only, aimed without. No RCS in the legit aimbot (nothing to check). 1x only | not run yet |
 
 
 Chams survival (map change, disconnect, eject while drawing): `set` changes the player's own

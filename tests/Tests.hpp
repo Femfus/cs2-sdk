@@ -22,6 +22,7 @@
 #include "../input/Input.hpp"
 #include "../features/ShotLog.hpp"
 #include "../features/Movement.hpp"
+#include "../features/Aimbot.hpp"          // g_testKey (script "aimkey"), reset by Finish
 #include "../engine/Console.hpp"
 #include "../engine/GameState.hpp"
 #include "../engine/TickContext.hpp"
@@ -111,6 +112,14 @@ namespace Tests {
             if (pass) Log::Ok("[test] \x1b[32m[PASS]\x1b[0m %s", buf);
             else      Log::Error("[test] \x1b[31m[FAIL]\x1b[0m %s", buf);
             out += pass ? "[PASS] " : "[FAIL] "; out += buf; out += "\r\n";
+        }
+        // An environment problem, not a project failure: "[ENV] ..." in the output, counted in env (run.py: ENV).
+        void Env(const char* fmt, ...) {
+            char buf[512];
+            va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+            ++env;
+            Log::Warn("[test] [ENV] %s", buf);
+            out += "[ENV] "; out += buf; out += "\r\n";
         }
         Res Failf(const char* fmt, ...) {
             char buf[512];
@@ -453,6 +462,7 @@ namespace Tests {
         ForceStopReset();
         Movement::g_testHold = false;
         Movement::g_testYawRef = 0;
+        Aimbot::g_testKey = false;               // the legit aimbot's key (script "aimkey") let go
         ShotLog::g_enabled = false;
         ShotLog::g_noSpread = false;
         ServerLog::Disable();                    // server truth ("truth on") ends with the run
@@ -670,9 +680,44 @@ namespace Tests {
         g_simCmd = c; g_simTick = ctx.tick; g_simAlive = alive;
     }
 
+    // The person at the PC, per tick: the mouse input the game put into the command it built (the base
+    // command's mousedx / mousedy and the subtick steps' view deltas), read at PreCmd before any feature edits
+    // the command, and whether CS2 had focus. The rage scenario's camera check (tests/Scenarios.hpp) uses it to
+    // tell a camera moved by someone touching the mouse (ENV) from one moved by the silent aim (FAIL).
+    struct UserInput { int tick = -1; int mdx = 0, mdy = 0; float pd = 0.f, yd = 0.f; bool focused = false; };
+    inline UserInput g_input;                    // this tick's: the largest over its CreateMove calls
+    inline bool ReadMouse(uintptr_t c, int& mdx, int& mdy, float& pd, float& yd) {
+        mdx = mdy = 0; pd = yd = 0.f;
+        __try {
+            CBaseUserCmdPB* base = UserCmd::Raw::Base(c);
+            if (!base) return false;
+            mdx = base->mousedx; mdy = base->mousedy;
+            auto& f = base->subtick_moves;
+            int n = f.current_size;
+            if (f.rep && n > 0 && n <= UserCmd::kMaxSteps)
+                for (int i = 0; i < n; ++i) {
+                    const CSubtickMoveStep* st = f.rep->elements[i];
+                    if (st) { pd += fabsf(st->pitch_delta); yd += fabsf(st->yaw_delta); }
+                }
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    inline void SampleInput(TickContext& ctx) {
+        if (!ctx.cmd.Ok() || ctx.tick < 0) return;
+        if (ctx.tick != g_input.tick) { g_input = UserInput{}; g_input.tick = ctx.tick; }
+        int dx = 0, dy = 0; float pd = 0.f, yd = 0.f;
+        if (!ReadMouse(ctx.cmd.C(), dx, dy, pd, yd)) return;
+        if (abs(dx) > abs(g_input.mdx)) g_input.mdx = dx;
+        if (abs(dy) > abs(g_input.mdy)) g_input.mdy = dy;
+        if (pd > g_input.pd) g_input.pd = pd;
+        if (yd > g_input.yd) g_input.yd = yd;
+        if (Input::Focused()) g_input.focused = true;
+    }
+
     // hkCreateMove, right after the context is built, before any feature: the held keys.
     inline void PreCmd(TickContext& ctx) {
         FixChecks(ctx);
+        if (g_active) SampleInput(ctx);                   // the person's mouse (rage camera check)
         if (g_active) {                                   // "pin.<field>=" held every tick
             AcquireSRWLockExclusive(&g_runLock);
             if (g_run) { std::string e; ApplyCfgParams(*g_run, "pin.", e); }

@@ -27,6 +27,7 @@
 # re-centred when the player nears its edge or a wall (those ticks left out); a wall / fall / stuck is
 # ENV and the case is retried (tests/README.md "Open arena"). The old pinned de_nuke spot had only
 # 150-240 units to the sides.
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 param secs 4                   # 3+ jumps a case for the stability checks (stab_*: >= 2 measured)
 param skip 60t
 param steps 8

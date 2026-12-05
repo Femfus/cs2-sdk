@@ -6,6 +6,7 @@
 # "predicted == actual" per shot (expect_agree) instead of a hit-rate floor, and every miss
 # gets a class from the server (misses.<class>).
 #   python tests/run.py truth.txt
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 spot nuke
 setup
 truth on

@@ -18,13 +18,14 @@
 #include <cmath>
 #include <cctype>
 #include <functional>
+#include <cstdio>
 
 namespace Tests { namespace Script {
 
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
         VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint,
-        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VCount
+        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VSpeed, VAimKey, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -53,7 +54,7 @@ namespace Tests { namespace Script {
         { "expect_binom", "expect_binom hits <p 0..1 | N%> [alpha]" },
         { "print",        "print <text>" },
         { "wallspot",     "wallspot thin|thick [min enter] [max enter] [start yaw]" },
-        { "aim",          "aim bot head|chest | sky | down | wall" },
+        { "aim",          "aim bot|mate head|chest|point [yaw offset] [pitch offset] | sky | down | wall (point: the legit aimbot's own aim point)" },
         { "set_from",     "set_from <cfg field> <metric> [offset]" },
         { "mark",         "mark (the case's per-tick samples start again: ticks, speed, air, duck, bot, visuals)" },
         { "truth",        "truth on|off (server truth: logging cvars + listener, engine/ServerLog.hpp)" },
@@ -62,6 +63,8 @@ namespace Tests { namespace Script {
         { "arena",        "arena [radius 64..4000, default 600] [reach along its open direction] | arena off (an open flat floor, re-centred while moving; tests/Arena.hpp)" },
         { "mate",         "mate <dist> [side] (a team-mate bot, added if there is none, put dist units in front of the spot)" },
         { "turn",         "turn <deg per tick, -45..45> | turn off (the view yaw turns every tick: setang)" },
+        { "speed",        "speed <1..4> (host_timescale from here; timescale=N in the request replaces every speed > 1; speed 1 = 1x only, movement / timing)" },
+        { "aimkey",       "aimkey on|off (the legit aimbot's key held by the harness: Aimbot::g_testKey)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -167,6 +170,13 @@ namespace Tests { namespace Script {
         "dead_speed_ticks", "deaths", "deaths_held", "respawn_attack_ticks", "respawns", "respawn_tp", "attack_now",
         // open arena + environment retries (tests/Arena.hpp, tests/Script.hpp "arena")
         "arena_ok", "arena_on", "arena_clear", "arena_reach", "arena_resets", "env_retries",
+        // legit aimbot (features/Aimbot.hpp; tests/scripts/legit.txt), since the case start / mark: ticks with the
+        // key held, ticks a target was aimed, aimed CreateMove calls, the view's largest distance from where it
+        // was at the mark / largest one-tick change (deg), the smoothing factor measured per tick (median) and its
+        // tick count; now: the view's distance from the aimbot's own point / the bot's head / chest hitbox centre /
+        // the team mate's aim point (deg, -1 = none), the key held (aimkey), host_timescale of the run (speed)
+        "legit_ticks", "legit_target_ticks", "legit_aim_calls", "view_moved", "view_step_max", "smooth_est", "smooth_est_n",
+        "aim_err", "aim_err_head", "aim_err_chest", "aim_err_mate", "aimkey", "timescale",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>
@@ -225,8 +235,14 @@ namespace Tests { namespace Script {
         return true;
     }
 
+    // host_timescale ("speed" / timescale=N): 1..4. Above 4 the frame rate drops under the overlay check's
+    // 25 frames a second on a typical PC (more ticks per frame), and prediction / server agreement was never
+    // measured there. tests/README.md "Speed".
+    constexpr double kMaxTimescale = 4.0;
+
     struct Instr {
         int line = 0;
+        float ts = 1.f;               // host_timescale while this instruction runs (ResolveSpeed)
         Verb v = VCount;
         std::vector<std::string> a;   // a[0] = verb
         std::string text;             // the line after substitution
@@ -237,6 +253,9 @@ namespace Tests { namespace Script {
         std::vector<std::string> cleanup;   // "cleanup <cmd>" lines (console, sent at the end)
         int   cases = 0;
         float need = 0.f;                   // farthest "place bot" distance (spot's line of sight)
+        float tsStart = 1.f;                // host_timescale from the start (timescale=N with no "speed" line first)
+        bool  tsLocked = false;             // a "speed 1" line: the script (from there) runs at 1x only
+        std::string speedNote;              // why timescale=N was not used (printed at the start)
     };
     using Vars = std::vector<std::pair<std::string, std::string>>;
     // set <field> <value>: is the value valid (err otherwise)? From tests/Script.hpp (CfgSet).
@@ -421,8 +440,13 @@ namespace Tests { namespace Script {
                     if (n == 4 && (!Num(a[4], d) || d < -360.0 || d > 360.0)) return usage();
                     return true;
                 case VAim:
-                    if (n == 2 && a[1] == "bot" && (a[2] == "head" || a[2] == "chest")) return true;
+                    if (n >= 2 && n <= 4 && (a[1] == "bot" || a[1] == "mate") && (a[2] == "head" || a[2] == "chest" || a[2] == "point")) {
+                        for (size_t k = 3; k <= n; ++k) if (!Num(a[k], d) || d < -45.0 || d > 45.0) return usage();
+                        return true;
+                    }
                     return n == 1 && (a[1] == "sky" || a[1] == "down" || a[1] == "wall") ? true : usage();
+                case VSpeed:   return n == 1 && Num(a[1], d) && d >= 1.0 && d <= kMaxTimescale ? true : usage();
+                case VAimKey:  return n == 1 && onoff(1) ? true : usage();
                 case VMark: return n == 0 ? true : usage();
                 case VSetFrom: {
                     if (n < 2 || n > 3 || !KnownMetric(a[2]) || (n == 3 && !Num(a[3], d))) return usage();
@@ -522,6 +546,69 @@ namespace Tests { namespace Script {
         };
     }
 
+    // Instructions that move the player, make the bots move or time against the server: they run at 1x only
+    // (host_timescale changes how many ticks a wall-clock second holds, and the movement / strafer / auto-stop /
+    // jump timing and the lag-compensation checks were all measured at 64 ticks a game second, with the
+    // client's prediction in step with the server: at timescale 2 the rage hit rate broke, tests/README.md).
+    // A "hold" of attack / attack2 / use only is no movement.
+    inline bool MovementVerb(const Instr& in) {
+        const auto& a = in.a;
+        size_t n = a.size() - 1;
+        switch (in.v) {
+        case VHold: {
+            uint64_t b = 0; float f, l;
+            ParseKeys(a[1], b, f, l);
+            return (b & ~((1ull << 0) | (1ull << 11) | (1ull << 5))) != 0;   // anything but attack / attack2 / use
+        }
+        case VMove: case VStrafe: case VCircle: case VTurn: return n >= 1 && a[1] != "off";
+        case VJump:   return n == 0 || a[1] != "off";
+        case VArena:  return !(n == 1 && a[1] == "off");
+        case VCrouch: case VWalk: case VBhop: case VBotMove: case VMimic: case VTruth: return n >= 1 && a[1] == "on";
+        default: return false;
+        }
+    }
+
+    // host_timescale per instruction (Instr::ts) from the "speed" lines and the request's timescale=N:
+    //   before any "speed" line: timescale=N (default 1);
+    //   "speed N" (N > 1): N, or timescale=M when given (timescale=1 runs it at 1x: the equivalence baseline);
+    //   "speed 1": 1 from there whatever the request says (movement / timing scripts start with it).
+    // A movement verb (MovementVerb) while the timescale is above 1 is an error (the run fails at once).
+    inline bool ResolveSpeed(Program& p, const Vars& params, std::string& err) {
+        double req = 0.0;
+        for (size_t i = params.size(); i-- > 0;)
+            if (params[i].first == "timescale") {
+                if (!Num(params[i].second, req) || req < 1.0 || req > kMaxTimescale) {
+                    char b[96]; snprintf(b, sizeof(b), "timescale=%s: 1..%g", params[i].second.c_str(), kMaxTimescale);
+                    err = b; return false;
+                }
+                break;
+            }
+        float cur = req > 0.0 ? (float)req : 1.f;
+        for (Instr& in : p.code) {
+            if (in.v == VSpeed) {
+                double d = 1.0; Num(in.a[1], d);
+                if (d <= 1.0) {
+                    if (req > 1.0 && !p.tsLocked) {
+                        char b[160];
+                        snprintf(b, sizeof(b), "timescale=%g not used from line %d on: \"speed 1\" (movement / timing: 1x only)", req, in.line);
+                        p.speedNote = b;
+                    }
+                    p.tsLocked = true;
+                    cur = 1.f;
+                } else cur = req > 0.0 ? (float)req : (float)d;
+            }
+            in.ts = cur;
+            if (cur > 1.f && MovementVerb(in)) {
+                char b[200];
+                snprintf(b, sizeof(b), "line %d: \"%s\" at host_timescale %g: movement / timing verbs run at 1x only "
+                         "(start the script with \"speed 1\", or run it without timescale=)", in.line, in.a[0].c_str(), cur);
+                err = b; return false;
+            }
+        }
+        p.tsStart = p.code.empty() ? 1.f : p.code.front().ts;
+        return true;
+    }
+
     // text -> out (code expanded). False with err = "line N: ..." on the first problem.
     inline bool Parse(const std::string& text, const Vars& params, const SetCheck& check, Program& out, std::string& err) {
         out = Program{};
@@ -540,6 +627,6 @@ namespace Tests { namespace Script {
         detail::Expander x{ params, {}, {}, check, out, {} };
         if (!x.Expand(src, 0, src.size(), 0)) { err = x.err; return false; }
         if (out.code.empty()) { err = "the script has no instructions"; return false; }
-        return true;
+        return ResolveSpeed(out, params, err);
     }
 }}

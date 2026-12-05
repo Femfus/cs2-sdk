@@ -15,6 +15,7 @@
 # with jitter (d(v^2) -115 a tick). So the server counts from this command's base angles (model A);
 # the "previous command" reading (review finding 3) does not hold.
 # Run: python tests/run.py scripts/yawref.txt [secs=3 jitter=90 spin=20 turn=3]
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 param secs 3
 param skip 60t
 param jitter 90

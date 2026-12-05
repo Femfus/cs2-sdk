@@ -146,6 +146,16 @@ namespace Tests { namespace Script {
             float prevVx = 0.f, prevVy = 0.f;
         } st;
         StrafeRun stabSt;                   // st as it was when frozen (stabFrozen)
+        // legit aimbot (tests/scripts/legit.txt; SampleLegit): since the case start / mark
+        struct LegitRun {
+            int ticks = 0, targetTicks = 0;         // ticks with the key held, with a target aimed (Aimbot::g_target)
+            long calls0 = 0;                        // Aimbot::g_aimTicks at the start (aimed CreateMove calls)
+            bool haveView0 = false, havePrev = false;
+            Vector3 view0{}, prev{};                // the view at the start, the last tick's
+            float movedMax = 0.f, stepMax = 0.f;    // deg: largest distance from view0, largest one-tick change
+            float errPrev = -1.f; int64_t qpcPrev = 0;   // the last tick's distance to the aim point, its time
+            std::vector<float> smooth;              // smoothing factor measured per tick (SampleLegit)
+        } lg;
     };
     inline void StrafeBaseline(CaseRun& c) {
         c.st = {};
@@ -174,6 +184,7 @@ namespace Tests { namespace Script {
         c.simTicks0 = Tests::g_simTicks; c.simDead0 = Tests::g_simDeadTicks; c.simDeadAtk0 = Tests::g_simDeadAttack;
         c.simDeadSpd0 = Tests::g_simDeadSpeed; c.simDeaths0 = Tests::g_simDeaths; c.simDeathsHeld0 = Tests::g_simDeathsHeld;
         c.simRespAtk0 = Tests::g_simAfterRespawnAttack;
+        c.lg = {}; c.lg.calls0 = Aimbot::g_aimTicks;
     }
     constexpr int kSettleTicks = 2;         // a standing bot at its place this many ticks: settled
 
@@ -243,6 +254,11 @@ namespace Tests { namespace Script {
         float prevSpEnv = 0.f;
         Vector3 prevVel{}, prevO{};
         bool havePrevO = false;
+        // host_timescale now ("speed" / timescale=N, ScriptParse.hpp ResolveSpeed): wall-clock durations of the
+        // verbs (wait, hold, move, strafe, circle, fire's timeout, setup's warmup wait) are game seconds, so they
+        // take 1/ts of the time (GameMs)
+        float ts = 1.f;
+        bool tsClean = false;               // "host_timescale 1" is in the cleanup lines
         // spawn points seen (Arena::AddSpawn): per slot, ticks alive since dead (-1 unknown, 8+ settled)
         int slotAlive[65];
         State() { for (int& a : slotAlive) a = -1; }
@@ -454,6 +470,17 @@ namespace Tests { namespace Script {
         return true;
     }
     // Autowall right now from our eye to the bot's head / chest centre.
+    // The legit aimbot's aim point at the first enemy bot (Aimbot::AimPoint: the head, or the visible part the
+    // visibility check found when the head is hidden) and the eye; false without a live enemy bot.
+    inline bool LegitPoint(const Run& r, Vector3& eye, Vector3& p) {
+        uintptr_t pawn = 0;
+        int slot = r.local ? EnemySlot(r.local, pawn) : 0;
+        if (!slot) return false;
+        p = Aimbot::AimPoint(pawn, slot);
+        if (p.IsZero()) return false;
+        eye = EyePos(r.local);
+        return true;
+    }
     struct AwNow { bool ok; float dmg, open, us; int walls, hg; };
     inline AwNow AwAt(const Run& r, int hb) {
         AwNow o{};
@@ -559,9 +586,50 @@ namespace Tests { namespace Script {
         return true;
     }
 
+    // legit aimbot (SampleLegit; -1 = no such tick / no bot) and the run's timescale
+    inline bool MetricLegit(const State& S, const Run& r, const std::string& m, double& v) {
+        const CaseRun& c = S.cur;
+        uintptr_t bp = 0;
+        if (m == "legit_ticks") v = c.lg.ticks;
+        else if (m == "legit_target_ticks") v = c.lg.targetTicks;
+        else if (m == "legit_aim_calls") v = (double)(Aimbot::g_aimTicks - c.lg.calls0);
+        else if (m == "view_moved") v = c.lg.movedMax;
+        else if (m == "view_step_max") v = c.lg.stepMax;
+        else if (m == "smooth_est_n") v = (double)c.lg.smooth.size();
+        else if (m == "smooth_est") {
+            std::vector<float> sm = c.lg.smooth;
+            if (sm.empty()) v = -1.0;
+            else { std::nth_element(sm.begin(), sm.begin() + sm.size() / 2, sm.end()); v = sm[sm.size() / 2]; }
+        }
+        else if (m == "aim_err" || m == "aim_err_head" || m == "aim_err_chest") {
+            v = -1.0;
+            Vector3 eye, p; int g = 0;
+            if (m == "aim_err") { if (!LegitPoint(r, eye, p)) return true; }
+            else {
+                if (!r.local || !EnemySlot(r.local, bp)) return true;
+                eye = EyePos(r.local);
+                if (!BotPoint(bp, eye, m == "aim_err_head" ? Ragebot::HbHead : Ragebot::HbChest, p, g)) return true;
+            }
+            v = Aimbot::FOVDist(ViewAngles(r.client), Aimbot::CalcAngle(eye, p));
+        }
+        else if (m == "aim_err_mate") {
+            v = -1.0;
+            uintptr_t mp = S.mateSlot ? EntityCache::g_slotPawn[S.mateSlot].load(std::memory_order_relaxed) : 0;
+            if (!r.local || !mp || !IsAlive(mp)) return true;
+            Vector3 p = Aimbot::AimPoint(mp, S.mateSlot);
+            if (p.IsZero()) return true;
+            v = Aimbot::FOVDist(ViewAngles(r.client), Aimbot::CalcAngle(EyePos(r.local), p));
+        }
+        else if (m == "aimkey") v = Aimbot::g_testKey ? 1.0 : 0.0;
+        else if (m == "timescale") v = S.ts;
+        else return false;
+        return true;
+    }
+
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
         if (MetricArenaPool(S, m, v)) return true;
         if (MetricChams(S, m, v)) return true;
+        if (MetricLegit(S, r, m, v)) return true;
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
         // autowall now
@@ -1291,6 +1359,42 @@ namespace Tests { namespace Script {
         }
     }
 
+    // A verb's duration in game seconds -> wall-clock ms at the run's host_timescale (State::ts).
+    inline ULONGLONG GameMs(const State& S, double secs) {
+        double ts = S.ts >= 1.f ? S.ts : 1.0;
+        return (ULONGLONG)(secs * 1000.0 / ts);
+    }
+
+    // Once per tick while the aimbot is on: the view (what the last tick's CreateMove calls left in
+    // dwViewAngles: this call's aimbot runs after the script), how far it moved, and with the key held the
+    // smoothing it shows. Aimbot::OnCreateMove closes the distance to the point by a factor (1 - 1/smooth)
+    // per 1/64 s of real time, so from two ticks dt seconds apart: q = (err / errPrev)^(1 / (64 dt)),
+    // smooth = 1 / (1 - q). The median of those is smooth_est.
+    inline void SampleLegit(Run& r, State& S) {
+        if (!g_cfg.aimbot_enabled) return;
+        CaseRun::LegitRun& L = S.cur.lg;
+        Vector3 v = ViewAngles(r.client);
+        if (!L.haveView0) { L.view0 = v; L.haveView0 = true; }
+        float moved = Aimbot::FOVDist(L.view0, v);
+        if (moved > L.movedMax) L.movedMax = moved;
+        if (L.havePrev) { float st = Aimbot::FOVDist(L.prev, v); if (st > L.stepMax) L.stepMax = st; }
+        L.prev = v; L.havePrev = true;
+        if (!Aimbot::g_testKey) { L.errPrev = -1.f; L.qpcPrev = 0; return; }
+        ++L.ticks;
+        if (Aimbot::g_target) ++L.targetTicks;
+        Vector3 eye, p;
+        int64_t now = Profile::Now();
+        float err = LegitPoint(r, eye, p) ? Aimbot::FOVDist(v, Aimbot::CalcAngle(eye, p)) : -1.f;
+        if (err >= 0.f && L.errPrev > 0.3f && err < L.errPrev && L.qpcPrev && Aimbot::g_target) {
+            double dt = (double)(now - L.qpcPrev) * Profile::UsPerTick() / 1e6;
+            if (dt > 0.002 && dt < 0.1) {
+                double q = pow((double)err / L.errPrev, 1.0 / (dt * 64.0));
+                if (q < 0.999) L.smooth.push_back((float)(1.0 / (1.0 - q)));
+            }
+        }
+        L.errPrev = err; L.qpcPrev = now;
+    }
+
     // Once per tick, before the step: the case's samples, circle facing, leash.
     inline void Sample(Run& r, State& S) {
         if (r.tick == S.lastTick) return;
@@ -1334,6 +1438,7 @@ namespace Tests { namespace Script {
             if (skip > c.st.vgSkipUpTo) c.st.vgSkipUpTo = skip;
             c.botHave = false;
         } else SampleConditions(r, S, sp, gr);
+        SampleLegit(r, S);
         if (g_cfg.rage_enabled) {
             ++S.cur.rageTicks;
             if (Ragebot::g_target) { ++S.cur.targetTicks; if (S.foundTick < 0) S.foundTick = r.tick; }
@@ -1410,7 +1515,7 @@ namespace Tests { namespace Script {
         case VJump:   if (n >= 1) Exec(r, S, in); return;                                     // not a single "jump"
         case VStrafe: case VCircle: if (in.a[1] == "on" || in.a[1] == "off") Exec(r, S, in); return;
         case VArena:  if (n == 1 && in.a[1] == "off") Exec(r, S, in); return;
-        case VTurn:   Exec(r, S, in); return;
+        case VTurn: case VAimKey: case VSpeed: Exec(r, S, in); return;
         case VMove:
             if (in.a[1] == "off") { Exec(r, S, in); return; }
             if (n == 1) {
@@ -1880,7 +1985,7 @@ namespace Tests { namespace Script {
             // mp_warmup_start restarts the round ~4 s later (measured: everyone back to spawn, a
             // placed bot moved, a draw counted before it lost). Setup waits that out once its
             // commands are sent, so no script needs its own wait: setupwait=S (default 5, 0 = none).
-            if (!r.First()) return r.StepMs() >= (ULONGLONG)(r.ParamF("setupwait", 5.f) * 1000.f) ? Next : Wait;
+            if (!r.First()) return r.StepMs() >= GameMs(S, r.ParamF("setupwait", 5.f)) ? Next : Wait;
             if (!Console::Ok()) return r.Failf("console commands unavailable (see the [console] line at injection)");
             if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first (offline with bots)");
             if (!Trace::Ok()) return r.Failf("engine trace unavailable");
@@ -2097,7 +2202,7 @@ namespace Tests { namespace Script {
                 return Wait;
             }
             Num(a[2], d);
-            if (r.StepMs() < (ULONGLONG)(d * 1000.0)) return Wait;
+            if (r.StepMs() < GameMs(S, d)) return Wait;
             Hold(0);
             return Next;
         }
@@ -2113,7 +2218,7 @@ namespace Tests { namespace Script {
                 return Wait;
             }
             Num(a[2], d);
-            if (r.StepMs() < (ULONGLONG)(d * 1000.0)) return Wait;
+            if (r.StepMs() < GameMs(S, d)) return Wait;
             g_condKeys = 0; g_condFwd = g_condLeft = 0.f;
             RefreshCase(S);
             return Next;
@@ -2150,7 +2255,7 @@ namespace Tests { namespace Script {
             if (a[1] == "on" || a[1] == "off") { set(a[1] == "on"); return Next; }
             if (r.First()) { set(true); return Wait; }
             Num(a[1], d);
-            if (r.StepMs() < (ULONGLONG)(d * 1000.0)) return Wait;
+            if (r.StepMs() < GameMs(S, d)) return Wait;
             set(false);
             return Next;
         }
@@ -2166,14 +2271,14 @@ namespace Tests { namespace Script {
                 bool still = Grounded(r.local) && Speed2D(Velocity(r.local)) < 1.f;
                 if (r.First() || !still) { S.stillSince = still ? now : 0; return Wait; }
                 if (!S.stillSince) S.stillSince = now;
-                return now - S.stillSince >= 300 ? Next : Wait;
+                return now - S.stillSince >= GameMs(S, 0.3) ? Next : Wait;
             }
             if (a[1].back() == 't') {
                 if (r.First()) Int(a[1].substr(0, a[1].size() - 1), S.counter, 1, 64 * 600);
                 return --S.counter <= 0 ? Next : Wait;
             }
             Num(a[1], d);
-            return r.StepMs() >= (ULONGLONG)(d * 1000.0) ? Next : Wait;
+            return r.StepMs() >= GameMs(S, d) ? Next : Wait;
 
         case VFire: {
             Int(a[1], iv, 1, 500);
@@ -2203,7 +2308,7 @@ namespace Tests { namespace Script {
             }
             bool press = Ragebot::g_pressNow;         // never off on a press tick: the tick's later calls would release it
             // an explicit timeout ends the step without failing the run (expect shots >= N checks it)
-            if (n == 2 && !press && !pending && Num(a[2], d) && r.StepMs() > (ULONGLONG)(d * 1000.0)) {
+            if (n == 2 && !press && !pending && Num(a[2], d) && r.StepMs() > GameMs(S, d)) {
                 g_cfg.rage_enabled = false;
                 r.Out("fire: timed out after %.0f s with %d/%d shots (%s)", d, fired, want, CondText(S).c_str());
                 return Next;
@@ -2264,6 +2369,20 @@ namespace Tests { namespace Script {
 
         case VArena: return ArenaStep(r, S, in);
 
+        case VSpeed:
+            // in.ts: this line's host_timescale after the request's timescale=N (ScriptParse.hpp ResolveSpeed)
+            if (in.ts != S.ts) {
+                r.Cmd("sv_cheats 1; host_timescale %g", in.ts);
+                if (in.ts != 1.f && !S.tsClean) { S.tsClean = true; r.cleanup.push_back("host_timescale 1"); }
+                r.Out("speed: host_timescale %g (was %g)%s", in.ts, S.ts, in.ts > 1.f ? ": verb durations are game seconds" : "");
+                S.ts = in.ts;
+            }
+            return Next;
+
+        case VAimKey:
+            Aimbot::g_testKey = OnOff(a[1]);
+            return Next;
+
         case VTurn:
             g_condTurn = a[1] == "off" ? 0.f : (float)atof(a[1].c_str());
             g_condTurnInit = false;
@@ -2316,6 +2435,7 @@ namespace Tests { namespace Script {
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);
+            c.lg = {}; c.lg.calls0 = Aimbot::g_aimTicks;
             c.marked = true;
             return Next;
         }
@@ -2325,14 +2445,28 @@ namespace Tests { namespace Script {
             if (a[1] == "sky")  { r.Cmd("setang -89 %.1f 0", ViewAngles(r.client).y); return Next; }
             if (a[1] == "down") { r.Cmd("setang 89 %.1f 0", ViewAngles(r.client).y); return Next; }
             if (a[1] == "wall") { r.Cmd("setang 0 %.1f 0", S.rs.spot.yaw); return Next; }
-            uintptr_t pawn = 0;
-            if (!EnemySlot(r.local, pawn)) return r.Failf("aim bot: no enemy bot");
+            // aim bot|mate head|chest|point [yaw offset] [pitch offset]: the view at that point, then turned by
+            // the offsets (point = the legit aimbot's own aim point, so its FOV distance is the offset exactly)
+            const char* who = a[1].c_str();
+            uintptr_t pawn = 0; int slot = 0;
+            if (a[1] == "mate") {
+                slot = S.mateSlot;
+                pawn = slot ? EntityCache::g_slotPawn[slot].load(std::memory_order_relaxed) : 0;
+                if (!pawn || !IsAlive(pawn)) return r.Failf("aim mate: no live team mate (\"mate <dist>\" first)");
+            } else if (!(slot = EnemySlot(r.local, pawn))) return r.Failf("aim bot: no enemy bot");
             Vector3 eye = EyePos(r.local), p; int g = 0;
-            if (!BotPoint(pawn, eye, a[2] == "head" ? Ragebot::HbHead : Ragebot::HbChest, p, g)) return r.Failf("aim bot: no hitboxes");
-            Vector3 d = p - eye;
-            float len = d.Length();
-            if (!(len > 1.f)) return r.Failf("aim bot: too close");
-            r.Cmd("setang %.3f %.3f 0", -asinf(d.z / len) * 57.29578f, atan2f(d.y, d.x) * 57.29578f);
+            if (a[2] == "point") {
+                p = Aimbot::AimPoint(pawn, slot);
+                if (p.IsZero()) return r.Failf("aim %s point: no aim point", who);
+            } else if (!BotPoint(pawn, eye, a[2] == "head" ? Ragebot::HbHead : Ragebot::HbChest, p, g)) return r.Failf("aim %s: no hitboxes", who);
+            Vector3 dv = p - eye;
+            float len = dv.Length();
+            if (!(len > 1.f)) return r.Failf("aim %s: too close", who);
+            double yo = 0.0, po = 0.0;
+            if (n >= 3) Num(a[3], yo);
+            if (n >= 4) Num(a[4], po);
+            float pitch = -asinf(dv.z / len) * 57.29578f + (float)po, yaw = Aimbot::AngleDiff(atan2f(dv.y, dv.x) * 57.29578f + (float)yo, 0.f);
+            r.Cmd("setang %.4f %.4f 0", pitch, yaw);
             return Next;
         }
 
@@ -2478,6 +2612,16 @@ namespace Tests { namespace Script {
 
         r.steps.push_back({ "start", [S](Run& r) -> Res {
             TestConfig(r);                     // the scenarios' starting config, then cfg.<field>= from the request
+            Aimbot::g_testKey = false;         // the legit aimbot's key: up unless "aimkey on"
+            // host_timescale from the start (timescale=N, or a first line "speed N"); also again after a map
+            // load restarts the script. Cleanup puts 1 back (also on abort / eject).
+            if (!S->prog.speedNote.empty()) r.Out("speed: %s", S->prog.speedNote.c_str());
+            if (S->prog.tsStart != 1.f || S->ts != 1.f) {
+                r.Cmd("sv_cheats 1; host_timescale %g", S->prog.tsStart);
+                if (!S->tsClean) { S->tsClean = true; r.cleanup.push_back("host_timescale 1"); }
+                r.Out("speed: host_timescale %g from the start (wait / hold / fire timeouts are game seconds)", S->prog.tsStart);
+            }
+            S->ts = S->prog.tsStart;
             S->cur.logStart = ShotLog::g_count;
             S->lastSeq = Ragebot::g_shotSeq;
             Baseline(S->cur);

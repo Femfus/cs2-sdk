@@ -1,0 +1,192 @@
+# Legit aimbot (features/Aimbot.hpp): key held by the harness ("aimkey", the game runs unfocused), one still
+# bot on the de_nuke spot, the view put a set angle off the aimbot's own aim point ("aim bot point <yaw> [pitch]").
+#   nokey:   key not held: no aim, the camera stays
+#   smooth8 / smooth3: the camera moves (not silent) and closes the distance by 1/smooth per 1/64 s
+#            (Aimbot::OnCreateMove: step = 1 - (1 - 1/smooth)^(64 dt)): smooth_est = the factor measured per tick
+#            (median); it ends on the head (head hitbox centre, not the chest), no one-tick jump
+#   fov_in / fov_out: 4.7 / 5.3 deg off with aimbot_fov 5: aimed / not (at pitch 0 a yaw offset t sits tan(t) from
+#            the screen centre: the drawn FOV circle has radius tan(fov), features/Visuals.hpp, so this is also
+#            "inside / outside the circle"); fov_diag_in / fov_diag_out: 3.1 + 3.1 (4.38) / 3.75 + 3.75 (5.30):
+#            the FOV is a circle (FOVDist), not a square (each axis alone is under 5 both times)
+#   dead:    aimed, then the bot killed: no aim at the dead body or a snap to anything else, the camera stays
+#   team:    a team mate 3 deg off, team check on: no aim; off: aimed (the control)
+#   wall:    the bot behind the thin wall 3 deg off, visible-only on: no aim; off: aimed (the control)
+# The legit aimbot has no recoil control (no RCS setting): nothing to check there.
+# Smoothing is real time (QueryPerformanceCounter), so this script runs at 1x only ("speed 1").
+# Run: python tests/run.py scripts/legit.txt [dist=400 min=150 max=1200 thinyaw=-90.7]
+speed 1
+param dist 400
+param min 150
+param max 1200
+param thinyaw -90.7
+spot nuke
+setup
+bots 1
+weapon ak47
+set aimbot_enabled 1
+set aimbot_silent 0
+set aimbot_fov 5
+set aimbot_smooth 8
+set aimbot_vis_only 1
+set aimbot_team_check 1
+set aimbot_no_nade 1
+print the legit aimbot has no recoil control (no RCS setting): not checked
+
+case nokey key not held, the bot 3 deg off: no aim, the camera stays
+place bot $dist
+aim bot point 3
+wait 4t
+mark
+expect aim_err > 2.8
+wait 0.7
+expect aimkey == 0
+expect legit_aim_calls == 0
+expect view_moved < 0.02
+
+case smooth8 smooth 8, the bot 4 deg off: the camera moves to the head by 1/8 per tick
+aim bot point 4
+wait 4t
+mark
+expect aim_err > 3.8
+expect aim_err < 4.2
+aimkey on
+wait 1.5
+aimkey off
+expect legit_aim_calls > 0
+expect legit_target_ticks >= 60
+expect view_moved > 3.5
+expect view_step_max < 1.5          # first step ~0.5 (4 / 8); one stalled frame (dt <= 0.1 s) ~2.3 would be a snap
+expect smooth_est_n >= 8
+expect smooth_est > 6
+expect smooth_est < 10.7
+expect aim_err < 0.05
+expect aim_err_head < 1             # the head bone (Aimbot::AimPoint) vs the head hitbox centre
+expect aim_err_chest > 1.5          # not the chest (~15+ units lower: >= 2 deg at 400 units)
+
+case smooth3 smooth 3, the bot 4 deg off: 1/3 per tick
+set aimbot_smooth 3
+aim bot point 4
+wait 4t
+mark
+aimkey on
+wait 1
+aimkey off
+expect legit_aim_calls > 0
+expect view_moved > 3.5
+expect smooth_est_n >= 3
+expect smooth_est > 2.2
+expect smooth_est < 4
+expect aim_err < 0.05
+set aimbot_smooth 8
+
+case fov_in 4.7 deg off, FOV 5: aimed
+aim bot point 4.7
+wait 4t
+mark
+expect aim_err > 4.5
+expect aim_err < 4.9
+aimkey on
+wait 0.5
+aimkey off
+expect legit_aim_calls > 0
+expect view_moved > 3
+
+case fov_out 5.3 deg off, FOV 5: not aimed
+aim bot point 5.3
+wait 4t
+mark
+expect aim_err > 5.1
+expect aim_err < 5.5
+aimkey on
+wait 0.5
+aimkey off
+expect legit_aim_calls == 0
+expect view_moved < 0.02
+
+case fov_diag_in 3.1 yaw + 3.1 pitch (4.38 deg), FOV 5: aimed
+aim bot point 3.1 3.1
+wait 4t
+mark
+expect aim_err > 4.2
+expect aim_err < 4.6
+aimkey on
+wait 0.5
+aimkey off
+expect legit_aim_calls > 0
+expect view_moved > 3
+
+case fov_diag_out 3.75 yaw + 3.75 pitch (5.30 deg), FOV 5: not aimed (a square FOV would)
+aim bot point 3.75 3.75
+wait 4t
+mark
+expect aim_err > 5.1
+expect aim_err < 5.5
+aimkey on
+wait 0.5
+aimkey off
+expect legit_aim_calls == 0
+expect view_moved < 0.02
+
+case dead aimed, then the bot killed: no aim at the body, no snap
+place bot $dist
+aim bot point 3
+wait 4t
+aimkey on
+wait 0.7
+expect aim_err < 0.05
+cmd bot_kill
+wait 8t
+mark
+wait 1
+aimkey off
+expect legit_aim_calls == 0
+expect view_moved < 0.05
+expect view_step_max < 0.05
+
+case team a team mate 3 deg off: team check on: no aim; off: aimed
+place bot $dist 400                 # the enemy 45 deg to the side, out of the FOV
+mate 250
+aim mate point 3
+wait 4t
+mark
+expect aim_err_mate > 2.8
+aimkey on
+wait 0.7
+aimkey off
+expect legit_aim_calls == 0
+expect view_moved < 0.02
+set aimbot_team_check 0
+aim mate point 3
+wait 4t
+mark
+aimkey on
+wait 0.7
+aimkey off
+expect legit_aim_calls > 0
+expect view_moved > 2.5
+expect aim_err_mate < 0.1
+set aimbot_team_check 1
+
+case wall the bot behind the thin wall 3 deg off: visible-only on: no aim; off: aimed
+wallspot thin $min $max $thinyaw
+place bot wall
+expect bot_visible == 0
+aim bot point 3
+wait 4t
+mark
+aimkey on
+wait 0.7
+aimkey off
+expect legit_aim_calls == 0
+expect view_moved < 0.02
+set aimbot_vis_only 0
+aim bot point 3
+wait 4t
+mark
+aimkey on
+wait 0.7
+aimkey off
+expect legit_aim_calls > 0
+expect view_moved > 2.5
+expect aim_err < 0.1
+set aimbot_vis_only 1

@@ -6,6 +6,7 @@
 # Quick stop): the jump cases press 0 times in 20 s (AK never in the air, landing inaccuracy on
 # the ground in between); strafing 16 t/side reaches ~130 u/s, air strafing without turning ~40.
 # Run: python tests/run.py scripts/cond.txt [shots=8 hc=50 stop=1 dist=800 weapon=ak47 walkmax=120 (0.52 x max speed + 8)]
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 param shots 8
 param hc 50
 param stop 1

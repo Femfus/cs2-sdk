@@ -15,6 +15,7 @@
 #     (hc 50 passes at ~0.37 x max, measured): judged speeds checked <= 0.40 x max only
 #   fallback: AK at 1500, head + chest, hc 60: the head fails, the chest is shot (BetterPoint)
 # Run: python tests/run.py scripts/rage_jump.txt [dist=800 shots=6 wait=20 slowcap=66 (0.30 x 215 + 1.5)]
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 param dist 800
 param shots 6
 param wait 20

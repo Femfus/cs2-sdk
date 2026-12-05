@@ -11,6 +11,7 @@
 #   spares_*: bhop + W + anti-aim jitter (and the auto-strafe modes): every step object behind
 #     current_size is empty when the game hands the command to us (spare_stale == 0).
 # Run: python tests/run.py scripts/fixes.txt [reps=10 wreps=4 respawn=5 secs=4]
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 param reps 10                  # die_attack: the ragebot presses 1 tick per AK shot (~1 in 6 ticks), so a death lands on a press only now and then
 param wreps 4
 param armed 1.5

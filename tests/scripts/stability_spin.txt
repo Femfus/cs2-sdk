@@ -6,6 +6,7 @@
 # verbose=2 (one line per takeoff: speed, heading, the sent yaw): no clear dependence on the sent
 # yaw nor on the anti-aim pitch (pitch down and off both lose). This script FAILS until it is found.
 # Run: python tests/run.py scripts/stability_spin.txt [secs=8 spin=20 verbose=2]
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 param secs 8
 param skip 60t
 param spin 20

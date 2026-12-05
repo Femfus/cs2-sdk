@@ -44,7 +44,15 @@ Exit code: 0 all checks of all runs passed, 1 a check failed, 2 CS2 not running 
 
 Options: --timeout=S (per run, default 240), --no-inject (use whatever is loaded),
 --reinject (always eject + inject), --eject (eject at the end; alone: only eject),
---keep (stay injected: the default), --abort (stop the running test), --status.
+--keep (stay injected: the default), --abort (stop the running test), --status,
+--equiv[=N] (each script twice, timescale=1 then timescale=N, default 2: see below).
+
+Speed: timescale=N (1..4) runs a script at host_timescale N (game seconds go N times faster; the
+script's wait / hold / fire timeouts are game seconds). Only for counting scripts: movement / timing
+scripts start with "speed 1" (timescale=N is not used there) and a movement verb at N > 1 fails the
+parse. --equiv=N checks that a script counts the same at N: both runs' checks (a check that passes at
+1x must pass at N), each case's hit rate (Fisher's exact test, p >= 0.01), the metric values side by
+side, and the speedup (wall time 1x / N). Exit code 1 when a script is not equivalent.
 """
 import glob, hashlib, os, re, sys, time, shutil, subprocess
 
@@ -413,6 +421,123 @@ def run_one(line, name, timeout, pid=None, stab=None):
     return 0, 0, 0, "-", "timeout after %.0f s (still running? python tests/run.py --abort)" % timeout
 
 
+# ---- speed equivalence (--equiv) ----
+CHECK_RE = re.compile(r"^\[(PASS|FAIL)\] (.*)$")
+METRIC_RE = re.compile(r"^(.*?): (\S+) = (\S+) \((.*)\) \[line (\d+)\]$")
+BINOM_RE = re.compile(r"^(.*?): hits (\d+)/(\d+) .*\[line (\d+)\]$")
+
+
+def parse_result(path):
+    """A run's result file -> {checks: {key: (passed, value or None, text)}, cases: {name: (shots, hits)},
+    secs, env lines}. The key of an expect line is "<case> <metric> line N" (its value compared across runs);
+    other checks are keyed by their text with the numbers taken out."""
+    out = {"checks": {}, "cases": {}, "secs": None, "env": []}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = [l.rstrip("\r\n") for l in f]
+    except OSError:
+        return None
+    table = False
+    for l in lines:
+        m = CHECK_RE.match(l)
+        if m:
+            ok, text = m.group(1) == "PASS", m.group(2)
+            mm, mb = METRIC_RE.match(text), BINOM_RE.match(text)
+            if mm:
+                key, val = "%s %s line %s" % (mm.group(1), mm.group(2), mm.group(5)), mm.group(3)
+            elif mb:
+                key, val = "%s hits line %s" % (mb.group(1), mb.group(4)), mb.group(2)
+            else:
+                key, val = re.sub(r"-?\d+(\.\d+)?", "#", text), None
+            try:
+                val = float(val) if val is not None else None
+            except ValueError:
+                val = None
+            out["checks"][key] = (ok, val, text)
+            continue
+        if l.startswith("[ENV]"):
+            out["env"].append(l)
+        if l.startswith("case ") and "press shots" in l:
+            table = True
+            continue
+        if table:
+            if l.startswith("("):
+                table = False
+                continue
+            t = l.split()
+            if len(t) >= 4 and t[1].isdigit() and t[2].isdigit() and t[3].isdigit():
+                out["cases"][t[0]] = (int(t[2]), int(t[3]))
+        m = re.search(r"(?:failed|not counted as failures\)) in ([\d.]+) s$", l)
+        if m:
+            out["secs"] = float(m.group(1))
+    return out
+
+
+def fisher_p(a, n1, b, n2):
+    """Two-sided Fisher exact test: a hits of n1 vs b hits of n2."""
+    from math import comb
+    k, n = a + b, n1 + n2
+    if n1 <= 0 or n2 <= 0 or k == 0 or k == n:
+        return 1.0
+    tot = comb(n, k)
+    pmf = lambda x: comb(n1, x) * comb(n2, k - x) / tot
+    p0 = pmf(a)
+    return min(1.0, sum(pmf(x) for x in range(max(0, k - n2), min(k, n1) + 1) if pmf(x) <= p0 * (1 + 1e-9)))
+
+
+def compare_equiv(name, n, base, fast, t1, tn):
+    """Prints the comparison; True when the script counts the same at timescale n."""
+    print("\n==== equivalence %s: 1x vs %gx ====" % (name, n))
+    if base is None or fast is None:
+        print("NOT JUDGED: a result file is missing")
+        return False
+    ok = True
+    regress, base_fail, diff = [], [], []
+    for key, (p1, v1, text1) in base["checks"].items():
+        if key not in fast["checks"]:
+            continue
+        pn, vn, textn = fast["checks"][key]
+        if p1 and not pn:
+            regress.append(textn)
+        elif not p1:
+            base_fail.append(text1)
+        if v1 is not None and vn is not None and abs(v1 - vn) > 1e-6:
+            diff.append((key, v1, vn))
+    only1 = [k for k in base["checks"] if k not in fast["checks"]]
+    onlyn = [k for k in fast["checks"] if k not in base["checks"]]
+    for t in regress:
+        print("REGRESSION at %gx (passes at 1x): %s" % (n, t))
+    ok = ok and not regress
+    for t in base_fail:
+        print("1x fails too (not judged): %s" % t)
+    if only1 or onlyn:
+        print("checks only at 1x: %d, only at %gx: %d (a run that stopped early?)" % (len(only1), n, len(onlyn)))
+        ok = ok and not only1
+    print("hit rate per case (Fisher exact, p < 0.01 = differs):")
+    for c, (s1, h1) in base["cases"].items():
+        if c not in fast["cases"]:
+            continue
+        sn, hn = fast["cases"][c]
+        if not s1 and not sn:
+            continue
+        p = fisher_p(h1, s1, hn, sn)
+        bad = p < 0.01
+        ok = ok and not bad
+        print("  %-15s 1x %3d/%-3d (%5.1f%%)  %gx %3d/%-3d (%5.1f%%)  p %.3f%s" % (c, h1, s1, 100.0 * h1 / s1 if s1 else 0.0, n, hn, sn,
+              100.0 * hn / sn if sn else 0.0, p, "  DIFFERS" if bad else ""))
+    if diff:
+        print("metric values that differ (%d; key: 1x -> %gx):" % (len(diff), n))
+        for key, v1, vn in diff[:40]:
+            print("  %-48s %10.4g -> %-10.4g" % (key, v1, vn))
+        if len(diff) > 40:
+            print("  ... %d more" % (len(diff) - 40))
+    a = base["secs"] or t1
+    b = fast["secs"] or tn
+    print("time: 1x %.1f s, %gx %.1f s: speedup %.2fx" % (a, n, b, a / b if b else 0.0))
+    print("%s %s at %gx" % ("EQUIVALENT" if ok else "NOT EQUIVALENT", name, n))
+    return ok
+
+
 def parse_runs(args):
     """[[name, params...]], global params -> per run.
 
@@ -489,6 +614,38 @@ def main():
     if not ensure_injected(pid, opts):
         return 3
 
+    if "equiv" in opts:
+        try:
+            n = float(opts["equiv"]) if opts["equiv"] != "1" else 2.0
+        except ValueError:
+            n = 0.0
+        if not 1.0 < n <= 4.0:
+            print("--equiv=N: N in (1, 4]")
+            return 2
+        code = 0
+        for r in staged:
+            if not r[0].lower().endswith(".txt"):
+                print("--equiv: %s is not a script: skipped" % r[0])
+                continue
+            own = [p for p in r[1:] if not p.startswith("timescale=")]
+            got = []
+            for ts in ("1", "%g" % n):
+                t0 = time.time()
+                p, f, e, res, status = run_one(" ".join([r[0]] + own + ["timescale=" + ts]), r[0], timeout, pid)
+                got.append((parse_result(res) if status == "done" and res != "-" else None, time.time() - t0, status))
+                if status.startswith("timeout"):
+                    print(status)
+                    if ts != "1":
+                        request("abort")  # its cleanup puts host_timescale 1 back
+                    return 4
+            if not compare_equiv(r[0], n, got[0][0], got[1][0], got[0][1], got[1][1]):
+                code = 1
+        if "eject" in opts:
+            print("ejecting (--eject)")
+            if not eject():
+                return code or 3
+        return code
+
     results = []
     for r in staged:
         stab = []
@@ -496,6 +653,8 @@ def main():
         results.append((r, p, f, e, res, status, stab))
         if status.startswith("timeout"):
             print(status)
+            if any(q.startswith("timescale=") and q != "timescale=1" for q in r[1:]):
+                request("abort")  # a run at host_timescale > 1: its cleanup puts 1 back
             break  # the game is busy with it: the next request would be ignored
 
     print("\n==== summary ====")

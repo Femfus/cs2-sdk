@@ -4,6 +4,7 @@
 # 3 and 8 ticks later (still falling). Air with W held along the velocity adds ~nothing, so a kept
 # velocity reads within a few u/s of the speed before.
 # Run: python tests/run.py scripts/setpos.txt [arena=600 x=.. y=.. z=..: the arena centre, see the arena: line]
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 param arena 600
 param x -4326
 param y -563

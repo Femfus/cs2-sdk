@@ -6,6 +6,7 @@
 # (2026-12-04, hc 50, this script + cond.txt: run Quick 18/23, Full 9/15, strafe 19/39, walk 27/39,
 # Deagle running 3/15; rage_move: Quick 96 %, Deagle 4-5/8): 0.6 / 0.5 / 0.3 / 0.45 / 0.15.
 # Run: python tests/run.py scripts/rage_runshoot.txt [dist=800 shots=15 hc=50]
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 param dist 800
 param shots 15
 param hc 50

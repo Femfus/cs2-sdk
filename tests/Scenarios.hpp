@@ -164,10 +164,15 @@ namespace Tests {
         int64_t    decQpc0 = 0; long dec0 = 0, aw0 = 0, kept0 = 0, hcEqN0 = 0;
         struct Result { int presses, fired, nofire, hits, misses, head, killed, reasons[ShotLog::RCount];
                         float hcSum; int hcN; float punchSum; int latMin, latMax, latSum;
-                        float costAvg, costMax; float camMove;
+                        float costAvg, costMax; float camMove; int camInput, camMoveTick;
                         float decAvg, decMax; long decN, awCalls, kept; float hcEq; long hcEqN;
                         int f2pMin, f2pMax, f2pN; double f2pSum; };   // found -> press ticks (ShotInfo::found)
         Vector3    cam0{};             // camera at the start of the case (silent aim: must not move)
+        // the camera per tick of the fire step with the person's mouse input (Tests::g_input): the 12 ticks
+        // before the camera first left cam0 and 8 from it are logged; mouse input while it moved = ENV
+        struct CamTick { int tick; float pitch, yaw; int mdx, mdy; float pd, yd; bool focused; };
+        std::vector<CamTick> camRing, camLog;
+        int camAfter = 0, camInputTicks = 0, camMoveTick = -1;
         std::vector<Result> results;
         void (*onCase)(const Run&, const RageState&) = nullptr;   // overlay case text (default OverlayCase)
     };
@@ -398,8 +403,26 @@ namespace Tests {
                 st->aw0 = Autowall::Calls(); st->kept0 = Ragebot::g_keptPresses;
                 st->hcEqN0 = Ragebot::g_hcEqN; Ragebot::g_hcEqMax = 0.f;
                 st->cam0 = ViewAngles(r.client);
+                st->camRing.clear(); st->camLog.clear(); st->camAfter = 0; st->camInputTicks = 0; st->camMoveTick = -1;
                 g_cfg.rage_hitchance = r.Param("hc", nullptr) ? r.ParamF("hc", 0.f) : c.hc;
                 g_cfg.rage_enabled = true;
+            }
+            {   // the camera this tick and the person's mouse input (the camera check in "report")
+                Vector3 v = ViewAngles(r.client);
+                bool now = g_input.tick == r.tick;
+                RageState::CamTick ct{ r.tick, v.x, v.y, now ? g_input.mdx : 0, now ? g_input.mdy : 0,
+                                       now ? g_input.pd : 0.f, now ? g_input.yd : 0.f, now && g_input.focused };
+                // mouse input counts from 12 ticks before the camera first left its start to the end of the case
+                auto input = [](const RageState::CamTick& t) { return t.mdx || t.mdy || t.pd > 1e-4f || t.yd > 1e-4f; };
+                float off = fmaxf(fabsf(v.x - st->cam0.x), fabsf(Aimbot::AngleDiff(v.y, st->cam0.y)));
+                if (st->camMoveTick < 0 && off >= 0.05f) {
+                    st->camMoveTick = r.tick; st->camLog = st->camRing; st->camAfter = 8;
+                    for (const auto& t : st->camRing) if (input(t)) ++st->camInputTicks;
+                }
+                if (st->camMoveTick >= 0 && input(ct)) ++st->camInputTicks;
+                if (st->camAfter > 0) { st->camLog.push_back(ct); --st->camAfter; }
+                st->camRing.push_back(ct);
+                if (st->camRing.size() > 12) st->camRing.erase(st->camRing.begin());
             }
             int fired = 0, pending = 0;
             for (int i = st->logStart; i < ShotLog::g_count; ++i) {
@@ -449,6 +472,16 @@ namespace Tests {
             res.f2pMin = 1 << 30;
             Vector3 cam = ViewAngles(r.client);
             res.camMove = fmaxf(fabsf(cam.x - st->cam0.x), fabsf(Aimbot::AngleDiff(cam.y, st->cam0.y)));
+            res.camInput = st->camInputTicks; res.camMoveTick = st->camMoveTick;
+            if (st->camMoveTick >= 0) {
+                // what moved it: the view per tick around the first tick it left the start, with the mouse input
+                r.Out("  camera: left the start (%.2f %.2f) at tick %d, %.3f deg at the end; mouse input on %d tick(s) from 12 ticks before it",
+                      st->cam0.x, st->cam0.y, st->camMoveTick, res.camMove, st->camInputTicks);
+                for (const auto& t : st->camLog)
+                    r.Out("  camera: tick %d%+3d view %.3f %.3f (d %.3f %.3f) mouse dx %d dy %d step deltas %.3f %.3f focus %d",
+                          t.tick, t.tick - st->camMoveTick, t.pitch, t.yaw, t.pitch - st->cam0.x, Aimbot::AngleDiff(t.yaw, st->cam0.y),
+                          t.mdx, t.mdy, t.pd, t.yd, t.focused ? 1 : 0);
+            }
             res.latMin = 1 << 30;
             for (int i = st->logStart; i < ShotLog::g_count; ++i) {
                 const ShotLog::Shot& s = ShotLog::g_shots[i];
@@ -552,7 +585,13 @@ namespace Tests {
                     r.AddCheck(x.hcEq <= 2.f, "%s: hit chance 2D vs 3D: largest difference %.1f points over %ld calls (<= 2)",
                                c.name, x.hcEq, x.hcEqN);
                 if (x.hits) r.AddCheck(x.latMax <= 8, "%s: hit pairing latency %d-%d ticks (<= 8)", c.name, x.latMin, x.latMax);
-                r.AddCheck(x.camMove < 0.05f, "%s: camera moved %.3f deg while firing (silent aim: < 0.05)", c.name, x.camMove);
+                // silent aim never moves the camera; the person touching the mouse while the test runs does (ENV)
+                if (x.camMove >= 0.05f && x.camInput > 0)
+                    r.Env("%s: camera moved %.3f deg while firing, with mouse input on %d tick(s): moved by the person at the PC, "
+                          "not the silent aim (see the \"camera:\" lines)", c.name, x.camMove, x.camInput);
+                else
+                    r.AddCheck(x.camMove < 0.05f, "%s: camera moved %.3f deg while firing (silent aim: < 0.05; no mouse input%s)",
+                               c.name, x.camMove, x.camMoveTick >= 0 ? ", see the \"camera:\" lines" : "");
                 if (r.ParamI("rcs", 1)) {
                     float need = 0.f;
                     for (auto& t : kRageThresholds) if (!strcmp(t.name, c.name)) need = nospread ? t.nospread : t.spread;

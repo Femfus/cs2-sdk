@@ -12,6 +12,7 @@
 #   every case: STABLE (stab_stable, tests/README.md "Movement stability"); a sample's strafe mark
 #          is the tick before's final state (Movement::g_strafeDone: the speed change from that command)
 # Run: python tests/run.py scripts/velgraph.txt [secs=4 steps=8 arena=360 reach=1000]
+speed 1                 # movement / timing: 1x only, timescale=N is not used (tests/README.md "Speed")
 param secs 4                   # 3+ jumps a case for the stability checks (stab_stable)
 param skip 60t
 param steps 8
