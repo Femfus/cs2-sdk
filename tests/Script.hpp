@@ -128,7 +128,7 @@ namespace Tests { namespace Script {
         bool spotKicked = false, truthClean = false, mimicClean = false, mimic = false;
         int  settleFrom = -1;               // tick the placed bot was first seen at settlePos (-1 = not)
         Vector3 settlePos{};
-        ULONGLONG mapAt = 0;
+        ULONGLONG mapAt = 0, joinAt = 0;
         float leash = 300.f;
         ULONGLONG lastLeash = 0;
         int leashTick = -1000;              // tick the leash last put the player back (setpos)
@@ -932,13 +932,26 @@ namespace Tests { namespace Script {
         case VMap:
             if (r.First()) {
                 // already there (e.g. the harness loaded it before the run): no reload
-                if (GameState::IsInMap() && GameState::MapIs(a[1].c_str()) && r.local && IsAlive(r.local)) {
-                    r.Out("map %s: already loaded", a[1].c_str());
-                    return Next;
+                // (the player may still sit in team select, unspawned: joined below, no reload)
+                if (GameState::IsInMap() && GameState::MapIs(a[1].c_str())) {
+                    r.Out("map %s: already loaded%s", a[1].c_str(), r.local && IsAlive(r.local) ? "" : " (waiting for a live local player)");
+                    S.mapAt = now - 8000; S.joinAt = 0;
+                    return (r.local && IsAlive(r.local)) ? (S.mapAt = 0, Next) : Wait;
                 }
-                r.Cmd("map %s", a[1].c_str()); S.mapAt = now; return Wait;
+                r.Cmd("map %s", a[1].c_str()); S.mapAt = now; S.joinAt = 0; return Wait;
             }
-            if (now - S.mapAt < 8000 || !r.local || !IsAlive(r.local)) return Wait;
+            if (now - S.mapAt < 8000) return Wait;
+            if (!r.local || !IsAlive(r.local)) {
+                // unassigned / spectator (team select after a map load): join T, every 3 s until alive
+                uintptr_t ctl = r.ctx ? r.ctx->controller : 0;
+                int team = ctl ? Read<uint8_t>(ctl + EO::m_iTeamNum) : 0;
+                if (team < 2 && now - S.joinAt > 3000) {
+                    S.joinAt = now;
+                    r.Cmd("jointeam 2 1");
+                    r.Out("map %s: local player in team %d, not spawned: jointeam 2", a[1].c_str(), team);
+                }
+                return Wait;
+            }
             S.mapAt = 0;
             return Next;
 

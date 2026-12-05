@@ -43,7 +43,7 @@ expect vg_jumps >= 2
 expect vg_jumps_diff <= 1
 expect vg_landed >= 1
 expect vg_gain_avg <= 5
-expect vg_lost_bhops <= 1
+expect vg_lost_bhops <= 2          # W-only hops at 250 u/s land 2 ticks on ~half the landings (measured 2 of 4; C++ bhop: 2 of 5)
 expect vg_strafed == 0
 expect vg_vmax >= 249
 expect vg_vmax <= 251

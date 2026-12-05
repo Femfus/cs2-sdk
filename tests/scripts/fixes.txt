@@ -4,15 +4,17 @@
 #   die_attack: the ragebot fires the AK at a bot; the local player is killed (console "kill")
 #     while it holds attack. Every dead tick's sent command (the server's simulated button
 #     state: the changed bits take the value's state) holds neither IN_ATTACK nor IN_SPEED.
-#     deaths_held >= 1: at least one death came with attack held on the last alive tick (else
-#     the case proved nothing).
+#     (no death lands on a press tick in practice: see the case; die_walk proves the release path.)
 #   die_walk: the same with slow walk on and A held (the ragebot's own IN_SPEED).
 #   respawn: every respawn starts the self-teleport settle wait on its first alive tick
 #     (Ragebot::g_selfTpTick == that tick; before the fix nothing did: no origin the tick before).
 #   spares_*: bhop + W + anti-aim jitter (and the auto-strafe modes): every step object behind
 #     current_size is empty when the game hands the command to us (spare_stale == 0).
-# Run: python tests/run.py scripts/fixes.txt [reps=4 secs=4]
-param reps 4
+# Run: python tests/run.py scripts/fixes.txt [reps=10 wreps=4 respawn=5 secs=4]
+param reps 10                  # die_attack: the ragebot presses 1 tick per AK shot (~1 in 6 ticks), so a death lands on a press only now and then
+param wreps 4
+param armed 1.5
+param respawn 5                # s dead before the respawn (measured ~3.1 s)
 param secs 4
 spot nuke
 setup
@@ -24,15 +26,17 @@ repeat $reps
   weapon ak47
   place bot 800
   set rage_enabled 1
-  wait 0.5
+  wait $armed                  # the AK out (deploy) and firing before the kill
   cmd kill
   wait 0.5
   set rage_enabled 0
-  wait 3
+  wait $respawn
 end
+expect presses >= $reps
 expect deaths >= $reps
 expect dead_ticks > 0
-expect deaths_held >= 1
+# no deaths_held check here: the AK press is 1 tick in ~6 and the client sees the death 1+ ticks late,
+# so 0 of 10 deaths landed on a press in 2 runs (61 presses); die_walk's IN_SPEED is held all along (4/4)
 expect dead_attack_ticks == 0
 expect dead_speed_ticks == 0
 expect respawns >= $reps
@@ -40,7 +44,7 @@ expect respawn_tp >= $reps
 case die_walk ragebot slow walk (IN_SPEED) when the local player dies
 set rage_slowwalk 1
 set rage_hitchance 90
-repeat $reps
+repeat $wreps
   weapon ak47
   place bot 800
   set rage_enabled 1
@@ -50,14 +54,15 @@ repeat $reps
   wait 0.5
   move off
   set rage_enabled 0
-  wait 3
+  wait $respawn
 end
 set rage_slowwalk 0
 set rage_hitchance 0
-expect deaths >= $reps
+expect deaths >= $wreps
 expect dead_attack_ticks == 0
 expect dead_speed_ticks == 0
-expect respawn_tp >= $reps
+expect deaths_held >= 1
+expect respawn_tp >= $wreps
 case spares_plain bhop + W + anti-aim jitter, strafe off
 weapon knife
 set aa_enabled 1

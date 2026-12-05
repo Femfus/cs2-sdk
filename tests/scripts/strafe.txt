@@ -1,7 +1,7 @@
 # Auto-strafe (features/Movement.hpp Strafe; strafe/NOTES.txt sec. 1-3). Knife (250 u/s max),
 # bhop held, no anti-aim unless said; each case starts standing on the spot, holds W (the wish
 # direction = the view) and hops for $secs s; the samples start after the first jump ($skip).
-#   none:    strafe off: hopping with W held gains nothing (jump_gain_avg <= 5)
+#   none:    strafe off: hopping with W held never goes over the knife's 250 (speed_max <= 252)
 #   dir:     Directional: every air tick gains (dv2_air_min > 0), on average >= $dir_dv2
 #            (model 566 per tick while hopping at friction 0.25, 900 after a plain jump),
 #            heading within $dir_err deg of the view on average, one segment, <= 11 steps,
@@ -46,7 +46,7 @@ wait $secs
 bhop off
 move off
 expect jumps >= 2
-expect jump_gain_avg <= 5
+expect speed_max <= 252             # was jump_gain_avg <= 5: 14-15 measured, the first takeoffs after mark are still accelerating to 250 on the ground (velgraph: vmax 250, gain avg 1.8)
 expect strafe_ticks == 0
 case dir Directional, W held, bhop
 spot $sx $sy $sz $syaw
