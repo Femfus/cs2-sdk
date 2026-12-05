@@ -143,10 +143,21 @@ namespace Debug {
             }
             Log::Info("vis parts (slot:part, ?=no result):%s  hit_entity=%s", vl ? vm : " none",
                       Trace::HasHitEntity() ? "yes" : "no (distance rule)");
+            // what the visibility traces stopped on (cumulative), and the last hidden one
+            const Visibility::HitInfo h = Visibility::g_lastHidden;
+            Log::Info("vis hits: target=%ld clear=%ld world=%ld local=%ld player=%ld other=%ld (%s) noent=%ld  last hidden: %s idx=%d frac=%.3f at %.0f of %.0fu",
+                      Visibility::g_hitKinds[Visibility::HkTarget].load(), Visibility::g_hitKinds[Visibility::HkClear].load(),
+                      Visibility::g_hitKinds[Visibility::HkWorld].load(), Visibility::g_hitKinds[Visibility::HkLocal].load(),
+                      Visibility::g_hitKinds[Visibility::HkPlayer].load(), Visibility::g_hitKinds[Visibility::HkOther].load(),
+                      Visibility::g_lastOther[0] ? Visibility::g_lastOther : "-",
+                      Visibility::g_hitKinds[Visibility::HkNoEnt].load(),
+                      h.kind >= 0 && h.kind < Visibility::HkCount ? Visibility::kHitKindNames[h.kind] : "-",
+                      h.index, h.frac, h.dist, h.len);
         }
-        Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f  view_restores=%ld stale_cmds=%ld  |  aimbot=%s%s aimed_ticks=%ld target=%d",
+        Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f  view_restores=%ld stale_cmds=%ld leak_frames=%ld before_draw=%ld same_cmd=%ld tol=%ld  |  aimbot=%s%s aimed_ticks=%ld target=%d",
                   g_cfg.aa_enabled ? "on" : "off", AntiAim::g_active ? "yes" : "no",
                   AntiAim::g_sentPitch, AntiAim::g_sentYaw, (long)AntiAim::g_restores, (long)AntiAim::g_staleFixes,
+                  (long)AntiAim::g_leakFrames, (long)AntiAim::g_viewFixes, (long)AntiAim::g_camLeaks, (long)AntiAim::g_tolRestores,
                   g_cfg.aimbot_enabled ? "on" : "off", g_cfg.aimbot_silent ? " (silent)" : "",
                   (long)Aimbot::g_aimTicks, Aimbot::g_target);
         float awAvg = 0.f, awMax = 0.f; long awN = 0;
@@ -178,6 +189,12 @@ namespace Debug {
                       (long)Ragebot::g_tickHeld, (long)Ragebot::g_airHeld, (long)Ragebot::g_fallbacks,
                       (long)Ragebot::g_airStopTicks, (long)Ragebot::g_slowTicks);
         if (g_cfg.rage_enabled)
+            Log::Info("ragebot rejects (cumulative): dead=%ld dormant=%ld team=%ld immune=%ld fov=%ld  candidates=%ld no_point=%ld  aw_skip dmg=%ld hc=%ld",
+                      Ragebot::g_rejects[Ragebot::RjDead].load(), Ragebot::g_rejects[Ragebot::RjDormant].load(),
+                      Ragebot::g_rejects[Ragebot::RjTeam].load(), Ragebot::g_rejects[Ragebot::RjImmune].load(),
+                      Ragebot::g_rejects[Ragebot::RjFov].load(), Ragebot::g_rejects[Ragebot::RjCand].load(),
+                      Ragebot::g_rejects[Ragebot::RjNoPoint].load(), (long)Ragebot::g_awSkipDmg, (long)Ragebot::g_awSkipHc);
+        if (g_cfg.rage_enabled)
             Log::Info("ragebot seed hc=%s hits=%ld held=%ld fallback=%ld last=%d  teleport guard: held=%ld jumps=%ld",
                       g_cfg.rage_seedhc ? "on" : "off", (long)Ragebot::g_seedHits, (long)Ragebot::g_seedHeld,
                       (long)Ragebot::g_seedFallback, (int)Ragebot::g_seedLast, (long)Ragebot::g_tpHeld, (long)Ragebot::g_tpJumps);
@@ -199,15 +216,17 @@ namespace Debug {
                   Movement::g_press ? "yes" : "no", Movement::g_jumps);
         if (g_cfg.strafe_mode)
             Log::Info("strafe=%s (%s) segs=%d/%d steps sent=%d total=%d (max %d) gain=%.0f pred=%.0f model_err=%.2f fric=%.2f"
-                      "  ticks=%ld yields=%ld starved=%ld gate_fail=%ld cvar=%d",
+                      "  ticks=%ld yields=%ld starved=%ld gate_fail=%ld cvar=%d  classic ticks=%ld turns=%ld last_turn=%.1f airaccel=%.0f cap=%.0f",
                       g_cfg.strafe_mode > 0 && g_cfg.strafe_mode < Movement::StrafeCount
-                          ? (g_cfg.strafe_mode == Movement::StrafeDirectional ? "directional" : "subtick") : "-",
+                          ? (Movement::g_sClassic ? "classic" : g_cfg.strafe_mode == Movement::StrafeDirectional ? "directional" : "subtick") : "-",
                       Movement::g_strafeWhy, Movement::g_strafeSegs,
                       g_cfg.strafe_mode == Movement::StrafeDirectional ? 1 : g_cfg.strafe_steps,
                       Movement::g_strafeAdded, Movement::g_strafeTotal, Movement::g_strafeTotalMax,
                       Movement::g_strafeGain, Movement::g_strafePredGain, Movement::g_strafeModelErr, Movement::g_sFric,
                       (long)Movement::g_strafeTicks, (long)Movement::g_strafeYields, (long)Movement::g_strafeStarved,
-                      (long)Movement::g_strafeGateFails, Movement::g_cvLast);
+                      (long)Movement::g_strafeGateFails, Movement::g_cvLast,
+                      (long)Movement::g_strafeClassicTicks, (long)Movement::g_strafeClassicTurns, Movement::g_strafeClassicTurn,
+                      Movement::g_sAccel, Movement::g_sCap);
         Movement::g_strafeTotalMax = 0;
         Log::Info("local_pawn=%p  hp=%d  life=%d  team=%d  in_ctrl_list=%s  origin=(%.0f %.0f %.0f)",
                   (void*)local_pawn,

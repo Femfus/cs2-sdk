@@ -113,6 +113,47 @@ namespace Visibility {
         return have;
     }
 
+    // ---- what the traces hit (debug, the 1 Hz status line) ----
+    // Online (HvH server, log of 2026-12-05) every enemy read hidden on 208 of 211 status
+    // lines with hit_entity resolved: these say what stopped the traces. Kinds: the target,
+    // clear (nothing before the point), world (entity index 0), the local player, another
+    // player, another entity (its class name kept), no hit entity (fraction < 1).
+    enum HitKind { HkTarget, HkClear, HkWorld, HkLocal, HkPlayer, HkOther, HkNoEnt, HkCount };
+    inline const char* kHitKindNames[HkCount] = { "target", "clear", "world", "local", "player", "other", "noent" };
+    inline std::atomic<long> g_hitKinds[HkCount] = {};
+    struct HitInfo { int kind; int index; float frac; float dist; float len; };
+    inline HitInfo g_lastHidden{ -1, 0, 0.f, 0.f, 0.f };   // the last hidden point's trace (game thread writes)
+    inline char    g_lastOther[32] = {};                   // class name of the last "other" entity hit
+
+    inline int EntIndex(uintptr_t ent) {
+        uintptr_t id = ent ? Read<uintptr_t>(ent + 0x10) : 0;   // CEntityIdentity
+        return id ? (int)(Read<uint32_t>(id + 0x10) & 0x7FFF) : -1;
+    }
+    inline void CopyClass(uintptr_t ent, char* out, int n) {
+        out[0] = 0;
+        uintptr_t id = ent ? Read<uintptr_t>(ent + 0x10) : 0;
+        uintptr_t s = id ? Read<uintptr_t>(id + 0x20) : 0;   // m_designerName
+        if (!s) return;
+        int i = 0;
+        for (; i < n - 1; ++i) {
+            char c = Read<char>(s + i);
+            if (!c || c < 32 || c > 126) break;
+            out[i] = c;
+        }
+        out[i] = 0;
+    }
+    inline int ClassifyHit(uintptr_t local, uintptr_t pawn, uintptr_t hit, float frac) {
+        if (hit == pawn && hit) return HkTarget;
+        if (frac >= 0.999f) return HkClear;
+        if (!hit) return HkNoEnt;
+        if (hit == local) return HkLocal;
+        int idx = EntIndex(hit);
+        if (idx == 0) return HkWorld;
+        for (int i = 1; i <= 64; ++i)
+            if (EntityCache::g_slotPawn[i].load(std::memory_order_relaxed) == hit) return HkPlayer;
+        return HkOther;
+    }
+
     // Fails closed: no tracing, or a trace that did not run (not in a map, a bad point, a
     // fault: Ray then says 1 = clear with traced = false), is hidden.
     inline bool PointVisible(uintptr_t local, const Vector3& eye, const Vector3& p, uintptr_t pawn) {
@@ -121,8 +162,17 @@ namespace Visibility {
         bool traced = false;
         float frac = Trace::Ray(local, eye, p, Trace::kMaskShot, 3, 0.f, hit, traced);
         if (!traced) return false;
-        if (Trace::HasHitEntity())
-            return hit == pawn || frac >= 0.999f;
+        if (Trace::HasHitEntity()) {
+            int kind = ClassifyHit(local, pawn, hit, frac);
+            g_hitKinds[kind].fetch_add(1, std::memory_order_relaxed);
+            bool vis = kind == HkTarget || kind == HkClear;
+            if (!vis) {
+                float len = (p - eye).Length();
+                g_lastHidden = { kind, hit ? EntIndex(hit) : -1, frac, frac * len, len };
+                if (kind == HkOther) CopyClass(hit, g_lastOther, sizeof(g_lastOther));
+            }
+            return vis;
+        }
         float dist = (p - eye).Length();
         return (1.f - frac) * dist <= kToleranceUnits;
     }

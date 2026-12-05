@@ -1693,15 +1693,25 @@ namespace Ragebot {
     inline int g_lastShotSlot = 0;   // cycle mode: the next slot after this one comes first
     inline int g_lastShotMode = -1;  // rage_target g_lastShotSlot was shot under (a change forgets it)
 
+    // Why players were left out / not shot (debug, the 1 Hz status line; cumulative): dead,
+    // dormant, team, spawn immunity, outside rage_fov, candidates, and scans that ended with
+    // no point (all hidden and no wallbang: autowall under the damage wanted, or skipped).
+    enum Reject { RjDead, RjDormant, RjTeam, RjImmune, RjFov, RjCand, RjNoPoint, RjCount };
+    inline const char* kRejectNames[RjCount] = { "dead", "dormant", "team", "immune", "fov", "cand", "nopoint" };
+    inline std::atomic<long> g_rejects[RjCount] = {};
+    inline void CountReject(int r) { g_rejects[r].fetch_add(1, std::memory_order_relaxed); }
+
     inline int Candidates(uintptr_t local, const Vector3& eye, const Vector3& view, Cand* out) {
         int localTeam = Read<uint8_t>(local + EO::m_iTeamNum);
         int n = 0;
         for (int i = 1; i <= 64; ++i) {
             uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
-            if (!pawn || pawn == local || !IsAlive(pawn) || IsDormant(pawn)) continue;   // dormant: stale pose
+            if (!pawn || pawn == local) continue;
+            if (!IsAlive(pawn)) { CountReject(RjDead); continue; }
+            if (IsDormant(pawn)) { CountReject(RjDormant); continue; }   // dormant: stale pose
             // team check: off by itself on a deathmatch / FFA server (mp_teammates_are_enemies 1)
-            if (g_cfg.rage_team_check && !GameState::IsEnemyTeam(Read<uint8_t>(pawn + EO::m_iTeamNum), localTeam)) continue;
-            if (m_bGunGameImmunity && Read<bool>(pawn + m_bGunGameImmunity)) continue;
+            if (g_cfg.rage_team_check && !GameState::IsEnemyTeam(Read<uint8_t>(pawn + EO::m_iTeamNum), localTeam)) { CountReject(RjTeam); continue; }
+            if (m_bGunGameImmunity && Read<bool>(pawn + m_bGunGameImmunity)) { CountReject(RjImmune); continue; }
             Vector3 head;
             if (!Skeleton::BonePos(pawn, Skeleton::Head, head)) {
                 head = GetAbsOrigin(pawn);
@@ -1709,7 +1719,8 @@ namespace Ragebot {
                 head.z += 60.f;
             }
             float fov = Aimbot::FOVDist(view, Aimbot::CalcAngle(eye, head));
-            if (!(fov <= g_cfg.rage_fov)) continue;
+            if (!(fov <= g_cfg.rage_fov)) { CountReject(RjFov); continue; }
+            CountReject(RjCand);
             Cand& c = out[n++];
             c.slot = i; c.pawn = pawn;
             Visibility::State vs = Visibility::Get(i, pawn);
@@ -1979,6 +1990,7 @@ namespace Ragebot {
             r = wallBest;
             g_sticky = { r.slot, r.pawn, r.hitbox, r.index };
         }
+        if (!r.found && !budgetOut) CountReject(RjNoPoint);
         return r;
     }
 

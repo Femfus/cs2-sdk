@@ -409,6 +409,13 @@ namespace Autowall {
         g_haveWeapon = Ok() && localPawn && ReadWeapon(weapon, g_weapon);
         detail::g_local = localPawn;
         detail::g_team  = localPawn ? Read<uint8_t>(localPawn + EO::m_iTeamNum) : 0;
+        // The game's bullet code takes the shooter's team (FX_FireBullets passes it) and, by
+        // all appearances, lets a bullet pass through players of that team (no friendly fire).
+        // On a deathmatch / FFA server (mp_teammates_are_enemies 1) half the enemies are on the
+        // local team: no team then, so the simulated bullet stops on them too. (Inferred from
+        // the online log of 2026-12-05: autowall 0 damage, 0 walls on every call with ~12 of 24
+        // enemies sharing the team; not checked against the server's own code.)
+        if (GameState::TeammatesAreEnemies() == 1) detail::g_team = 0;
         return g_haveWeapon;
     }
 
