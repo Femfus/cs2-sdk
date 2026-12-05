@@ -19,3 +19,4 @@ settings.xml
 *.user
 CMakeSettings.json
 CMakeUserPresets.json
+__pycache__/
