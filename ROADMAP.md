@@ -2,7 +2,7 @@
 
 Status: `[ ]` planned · `[~]` partly done · `[x]` done. Order within a section is priority.
 
-Checked against branch `integrate` at `20a8e29` (2026-12-05), game build 2000951
+Checked against branch `integrate` at `7a8ecd7` (2026-12-05), game build 2000951
 (1.42.0.1); `main` is at the same commit. "Tested" means an automated in-game scenario covers
 it (`tests/`,
 see Testing); the measured numbers and thresholds live in `tests/README.md`.
@@ -15,18 +15,15 @@ that exist · **3** features · **4** UI/UX · **5** optimisation and robustness
 ## Now
 
 ### Not done / needs a look
-- [ ] **Strafers feel weird** (your report, directional + subtick). Subtick landing speed drops
-  ~350 -> 190: `strafe.txt` sub `jump_gain_min` and `velgraph.txt` sub `vg_gain_min` fail. Left for now.
-- [ ] **Subtick strafer is pool-capped in unfocused tests**: the game only makes a few step
-  objects then. The tests count capped ticks and check only the rest.
-- [ ] **Chams not reviewed by eye** (colours, strength). Materials leak a few KB per reinject.
-  The Energy texture is de_nuke-only.
-- [ ] **Split bhop and auto-strafe into two toggles**, subtick as a button (asked via an agent;
-  not confirmed by you).
-- [ ] **Full regression on the newest build not run.** Not re-run since arena round 2: `fixes`,
-  `cond`, `rage_runshoot`. Also not re-confirmed: the 3 post-`truth` regressions (`rage_move`,
-  `rage_settings`, `rage_jump` `model_stand`) and misses after a bot mimics jitter / spin.
-- [ ] Flakes: `wallspot thin` sometimes finds no wall; `rage_quick` nofire after `aw_fire`.
+- [ ] **Spin anti-aim lowers takeoff speed**: `stability_spin.txt` fails (known, left open).
+- [ ] **Moving targets are the weakest case** (AK 50-75 %). Needs the server shoot position
+  (`ws+0xE8` history, not verified) and backtrack through the input history.
+- [ ] **Chams look untuned** (colours, strength), and materials leak a little per reinject.
+- [ ] **Split bhop and auto-strafe into two toggles** (asked via an agent; not confirmed by you).
+- [ ] Flakes: "camera moved" in `rage` (0.4-7°, maybe the mouse); `ssg_jump` pspeed after the
+  arena re-centres.
+- [ ] Auto-revolver: the postpone fields are not verified, so the revolver is skipped for now.
+- [ ] A scenario for the legit aimbot. World and Lua tabs not started.
 - [ ] Harness idea: `host_timescale` speed-up only for counting tests (not started; it breaks hit rates).
 
 ### Blocked / waiting on a decision
@@ -34,29 +31,30 @@ that exist · **3** features · **4** UI/UX · **5** optimisation and robustness
   that retail CS2 does not have. Needs a cvar unhide: your call. Until then `truth.txt` cannot
   run its `expect_agree` checks.
 - [ ] **AK spray seed prediction** agrees with the server only ~50 % (the SSG agrees 12/12).
+- [ ] **Dead files to delete yourself** (deleting is blocked for Claude): `sdk.hpp`,
+  `memory/PatternScan.hpp`, `offsets/declarations.hpp`, `offsets/patterns.json`.
 
 ### Done since the last roadmap (2026-12-05)
-- [x] Anti-aim movement remap fixed (`aa_sweep` 57 failed -> 325/0); hit counter past 255.
-- [x] Bug-hunt batch: ragebot (release on death, respawn wait, dormancy, trace fail-closed,
-  autowall curFrac); usercmd (spare steps cleared, step clamp, WndProc lock, safe unload, bhop
-  reset); FOV circle size; sliders clamped, saves sanitized, locale-free numbers; `IsDataRva`
-  bound; ServerLog cut lines. Harness: per-run params win, abort on eject / stall, run lock,
-  byte-offset log reader, unload marker, stricter `expect_binom`.
-- [x] Game state (menu / loading / in map, map name) + automatic map load for test runs.
-- [x] Test arena (open spot, leash, `ENV` results), strafer pool metrics, `fixes` / `cfg_roundtrip`.
-- [x] Auto-strafe directional + subtick; velocity graph; two-column menu (about half as tall).
-- [x] Chams: 9 styles (flat, shaded, glow, pulse, rainbow, galaxy, energy, rim, crystal), an
-  overlay layer (6 types), missing-texture checks with fallbacks. Tests `chams`, `chams_mats`,
-  `chams_overlay`, `chams_disc`.
+- [x] Strafers: landing cut (subtick landing drop fixed), restore on misfit, exact-turn
+  directional (no zigzag), one plan per tick, `strafe_follow` (menu "Strafe direction").
+  Yaw reference checked correct (`yawref.txt`).
+- [x] Movement stability tests (`stability.txt`, `[stab]` lines, STABLE / UNSTABLE): all 8 cases STABLE.
+- [x] Ragebot: presses no longer cancelled on the press tick (nofire 1 per case -> 0), revolver
+  skipped, per-tick capsule cache, 2D hit chance past 200 u (same as 3D), autowall skips by
+  upper damage bound / hit chance, visibility reused per tick, spread-aware multipoint reach,
+  2-tick landing check, shotgun expected pellets, press at the ready ratio. ~24-32 us per
+  decision. Target modes follow their rule (last target only breaks ties). New `rage_fast`.
+- [x] Chams: texture roles per material, bounded remakes, overlay works without Flat,
+  texture-check grace, `+0x18` / `+0x50` verified, colour pass only (no shadow / depth
+  layers), bounded owner probe, late WndProc messages queued.
+- [x] Dead-code cleanup (-94 lines).
+- [x] Full regression passes (~28 min).
 
 ### Ideas queued (from GitHub + HvH source reviews)
 1. Server shoot-position history (keep subtick steps at most ~11 per tick).
-2. Landing inside the shot tick (2-tick fall trace).
-3. Spread-seed oracle hooks (GetSpreadSeed / CalculateSpread) for the tests.
-4. Spread-aware multipoint scale.
-5. Backtrack through the input history (write the test first).
-6. Cheap hit chance before autowall.
-7. Auto-revolver.
+2. Spread-seed oracle hooks (GetSpreadSeed / CalculateSpread) for the tests.
+3. Backtrack through the input history (write the test first).
+4. Auto-revolver.
 
 ---
 
@@ -81,9 +79,9 @@ that exist · **3** features · **4** UI/UX · **5** optimisation and robustness
 | Aim punch | `features/AimPunch.hpp` | The game's own GetAimPunch, checked against the schema |
 | Shot log (hit / miss + reason) | `features/ShotLog.hpp` | Server hit counter per shot |
 | Hitmarkers + damage numbers, penetration crosshair | `features/HitFx.hpp`, `features/PenCrosshair.hpp` | Tested (`vis.txt`) |
-| Bhop + auto-strafe (directional / subtick) | `features/Movement.hpp` | Tested; strafers feel off (Now) |
+| Bhop + auto-strafe (directional / subtick) | `features/Movement.hpp` | Tested; stability checks all STABLE (spin open, see Now) |
 | Velocity graph | `features/VelocityGraph.hpp` | Tested (`velgraph.txt`) |
-| Chams (9 styles + overlay layer) | `features/Chams.hpp` | Tested; look not tuned |
+| Chams (9 styles + overlay layer) | `features/Chams.hpp` | Tested; colour pass only; look not tuned |
 | Game state (menu / loading / map) | `engine/GameState.hpp` | Used by the tests' map load |
 | Anti-aim (pitch / yaw / jitter / spin) | `features/AntiAim.hpp` | Tested (`aa_sweep` 325/0) |
 | Clan tag | `features/ClanTag.hpp` | Preview only: no way to send it yet |
@@ -112,8 +110,8 @@ that exist · **3** features · **4** UI/UX · **5** optimisation and robustness
 - [ ] **R8. Entity cache v2: non-player entities** via `OnAddEntity` / `OnRemoveEntity`
   (weapons, grenades, bomb, chickens). Unblocks the World tab.
 - [~] **R9. Signature and dead-code cleanup.** 155 cspatterns.dev signatures each match once,
-  but only the resolvers in `offsets/Runtime.hpp` are verified. Still there: the dead files
-  `memory/PatternScan.hpp` and `sdk.hpp` (delete them yourself; deleting is blocked for Claude).
+  but only the resolvers in `offsets/Runtime.hpp` are verified. Dead code removed; four dead
+  files are left for you to delete (see Now).
 - [ ] **R10. Menu on your ImGui widget SDK** (your call). Decide before Phase 4.
 
 ---
@@ -129,7 +127,8 @@ that exist · **3** features · **4** UI/UX · **5** optimisation and robustness
 - [x] Autowall + minimum damage: within 1 HP; thin wall passes, thick wall holds.
 - [x] Jump shots: SSG in the apex window, air stop, speed prediction ~0.02 u/s off.
 - [x] Slow walk; best-hit-chance fallback point (BetterPoint); teleport guard.
-- [ ] Fix: misses after jitter / spin mimic (not re-confirmed, see "Now").
+- [ ] Moving targets (AK 50-75 %): server shoot position + input-history backtrack (see "Now").
+- [ ] Auto-revolver (postpone fields unverified; the revolver is skipped now).
 - [ ] Minimum damage override key [R6]
 - [ ] Body-aim conditions (lethal, in air, after N misses) and safe point
 - [ ] Knifebot and zeusbot
@@ -158,7 +157,8 @@ that exist · **3** features · **4** UI/UX · **5** optimisation and robustness
 
 ### Movement
 - [x] Bhop (R3); auto-strafe directional + subtick; velocity graph
-- [ ] Strafer feel and subtick landing speed (see "Now"); bhop / strafe as separate toggles
+- [x] Strafer rework: landing cut, exact-turn directional, `strafe_follow`; stability tests
+- [ ] Spin anti-aim takeoff speed (see "Now"); bhop / strafe as separate toggles
 - [ ] Edge jump, long jump, mini jump; auto duck in air; quick stop on key release
 - [ ] Movement recorder / playback; key-strokes overlay
 - [ ] **M0. Movement prediction** N ticks ahead: run the game's own movement code on a copy
@@ -293,7 +293,7 @@ through `%APPDATA%\MollySDK\tests\run.txt` and exits non-zero on any `[FAIL]`.
   `bhop`, `antiaim`; scripts `aw_static`, `aw_fire`, `rage_jump`, `rage_runshoot`,
   `rage_targets`, `rage_quick`, `vis`, `cond`, `hc_sweep`, `truth`, `aa_sweep`, `strafe`,
   `velgraph`, `arena`, `fixes`, `setpos`, `gamestate`, `chams`, `chams_mats`, `chams_overlay`,
-  `chams_disc`.
+  `chams_disc`, `rage_fast`, `stability`, `stability_spin`, `yawref`.
 - [x] Game state + automatic map load, open arena with `ENV` results, safe abort on eject /
   stall, run lock, stall watchdog and map wait.
 - [ ] A scenario for the legit aimbot.
