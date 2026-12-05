@@ -81,8 +81,14 @@ namespace Trace {
 
         // SEH-guarded, POD only. Returns fraction in [0,1]; 1 when nothing was hit.
         // *hitEnt gets the entity the trace stopped on (0 if none or unknown offset).
+        // CGameTrace start / end / normal (3 floats each) sit right before the fraction
+        // (public SDK layout: start 0x78, end 0x84, normal 0x90, fraction 0xAC; the fraction
+        // offset itself is read from the game's code). Used by RayNormal only.
+        constexpr uint32_t kGeomBack = 0x34;   // fraction - start
+        // `geom` (optional): those 9 floats copied out (start, end, normal)
         inline float RawFraction(uintptr_t skip, const Vector3* start, const Vector3* end,
-                                 uint64_t mask, uint8_t layer, float half, uintptr_t* hitEnt) {
+                                 uint64_t mask, uint8_t layer, float half, uintptr_t* hitEnt,
+                                 float* geom = nullptr) {
             *hitEnt = 0;
             __try {
                 void* mgr = *reinterpret_cast<void**>(g_mgrGlobal);
@@ -110,6 +116,8 @@ namespace Trace {
                 InterlockedIncrement(&g_calls);
                 float f = *reinterpret_cast<float*>(trace + o_fraction);
                 if (o_hitEntity) *hitEnt = *reinterpret_cast<uintptr_t*>(trace + o_hitEntity);
+                if (geom && o_fraction >= kGeomBack)
+                    for (int i = 0; i < 9; ++i) geom[i] = reinterpret_cast<float*>(trace + o_fraction - kGeomBack)[i];
                 if (!(f >= 0.f && f <= 1.f)) return 1.f;
                 return f;
             } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -213,6 +221,53 @@ namespace Trace {
                           uint64_t mask, uint8_t layer, float half = 0.f) {
         uintptr_t ent;
         return Ray(skip, start, end, mask, layer, half, ent);
+    }
+
+    // ---- surface normal (grenade bounces, features/World.hpp) ----
+    // The normal is read from the trace result (kGeomBack above). It is checked on every hit:
+    // a hit past the start must have a unit normal. The first that doesn't turns normals off
+    // for good (NormalOk() false, one log line) and RayNormal returns false from then on, so a
+    // caller that needs them stops (fail closed). Not failures (hit.normal is zero then): a
+    // start inside a solid (fraction 0, no normal), and a normal facing along the ray (a
+    // surface the move is leaving).
+    namespace detail {
+        inline volatile bool g_normalOk = true;
+        inline bool          g_normalLogged = false;
+    }
+    inline bool NormalOk() { return detail::g_ok && detail::g_normalOk && detail::o_fraction >= detail::kGeomBack; }
+
+    struct Hit { float fraction = 1.f; Vector3 normal{}; uintptr_t ent = 0; };
+
+    // Like Ray, with the surface normal. False (hit untouched) when tracing or normals are off.
+    inline bool RayNormal(uintptr_t skip, const Vector3& start, const Vector3& end,
+                          uint64_t mask, uint8_t layer, float half, Hit& hit) {
+        if (!NormalOk()) return false;
+        float g[9] = {};
+        uintptr_t ent = 0;
+        float f = detail::RawFraction(skip, &start, &end, mask, layer, half, &ent, g);
+        if (f < 0.f) { Log::Error("[trace] exception inside TraceShape: tracing disabled"); return false; }
+        hit.fraction = f; hit.ent = ent; hit.normal = Vector3(g[6], g[7], g[8]);
+        if (f >= 1.f) { hit.normal = {}; return true; }
+        float len = hit.normal.Length();
+        if (f <= 0.f && !(len > 0.01f)) { hit.normal = {}; return true; }   // started in a solid
+        bool ok = len > 0.98f && len < 1.02f;   // a hit along the way always has a unit normal
+        if (ok) {
+            // touching a surface the move leaves: not a bounce off it (no normal for this hit)
+            Vector3 dir = end - start;
+            if (hit.normal.Dot(dir) > 0.01f * dir.Length()) { hit.normal = {}; return true; }
+        }
+        if (!ok) {
+            detail::g_normalOk = false;
+            Log::Warn("[trace] surface normal at fraction-0x%X looks wrong (%.3f %.3f %.3f, start read %.1f %.1f %.1f): normals off",
+                      detail::kGeomBack - 24, g[6], g[7], g[8], g[0], g[1], g[2]);
+            return false;
+        }
+        if (!detail::g_normalLogged) {
+            detail::g_normalLogged = true;
+            Log::Ok("[trace] surface normal verified (%.2f %.2f %.2f; start read back %s)", hit.normal.x, hit.normal.y,
+                    hit.normal.z, (Vector3(g[0], g[1], g[2]) - start).Length() < 0.5f ? "matches" : "differs");
+        }
+        return true;
     }
 
     inline long Calls() { return detail::g_calls; }
