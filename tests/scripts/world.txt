@@ -1,0 +1,140 @@
+# World tab: item ESP, footstep rings, grenade trajectory (features/World.hpp, SoundEsp.hpp,
+# GrenadeSim.hpp). python tests/run.py scripts/world.txt [planted=0]
+#
+# Items are made with ent_create, which puts the entity where the view ray meets the world:
+# looking 45 deg down, 64 units in front (not under us: a T would pick the C4 up).
+# world_item_aim.<key> = distance from the nearest item of that name to that point.
+# Grenades: thrown with attack held 0.8 s on an open, flat arena floor; the prediction made
+# while the pin was pulled is compared with the real projectile (path: every tick's position
+# to the predicted arc; end: its rest point (smoke), explosion (HE), burst (molotov: gone)).
+param planted 1          # 1: ent_create planted_c4 must give a planted bomb with a running timer
+param verbose 0
+
+spot nuke
+setup
+bots 1
+set world_weapons 1
+set world_nades 1
+set world_bomb 1
+set world_box 1
+set world_traj 1
+set world_traj_live 1
+set world_sound 1
+set world_max_dist 4000
+cleanup ent_fire weapon_deagle kill
+cleanup ent_fire weapon_c4 kill
+cleanup ent_fire planted_c4 kill
+cleanup ent_fire smokegrenade_projectile kill
+cleanup ent_fire inferno kill
+
+case scan designer names verified, the walk is cheap
+place bot 500
+wait 0.5
+expect world_ok == 1
+expect world_scan_us < 2000
+
+# ---- footstep rings: speed source (SoundEsp.hpp) ----
+case sound_still a standing enemy bot: no rings
+botmove off
+place bot 500
+wait 0.5
+mark
+wait 2
+expect bot_speed_max < 20
+expect sound_rings == 0
+
+case sound_walk the enemy bot running its route: rings
+botmove on
+wait 1
+mark
+wait 3
+expect bot_speed_max > 140
+expect sound_rings > 0
+botmove off
+
+# ---- item ESP ----
+case weapon_drop a Desert Eagle on the ground: name, position, ammo, drawn
+place bot 500
+aim pitch 45
+wait 0.3
+cmd ent_create weapon_deagle
+wait 1.5
+expect world_item_aim.deagle >= 0
+expect world_item_aim.deagle < 16
+expect world_item_ammo.deagle > 0
+expect world_weapons >= 1
+expect world_drawn >= 1
+cmd ent_fire weapon_deagle kill
+
+case bomb_drop a C4 on the ground
+cmd ent_create weapon_c4
+wait 1.5
+expect world_item_aim.c4 >= 0
+expect world_item_aim.c4 < 16
+expect world_bombs >= 1
+cmd ent_fire weapon_c4 kill
+
+case bomb_planted ent_create planted_c4: a planted bomb with its timer
+cmd ent_create planted_c4
+wait 1.5
+print planted=$planted (0: only reported)
+repeat $planted
+  expect world_planted == 1
+  expect world_item_aim.planted_c4 < 24
+  expect world_c4_timer > 0
+  expect world_c4_timer < 90
+end
+cmd ent_fire planted_c4 kill
+wait 0.5
+
+# ---- grenade trajectory (GrenadeSim.hpp) ----
+cmd bot_kick
+arena 300 1400
+aim pitch 10
+
+case nade_smoke smoke, 10 deg down: predicted rest point vs the real one
+weapon smokegrenade
+wait 1
+aim pitch 10
+wait 0.3
+mark
+hold attack 0.8
+wait 6
+expect nade_normals_ok == 1
+expect nade_pred_ticks > 0
+expect nade_pred_drawn > 0
+expect nade_thrown == 1
+expect nade_done == 1
+expect nade_p0_err < 8
+expect nade_v0_err < 16
+expect nade_path_err_max < 24
+expect nade_err < 32
+expect world_trails_drawn > 0
+cmd ent_fire smokegrenade_projectile kill
+
+case nade_he HE, level: predicted explosion point vs the real one
+weapon hegrenade
+wait 1
+aim pitch 0
+wait 0.3
+mark
+hold attack 0.8
+wait 3
+expect nade_thrown == 1
+expect nade_done == 1
+expect nade_path_err_max < 24
+expect nade_err < 48
+
+case nade_molotov molotov, level: predicted burst point (first floor hit) vs the real one
+weapon molotov
+wait 1
+aim pitch 0
+wait 0.3
+mark
+hold attack 0.8
+wait 3
+expect nade_thrown == 1
+expect nade_done == 1
+expect nade_path_err_max < 24
+expect nade_err < 32
+cmd ent_fire inferno kill

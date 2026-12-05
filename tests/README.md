@@ -443,7 +443,7 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `bots <n>` | n enemy bots: kept when exactly n enemies and no team mates are there already, else kicked and added |
 | `botmove on\|off` | the bots walk their routes (`bot_ignore_players 1; bot_stop 0`) / stand |
 | `place bot <dist>\|wall [side] [now]` | the player on the spot, the first enemy bot `dist` units in front (`side` to the right), still for 2 ticks (a walking bot: 600 ms); `wall`: 40 units behind the wall `wallspot` found. `now`: on as soon as it is there (teleport tests) |
-| `weapon <name>` | `ak47`, `deagle`, `awp`, `ssg08`, `m4a1`, `usp_silencer`, ..., `knife` (any knife carried) (out through the command) |
+| `weapon <name>` | `ak47`, `deagle`, `awp`, `ssg08`, `m4a1`, `usp_silencer`, ..., `knife` (any knife carried), grenades `hegrenade` `flashbang` `smokegrenade` `molotov` `incgrenade` `decoy` (given when none is carried) (out through the command) |
 | `hold <keys> <seconds>` | keys held (`w+a+jump`; `w a s d jump duck walk attack attack2 use`), then let go |
 | `move <keys>\|off [seconds]` | keys held until `move off` (or for `seconds`) |
 | `crouch on\|off`, `walk on\|off`, `bhop on\|off` | crouched / shift-walk / jump held with bhop on, until off |
@@ -462,7 +462,7 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `print <text>` | a line in the output |
 | `mark` | the case's per-tick samples (ticks, speed, air / duck / walking, takeoffs, the bot's, model error, visuals) start again; presses and shots stay the case's |
 | `wallspot thin\|thick [min] [max] [yaw]` | from the spot, the first direction (from `yaw`, 2 deg steps either way) with a flat wall `min`..`max` units away (default 150-900) at eye, head-top, chest, pelvis and knee height: thin 0.5-14 units, thick 32-160 (traced front and back faces), open and floored behind, the bot's width covered. The spot turns to it and prints the values to pin it |
-| `aim bot head\|chest`, `aim sky\|down\|wall` | `setang` at the bot's head / chest centre, straight up / down, the spot's yaw |
+| `aim bot head\|chest`, `aim sky\|down\|wall`, `aim pitch <deg>` | `setang` at the bot's head / chest centre, straight up / down, the spot's yaw; `pitch`: that pitch (-89..89), the yaw kept |
 | `set_from <field> <metric> [offset]` | a setting from a metric now: `set_from rage_mindmg aw_chest 5` |
 | `truth on\|off` | server truth: the server's per-shot logging cvars, the logging listener and its echo probe (fails the run if it does not come back: "server truth unavailable"); off at the end of the run |
 | `mimic on <yaw offset>\|off` | the bot copies our commands (`bot_knives_only 1; bot_mimic 1; bot_mimic_yaw_offset <yaw>`): our anti-aim angles, movement and jumps become its own; off: `bot_mimic 0` |
@@ -493,6 +493,18 @@ damage / the hit chance can't pass), `hc_eq_max`, `hc_eq_n` (2D vs 3D hit chance
 `kept_presses`, `land_held` (presses held because the player lands within 2 ticks), `rage_gun.<def>`
 (1 = the ragebot uses that gun; `rage_gun.64` is 0: the revolver), and
 `misses.<nofire|seed|accuracy|eye|lagcomp_time|pose_angle|pose_position|pose_anim|predicted|hitbox>`.
+World tab (`features/World.hpp`, `SoundEsp.hpp`, `GrenadeSim.hpp`; -1 = none / not yet): `world_ok` (1 designer names
+verified, -1 failed), `world_items` / `world_weapons` / `world_nades` / `world_bombs` / `world_projectiles` (the item
+snapshot of the last tick), `world_drawn` (items drawn last frame), `world_planted`, `world_c4_timer`, `world_c4_defuse`,
+`world_scan_us` (the entity walk), `world_trails` (live thrown-grenade trails), `world_trails_drawn`,
+`world_item_aim.<key>` / `world_item_feet.<key>` (distance from the nearest item named `key`: `deagle`, `c4`,
+`planted_c4`, `smokegrenade_projectile`, ... to where the view ray meets the world / to our feet),
+`world_item_ammo.<key>` (its clip); the held grenade: `nade_pred_ok`, `nade_pred_ticks`, `nade_pred_drawn`,
+`nade_pred_bounces`, `nade_pred_time`, `nade_normals_ok`; the last throw vs its prediction (reset by `case` / `mark`):
+`nade_thrown`, `nade_done`, `nade_err` / `nade_err_2d` (predicted end vs the real rest / explosion / burst point),
+`nade_path_err_max` (each tick's real position to the predicted arc), `nade_samples`, `nade_p0_err` / `nade_v0_err`
+(predicted start / velocity vs the projectile's `m_vInitialPosition` / `m_vInitialVelocity`); footsteps:
+`sound_rings` / `sound_drawn` (since the case start / mark), `sound_live`.
 Open arena: `arena_on`, `arena_ok` (on and found with the radius asked for), `arena_clear` (its smallest
 clearance), `arena_reach` (along its open direction), `arena_resets` (re-centres in the case),
 `env_retries` (environment retries in the run so far).
@@ -721,6 +733,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
 | `chams_mats.txt` | chams materials: all 9 styles available and each draws the enemy bot; Flat paints the set colour; Pulse / Rainbow / Rim colour changes every frame when animated, stands still at speed 0 (pulse the primary colour, rainbow grey at saturation 0 + brightness 0.5, rim = the rim colour); a new speed / scale / rim width remakes the layer materials and they still draw; a remake still loading (test hook) replaces the drawn pair only once loaded, one pending per material; Galaxy's three passes through the wall (XQZ); nothing drawn when off | ~300 colour changes a second animated |
 | `chams_overlay.txt` | chams textures and overlays: texture check verified, all 9 styles and 6 overlays available with every texture loaded; chams off + each overlay: the model's own material, then the overlay; each overlay over each style; pulse / rainbow overlay colour changes every frame, steady at speed 0, glow = colour x intensity; a new overlay speed remakes the galaxy / energy overlay materials; overlay through walls (chams off) draws the bot behind the thin wall; overlay off = no overlay draws; test hook: a missing texture found and never drawn (the style still draws), with a fallback the fallback draws; a missing `g_tMask2` takes only its own material away; Flat unavailable (test hook): the overlay still draws | 390 checks pass in ~75 s |
+| `world.txt` | World tab: designer names verified, walk < 2 ms; footstep rings: none from a standing bot, some from a running one; a Deagle / C4 made with `ent_create` 64 units in front found within 16 units with its name (Deagle: clip > 0, drawn); `ent_create planted_c4`: planted with a running timer (`planted=0`: reported only); on the arena floor a smoke (10 deg down), HE and molotov (level) thrown with attack held: prediction drawn while the pin is pulled, the real path within 24 units of the predicted arc, end within 32 (smoke rest, molotov burst) / 48 (HE explosion) | not run yet |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
 

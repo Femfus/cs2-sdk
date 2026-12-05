@@ -31,6 +31,7 @@
 #include "../features/ThirdPerson.hpp"
 #include "../features/VelocityGraph.hpp"
 #include "../features/Chams.hpp"
+#include "../features/World.hpp"
 
 namespace Tests { namespace Script {
 
@@ -72,6 +73,7 @@ namespace Tests { namespace Script {
         long chCC0 = 0, chR0 = 0;            // chams colour changes / material remakes at the case start / mark
         long chO0 = 0, chOX0 = 0, chOr0 = 0, chOC0 = 0, chTM0 = 0;   // chams overlay draws (visible / xqz), original-material draws, overlay colour changes, missing textures
         long chRL0 = 0, chPM0 = 0;           // chams remade pairs gone live, material pairs made
+        long wPred0 = 0, wPredDrawn0 = 0, wTrails0 = 0, wRings0 = 0, wRingsDrawn0 = 0;   // World tab counters at the case start / mark
         // slow walk: speed on ticks with the plan on for 10+ ticks in a row
         int slowStreak = 0, slowSpTicks = 0; float slowSpMax = 0.f;
         // movement direction vs the held keys (anti-aim sweep): ticks >= 50 u/s on the ground
@@ -155,6 +157,12 @@ namespace Tests { namespace Script {
         c.st.vgLost0 = VelocityGraph::g_lost.load(); c.st.vgStrafed0 = VelocityGraph::g_strafed.load();
         c.st.vgLanded = VelocityGraph::g_landed.load();
     }
+    // World tab (features/World.hpp): counters from here, and the last throw forgotten
+    inline void WorldBaseline(CaseRun& c) {
+        c.wPred0 = World::g_predTicks; c.wPredDrawn0 = World::g_predDrawn.load(); c.wTrails0 = World::g_trailsDrawn.load();
+        c.wRings0 = SoundEsp::g_rings.load(); c.wRingsDrawn0 = SoundEsp::g_drawn.load();
+        World::g_throw.active = false; World::g_throw.done = false;
+    }
     inline void Baseline(CaseRun& c) {
         StrafeBaseline(c);
         c.held0 = Ragebot::g_tickHeld; c.airHeld0 = Ragebot::g_airHeld; c.fb0 = Ragebot::g_fallbacks;
@@ -164,6 +172,7 @@ namespace Tests { namespace Script {
         c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
         c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load(); c.chO0 = Chams::g_ovDraws.load(); c.chOX0 = Chams::g_ovXqzDraws.load(); c.chOr0 = Chams::g_origDraws.load(); c.chOC0 = Chams::g_ovColChanges.load(); c.chTM0 = Chams::g_texMissing.load();
         c.chRL0 = Chams::g_remakeLive.load(); c.chPM0 = Chams::g_pairsMade.load();
+        WorldBaseline(c);
         c.selfTp0 = Ragebot::g_selfTpWaits;
         c.dec0 = Ragebot::g_decN; c.decQpc0 = Ragebot::g_decQpc; Ragebot::g_decMaxQpc = 0;
         c.aw0 = Autowall::Calls(); c.awSkipDmg0 = Ragebot::g_awSkipDmg; c.awSkipHc0 = Ragebot::g_awSkipHc;
@@ -559,9 +568,72 @@ namespace Tests { namespace Script {
         return true;
     }
 
+    // World tab (features/World.hpp, features/SoundEsp.hpp): the snapshot the last tick built,
+    // counters since the case start / mark, the last throw vs its prediction (-1 = none / not yet)
+    inline bool MetricWorld(const State& S, const Run& r, const std::string& m, double& v) {
+        const CaseRun& c = S.cur;
+        const World::ThrowRec& t = World::g_throw;
+        auto prefix = [&](const char* p, std::string& key) {
+            size_t n = strlen(p);
+            if (m.size() <= n || m.compare(0, n, p) != 0) return false;
+            key = m.substr(n);
+            return true;
+        };
+        std::string key;
+        if (prefix("world_item_aim.", key)) {
+            // to where the view ray meets the world (an item made with ent_create lands there)
+            v = -1.0;
+            if (!r.local) return true;
+            Vector3 eye = EyePos(r.local), ang = ViewAngles(r.client);
+            Vector3 end = eye + GrenadeSim::Forward(ang.x, ang.y) * 4096.f;
+            uintptr_t hit = 0;
+            float f = Trace::Ray(r.local, eye, end, Arena::kMaskWorld, 3, 0.f, hit);
+            if (f >= 1.f) return true;
+            v = World::ItemDist(key.c_str(), eye + (end - eye) * f);
+        }
+        else if (prefix("world_item_feet.", key)) v = r.local ? World::ItemDist(key.c_str(), GetAbsOrigin(r.local)) : -1.0;
+        else if (prefix("world_item_ammo.", key)) {
+            int clip = -1;
+            v = r.local && World::ItemDist(key.c_str(), GetAbsOrigin(r.local), &clip) >= 0.f ? clip : -1.0;
+        }
+        else if (m == "world_ok") v = World::g_scanOk.load();
+        else if (m == "world_items") v = World::CountCat(-1);
+        else if (m == "world_weapons") v = World::CountCat(World::CWeapon);
+        else if (m == "world_nades") v = World::CountCat(World::CNade) + World::CountCat(World::CProjectile);
+        else if (m == "world_bombs") v = World::CountCat(World::CBomb);
+        else if (m == "world_projectiles") v = World::CountCat(World::CProjectile);
+        else if (m == "world_drawn") v = World::g_drawnItems.load();
+        else if (m == "world_planted") v = World::Planted() ? 1.0 : 0.0;
+        else if (m == "world_c4_timer") { const World::Item* p = World::Planted(); v = p ? p->timer : -1.0; }
+        else if (m == "world_c4_defuse") { const World::Item* p = World::Planted(); v = p ? p->defuse : -1.0; }
+        else if (m == "world_scan_us") v = World::g_scanUs;
+        else if (m == "world_trails") v = World::LiveTrails();
+        else if (m == "world_trails_drawn") v = World::g_trailsDrawn.load() - c.wTrails0;
+        else if (m == "nade_pred_ok") v = World::PredNow() ? 1.0 : 0.0;
+        else if (m == "nade_pred_ticks") v = World::g_predTicks - c.wPred0;
+        else if (m == "nade_pred_drawn") v = World::g_predDrawn.load() - c.wPredDrawn0;
+        else if (m == "nade_pred_bounces") v = t.active ? t.pred.nb : World::PredNow() ? World::PredPath().nb : -1.0;
+        else if (m == "nade_pred_time") v = (t.active ? t.pred.ticks : World::PredNow() ? World::PredPath().ticks : -64) * GrenadeSim::kTick;
+        else if (m == "nade_normals_ok") v = Trace::NormalOk() ? 1.0 : 0.0;
+        else if (m == "nade_thrown") v = t.active ? 1.0 : 0.0;
+        else if (m == "nade_done") v = t.active && t.done ? 1.0 : 0.0;
+        else if (m == "nade_err") v = t.active && t.done ? (t.final - t.pred.end).Length() : -1.0;
+        else if (m == "nade_err_2d") v = t.active && t.done ? (t.final - t.pred.end).Length2D() : -1.0;
+        else if (m == "nade_path_err_max") v = t.active && t.samples ? t.pathErrMax : -1.0;
+        else if (m == "nade_samples") v = t.active ? t.samples : 0.0;
+        else if (m == "nade_p0_err") v = t.active && t.haveInit ? (t.initPos - t.pred.src).Length() : -1.0;
+        else if (m == "nade_v0_err") v = t.active && t.haveInit ? (t.initVel - t.pred.vel0).Length() : -1.0;
+        else if (m == "sound_rings") v = SoundEsp::g_rings.load() - c.wRings0;
+        else if (m == "sound_drawn") v = SoundEsp::g_drawn.load() - c.wRingsDrawn0;
+        else if (m == "sound_live") v = SoundEsp::g_live.load();
+        else return false;
+        return true;
+    }
+
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
         if (MetricArenaPool(S, m, v)) return true;
         if (MetricChams(S, m, v)) return true;
+        if (MetricWorld(S, r, m, v)) return true;
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
         // autowall now
@@ -2086,6 +2158,14 @@ namespace Tests { namespace Script {
                 return Wait;
             }
             std::string item = std::string("weapon_") + g->name;
+            if (IsGrenadeGun(g)) {
+                // a grenade: given when we carry none of that kind, then out through the command
+                if (GetWeaponDefIndex(GetActiveWeapon(r.client, r.local)) == g->def) { g_weaponSelect = 0; return Next; }
+                int sel = OwnedWeaponIndex(r.client, r.local, g->def);
+                if (!sel) { if (r.First() || r.StepMs() % 1500 < 20) r.Cmd("give %s", item.c_str()); return Wait; }
+                g_weaponSelect = sel;
+                return Wait;
+            }
             return SelectWeapon(r, item.c_str(), g->def, S.gave);
         }
 
@@ -2313,6 +2393,7 @@ namespace Tests { namespace Script {
             c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
             c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load(); c.chO0 = Chams::g_ovDraws.load(); c.chOX0 = Chams::g_ovXqzDraws.load(); c.chOr0 = Chams::g_origDraws.load(); c.chOC0 = Chams::g_ovColChanges.load(); c.chTM0 = Chams::g_texMissing.load();
             c.chRL0 = Chams::g_remakeLive.load(); c.chPM0 = Chams::g_pairsMade.load();
+            WorldBaseline(c);
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);
@@ -2325,6 +2406,7 @@ namespace Tests { namespace Script {
             if (a[1] == "sky")  { r.Cmd("setang -89 %.1f 0", ViewAngles(r.client).y); return Next; }
             if (a[1] == "down") { r.Cmd("setang 89 %.1f 0", ViewAngles(r.client).y); return Next; }
             if (a[1] == "wall") { r.Cmd("setang 0 %.1f 0", S.rs.spot.yaw); return Next; }
+            if (a[1] == "pitch") { Num(a[2], d); r.Cmd("setang %.2f %.2f 0", d, ViewAngles(r.client).y); return Next; }
             uintptr_t pawn = 0;
             if (!EnemySlot(r.local, pawn)) return r.Failf("aim bot: no enemy bot");
             Vector3 eye = EyePos(r.local), p; int g = 0;

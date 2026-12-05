@@ -53,7 +53,7 @@ namespace Tests { namespace Script {
         { "expect_binom", "expect_binom hits <p 0..1 | N%> [alpha]" },
         { "print",        "print <text>" },
         { "wallspot",     "wallspot thin|thick [min enter] [max enter] [start yaw]" },
-        { "aim",          "aim bot head|chest | sky | down | wall" },
+        { "aim",          "aim bot head|chest | sky | down | wall | pitch <deg -89..89> (keeps the yaw)" },
         { "set_from",     "set_from <cfg field> <metric> [offset]" },
         { "mark",         "mark (the case's per-tick samples start again: ticks, speed, air, duck, bot, visuals)" },
         { "truth",        "truth on|off (server truth: logging cvars + listener, engine/ServerLog.hpp)" },
@@ -98,7 +98,10 @@ namespace Tests { namespace Script {
         { "hkp2000", 32 }, { "mp7", 33 }, { "mp9", 34 }, { "nova", 35 }, { "p250", 36 }, { "scar20", 38 }, { "sg556", 39 },
         { "ssg08", 40 }, { "m4a1_silencer", 60 }, { "usp_silencer", 61 }, { "cz75a", 63 }, { "revolver", 64 },
         { "knife", 42 },   // any knife we carry (42 / 59 / skins), selected only
+        // grenades (given when not carried, then selected; tests/scripts/world.txt)
+        { "flashbang", 43 }, { "hegrenade", 44 }, { "smokegrenade", 45 }, { "molotov", 46 }, { "decoy", 47 }, { "incgrenade", 48 },
     };
+    inline bool IsGrenadeGun(const Gun* g) { return g && g->def >= 43 && g->def <= 48; }
     inline const Gun* FindGun(std::string n) {
         if (n.compare(0, 7, "weapon_") == 0) n = n.substr(7);
         for (auto& g : kGuns) if (n == g.name) return &g;
@@ -167,10 +170,19 @@ namespace Tests { namespace Script {
         "dead_speed_ticks", "deaths", "deaths_held", "respawn_attack_ticks", "respawns", "respawn_tp", "attack_now",
         // open arena + environment retries (tests/Arena.hpp, tests/Script.hpp "arena")
         "arena_ok", "arena_on", "arena_clear", "arena_reach", "arena_resets", "env_retries",
+        // World tab (features/World.hpp, features/SoundEsp.hpp; tests/scripts/world.txt), plus
+        // world_item_aim.<key> / world_item_feet.<key> / world_item_ammo.<key> (key: deagle, c4, ...)
+        "world_ok", "world_items", "world_weapons", "world_nades", "world_bombs", "world_projectiles", "world_drawn",
+        "world_planted", "world_c4_timer", "world_c4_defuse", "world_scan_us", "world_trails", "world_trails_drawn",
+        "nade_pred_ok", "nade_pred_ticks", "nade_pred_drawn", "nade_pred_bounces", "nade_pred_time", "nade_normals_ok",
+        "nade_thrown", "nade_done", "nade_err", "nade_err_2d", "nade_path_err_max", "nade_samples", "nade_p0_err", "nade_v0_err",
+        "sound_rings", "sound_drawn", "sound_live",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>
         if (m.size() > 9 && m.compare(0, 9, "rage_gun.") == 0) return true;   // rage_gun.<def>
+        for (const char* p : { "world_item_aim.", "world_item_feet.", "world_item_ammo." })   // world_item_*.<key>
+            if (m.size() > strlen(p) && m.compare(0, strlen(p), p) == 0) return true;
         for (auto* k : kMetrics) if (m == k) return true;
         return false;
     }
@@ -422,6 +434,7 @@ namespace Tests { namespace Script {
                     return true;
                 case VAim:
                     if (n == 2 && a[1] == "bot" && (a[2] == "head" || a[2] == "chest")) return true;
+                    if (n == 2 && a[1] == "pitch") return Num(a[2], d) && d >= -89.0 && d <= 89.0 ? true : usage();
                     return n == 1 && (a[1] == "sky" || a[1] == "down" || a[1] == "wall") ? true : usage();
                 case VMark: return n == 0 ? true : usage();
                 case VSetFrom: {
