@@ -80,6 +80,7 @@ namespace TestOverlay {
         Copy(s.stepName, sizeof(s.stepName), r.i < r.steps.size() ? r.steps[r.i].name : "-");
         s.stepStart = r.stepStart;
         s.stepTimeout = r.i < r.steps.size() ? (unsigned)r.steps[r.i].timeoutMs : 0;
+        ::GameState::Summary(s.game, sizeof(s.game));
         // checks: the latest kChecks lines, counts over all
         s.pass = s.fail = 0;
         for (auto& c : r.checks) (c.pass ? s.pass : s.fail)++;
@@ -204,6 +205,30 @@ namespace TestOverlay {
         s.pass = pass; s.fail = fail;
         snprintf(s.summary, sizeof(s.summary), "%s: %d passed, %d failed in %.1f s", r.scenario.c_str(), pass, fail, secs);
         Copy(s.failLine, sizeof(s.failLine), failLine);
+        Commit(s);
+    }
+
+    // Tests::OnFrame (render thread): a request waiting for a map has no run yet; its panel
+    // shows the request and the load state. Its runStart (the wait's start) is never a run's,
+    // so these frames do not count for the run's overlay check. done: the wait failed.
+    inline void PublishWait(const std::string& line, const char* status, ULONGLONG start, bool done, const char* failLine) {
+        Snap s;
+        s.enabled = line.find("overlay=0") == std::string::npos;
+        s.runStart = start;
+        size_t sp = line.find(' ');
+        Copy(s.scenario, sizeof(s.scenario), line.substr(0, sp).c_str());
+        Copy(s.params, sizeof(s.params), sp == std::string::npos ? "" : line.c_str() + sp + 1);
+        Copy(s.stepName, sizeof(s.stepName), status);
+        s.steps = 0;
+        ::GameState::Summary(s.game, sizeof(s.game));
+        if (done) {
+            s.done = true;
+            s.endMs = GetTickCount64();
+            s.secs = (float)(s.endMs - start) / 1000.f;
+            s.fail = 1;
+            snprintf(s.summary, sizeof(s.summary), "%s: no map, not run", s.scenario);
+            Copy(s.failLine, sizeof(s.failLine), failLine);
+        }
         Commit(s);
     }
 

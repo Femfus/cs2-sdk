@@ -4,6 +4,9 @@
 #include <cstdio>
 #include <cstdarg>
 #include <cmath>
+#include <atomic>
+#include <string>
+#include <vector>
 #include "../debug/Log.hpp"
 #include "../memory/Memory.hpp"
 #include "../memory/Pattern.hpp"
@@ -29,6 +32,12 @@
 //
 // Game thread only (CreateMove): commands go into the command buffer the engine
 // executes at the start of its next frame. Nothing is executed synchronously.
+//
+// Other threads (the render thread at the main menu, where CreateMove does not run): Queue()
+// keeps the line and posts WM_NULL to the game window; the window thread sends it from the
+// WndProc hook (Pump). The window thread is the game's main thread (the one that runs
+// CreateMove; engine/GameState.hpp logs both thread ids once), and it pumps messages at the
+// main menu too. CreateMove pumps the queue as well.
 namespace Console {
 
     using tExec = void(__fastcall*)(void* self, int slot, const char* cmd, bool unrestricted,
@@ -123,5 +132,37 @@ namespace Console {
         char buf[512];
         va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
         return Exec(buf);
+    }
+
+    // ---- any thread -> the game's main thread ----
+    inline SRWLOCK                  g_qLock = SRWLOCK_INIT;
+    inline std::vector<std::string> g_queue;          // under g_qLock
+    inline std::atomic<int>         g_queued{ 0 };    // g_queue.size(), read without the lock
+    inline std::atomic<HWND>        g_wakeWnd{ nullptr };   // the game window (hooks/Hooks.hpp, first Present)
+
+    // Any thread: sent by the window thread within one message (or by the next CreateMove).
+    // False if console commands are off.
+    inline bool Queue(const char* cmd) {
+        if (!g_exec) { Exec(cmd); return false; }   // logs once why
+        AcquireSRWLockExclusive(&g_qLock);
+        g_queue.emplace_back(cmd);
+        g_queued = (int)g_queue.size();
+        ReleaseSRWLockExclusive(&g_qLock);
+        if (HWND w = g_wakeWnd.load()) PostMessageA(w, WM_NULL, 0, 0);
+        return true;
+    }
+
+    // Main thread only (WndProc hook, CreateMove): sends what Queue collected.
+    inline void Pump() {
+        if (!g_queued.load(std::memory_order_relaxed)) return;
+        std::vector<std::string> q;
+        AcquireSRWLockExclusive(&g_qLock);
+        q.swap(g_queue);
+        g_queued = 0;
+        ReleaseSRWLockExclusive(&g_qLock);
+        for (auto& c : q) {
+            bool ok = Exec(c.c_str());
+            Log::Info("[console] > %s (queued, sent on thread %lu%s)", c.c_str(), GetCurrentThreadId(), ok ? "" : ": FAILED");
+        }
     }
 }

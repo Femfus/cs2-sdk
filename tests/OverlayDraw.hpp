@@ -57,6 +57,7 @@ namespace TestOverlay {
         int       pass = 0, fail = 0, nChecks = 0;
         CheckRow  checks[kChecks] = {};
         char      summary[128] = {}, failLine[200] = {};
+        char      game[48] = {};             // game state (engine/GameState.hpp Summary): "InMap de_nuke"
         // world
         bool      bot = false;
         Vector3   botOrigin{};
@@ -203,9 +204,10 @@ namespace TestOverlay {
             // step + elapsed, overall progress
             float elapsed = s.done ? s.secs : (float)(now - s.runStart) / 1000.f;
             if (s.done) snprintf(buf, sizeof(buf), "Finished");
+            else if (!s.steps) snprintf(buf, sizeof(buf), "%s", s.stepName);   // waiting for a map (no run yet)
             else snprintf(buf, sizeof(buf), "Step %d/%d  %s", s.step + 1, s.steps, s.stepName);
             ImGui::TextColored(Col::Text, "%s", buf);
-            if (!s.done) {
+            if (!s.done && s.steps) {
                 char t[48];
                 float stepS = (float)(now - s.stepStart) / 1000.f;
                 if (s.stepTimeout) snprintf(t, sizeof(t), "%.1f / %.0f s", stepS, s.stepTimeout / 1000.f);
@@ -310,6 +312,7 @@ namespace TestOverlay {
                 snprintf(buf, sizeof(buf), "F8  hide        closes in %llu s", (unsigned long long)left);
             } else snprintf(buf, sizeof(buf), "F8  hide        F7  abort");
             ImGui::TextColored(Col::Grey, "%s", buf);
+            if (s.game[0]) RightText(right, Col::Grey, s.game);
             ImGui::PopFont();
             ImGui::PopFont();
         }

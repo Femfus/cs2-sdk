@@ -405,6 +405,15 @@ namespace Tests { namespace Script {
         else if (m == "view_pitch") v = ViewAngles(r.client).x;
         else if (m == "view_yaw") v = ViewAngles(r.client).y;
         else if (m == "console_ok") v = Console::Ok() ? 1.0 : 0.0;
+        // game state (engine/GameState.hpp): 0 MainMenu, 1 Loading, 2 InMap, 3 NoTicks
+        else if (m == "game_state") v = (double)GameState::Get();
+        else if (m == "in_map") v = GameState::IsInMap() ? 1.0 : 0.0;
+        else if (m == "connected") v = GameState::Connected() ? 1.0 : 0.0;
+        else if (m == "signon") v = GameState::Signon();
+        else if (m == "state_engine_ok") v = GameState::EngineOk() ? 1.0 : 0.0;
+        else if (m == "menu_ui_open") v = GameState::MenuUiOpen() ? 1.0 : 0.0;
+        else if (m == "tick_age_ms") { ULONGLONG a = GameState::TickAgeMs(); v = a == ~0ull ? -1.0 : (double)a; }
+        else if (m.compare(0, 4, "map.") == 0) v = GameState::MapIs(m.c_str() + 4) ? 1.0 : 0.0;   // map.de_nuke: 1 on that map
         else if (m == "trace_ok") v = Trace::Ok() ? 1.0 : 0.0;
         else if (m == "aimpunch_ok") { Vector3 p{}; v = r.local && AimPunch::Get(r.local, p) ? 1.0 : 0.0; }
         else if (m == "hitcounter") v = ShotLog::HitCounter(r.local);
@@ -771,7 +780,14 @@ namespace Tests { namespace Script {
         int iv = 0;
         switch (in.v) {
         case VMap:
-            if (r.First()) { r.Cmd("map %s", a[1].c_str()); S.mapAt = now; return Wait; }
+            if (r.First()) {
+                // already there (e.g. the harness loaded it before the run): no reload
+                if (GameState::IsInMap() && GameState::MapIs(a[1].c_str()) && r.local && IsAlive(r.local)) {
+                    r.Out("map %s: already loaded", a[1].c_str());
+                    return Next;
+                }
+                r.Cmd("map %s", a[1].c_str()); S.mapAt = now; return Wait;
+            }
             if (now - S.mapAt < 8000 || !r.local || !IsAlive(r.local)) return Wait;
             S.mapAt = 0;
             return Next;

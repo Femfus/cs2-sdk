@@ -1,0 +1,15 @@
+# The game-state tracker (engine/GameState.hpp) during a run: in a map, connected, ticking, on
+# de_nuke. Run from anywhere, the main menu too: the harness loads de_nuke first (the "map"
+# line below; it does not reload when de_nuke is already up).
+# Run: python tests/run.py scripts/gamestate.txt
+map de_nuke
+case state game state during a run
+expect state_engine_ok == 1
+expect game_state == 2
+expect in_map == 1
+expect connected == 1
+expect signon == 6
+expect tick_age_ms >= 0
+expect tick_age_ms < 500
+expect map.de_nuke == 1
+expect map.de_dust2 == 0

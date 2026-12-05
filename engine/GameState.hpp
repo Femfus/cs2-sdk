@@ -1,0 +1,252 @@
+#pragma once
+#include <Windows.h>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "../debug/Log.hpp"
+#include "../memory/Memory.hpp"
+#include "../memory/Pattern.hpp"
+
+// Where the game is: main menu, loading a map, in a map. Readable from any thread (atomics,
+// the map name under a short SRW lock).
+//
+// Fed by:
+//   - Update(): the render thread (Present, hooks/Hooks.hpp Frame), at most every 100 ms; it
+//     reads the engine and works out the state. Present runs at the main menu too.
+//   - OnTick(): CreateMove (game thread), every call: the last tick time and whether the
+//     local controller exists.
+//   - SetGameRelMouse(): hkSetRelMouse, what the game wants the mouse to be (relative = it
+//     looks with the mouse; off = a game UI with a cursor is up).
+//
+// Engine (engine2.dll "Source2EngineToClient001", checked on build 2000951; slots verified
+// at load by their code, fails closed with one log line: then only the tick-based part):
+//   slot 39 IsInGame:    mov rax,[rip+cl]; test rax,rax; jz; cmp byte [rax+X],0; jnz;
+//                        cmp dword [rax+signon],6; jl; mov al,1; ret
+//   slot 40 IsConnected: mov rax,[rip+cl]; test rax,rax; jz; cmp dword [rax+signon],2; setge al; ret
+//     -> the client state global and the signon state offset are taken from slot 40 (and
+//        must agree with slot 39): signon 0 none, 1 challenge, 2 connected, 3 new, 4
+//        prespawn, 5 spawn, 6 full (in game), 7 changelevel.
+//   slots 91 / 92: mov rcx,[rip+name]; lea rax,[rip+""]; test rcx,rcx; cmovnz rax,rcx; ret
+//     -> the level name (two strings; the short name is taken from whichever is set:
+//        directory and extension stripped).
+//
+// States:
+//   MainMenu  not connected (signon 0); with no engine: no ticks or no local controller.
+//             Covers the main menu, its lobby / inventory / loadout screens: they can't be
+//             told apart from here (they are Panorama pages of the same menu).
+//   Loading   connecting / loading a map / changelevel (signon 1..5, 7), or signon 6 but no
+//             local controller yet.
+//   InMap     in game (IsInGame), local controller present and CreateMove ticked within 1.5 s.
+//   NoTicks   in game, but no CreateMove tick for 1.5 s (game paused or stuck).
+// menu_ui_open (MenuUiOpen): in a map, the game has freed the mouse (relative mouse mode off:
+// pause menu, buy menu, inventory / loadout overlay, scoreboard with the mouse...). Our own
+// menu does not count (hkSetRelMouse tracks what the game wants). Unknown until the game first
+// changes the mouse mode after injection (assumed relative = no UI).
+namespace GameState {
+
+    enum State : int { MainMenu = 0, Loading = 1, InMap = 2, NoTicks = 3 };
+    inline const char* Name(int s) {
+        switch (s) { case MainMenu: return "MainMenu"; case Loading: return "Loading";
+                     case InMap: return "InMap"; case NoTicks: return "NoTicks"; default: return "?"; }
+    }
+    constexpr ULONGLONG kTickFreshMs = 1500;
+
+    // ---- engine ----
+    inline bool      g_engineOk   = false;
+    inline uintptr_t g_clGlobal   = 0;      // address of the client-state pointer
+    inline int32_t   g_signonOff  = 0;
+    using tBoolFn = bool(__fastcall*)(void*);
+    using tStrFn  = const char*(__fastcall*)(void*);
+    inline void*     g_engine     = nullptr;
+    inline tBoolFn   g_isInGame   = nullptr;
+    inline tStrFn    g_levelName[2] = {};
+
+    // ---- published state ----
+    inline std::atomic<int>       g_state{ MainMenu };
+    inline std::atomic<int>       g_signon{ -1 };
+    inline std::atomic<bool>      g_inGame{ false };
+    inline std::atomic<ULONGLONG> g_lastTickMs{ 0 };
+    inline std::atomic<bool>      g_tickCtrl{ false };       // the last tick had a local controller
+    inline std::atomic<bool>      g_gameRel{ true };         // the game wants relative mouse
+    inline std::atomic<ULONGLONG> g_sinceMs{ 0 };            // when the state last changed
+    inline SRWLOCK                g_mapLock = SRWLOCK_INIT;
+    inline char                   g_map[64] = {};            // short level name, "" when none
+    // threads (logged once: console commands at the menu go through the window thread)
+    inline std::atomic<DWORD>     g_tidTick{ 0 }, g_tidWnd{ 0 }, g_tidPresent{ 0 };
+
+    namespace detail {
+        // bytes at p match pattern (0x100 = any)
+        inline bool Match(uintptr_t p, const int* pat, size_t n) {
+            for (size_t i = 0; i < n; ++i) {
+                if (pat[i] == 0x100) continue;
+                if (Read<uint8_t>(p + i) != (uint8_t)pat[i]) return false;
+            }
+            return true;
+        }
+        inline uintptr_t Rip(uintptr_t insn, int dispAt, int len) { return insn + len + Read<int32_t>(insn + dispAt); }
+
+        inline bool SafeBool(tBoolFn fn, void* self, bool& out) {
+            __try { out = fn(self); return true; }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        inline bool SafeStr(tStrFn fn, void* self, char* out, size_t n) {
+            __try {
+                const char* s = fn(self);
+                size_t i = 0;
+                if (s) for (; i + 1 < n && s[i]; ++i) out[i] = s[i];
+                out[i] = 0;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; return false; }
+        }
+        // "maps/de_nuke.vpk" -> "de_nuke"
+        inline void ShortName(const char* in, char* out, size_t n) {
+            const char* b = in;
+            for (const char* p = in; *p; ++p) if (*p == '/' || *p == '\\') b = p + 1;
+            size_t i = 0;
+            for (; i + 1 < n && b[i] && b[i] != '.'; ++i) out[i] = b[i];
+            out[i] = 0;
+        }
+    }
+
+    // Once at load (hooks/Hooks.hpp Init).
+    inline bool Resolve() {
+        using namespace detail;
+        g_engineOk = false;
+        HMODULE eng = GetModuleHandleA("engine2.dll");
+        auto ci = eng ? reinterpret_cast<void*(__cdecl*)(const char*, int*)>(GetProcAddress(eng, "CreateInterface")) : nullptr;
+        void* e = ci ? ci("Source2EngineToClient001", nullptr) : nullptr;
+        uintptr_t vt = e ? Read<uintptr_t>((uintptr_t)e) : 0;
+        if (!vt) { Log::Warn("[state] Source2EngineToClient001 not found: game state from ticks only (no Loading / map name)"); return false; }
+        uintptr_t fIn = Read<uintptr_t>(vt + 39 * 8), fConn = Read<uintptr_t>(vt + 40 * 8);
+        uintptr_t fN[2] = { Read<uintptr_t>(vt + 91 * 8), Read<uintptr_t>(vt + 92 * 8) };
+        static const int kConn[] = { 0x48, 0x8B, 0x05, 0x100, 0x100, 0x100, 0x100, 0x48, 0x85, 0xC0, 0x74, 0x100,
+                                     0x83, 0xB8, 0x100, 0x100, 0x100, 0x100, 0x02, 0x0F, 0x9D, 0xC0, 0xC3 };
+        static const int kIn[]   = { 0x48, 0x8B, 0x05, 0x100, 0x100, 0x100, 0x100, 0x48, 0x85, 0xC0, 0x74, 0x100,
+                                     0x80, 0xB8, 0x100, 0x100, 0x100, 0x100, 0x00, 0x75, 0x100,
+                                     0x83, 0xB8, 0x100, 0x100, 0x100, 0x100, 0x06, 0x7C, 0x100, 0xB0, 0x01, 0xC3 };
+        static const int kName[] = { 0x48, 0x8B, 0x0D, 0x100, 0x100, 0x100, 0x100, 0x48, 0x8D, 0x05, 0x100, 0x100, 0x100, 0x100,
+                                     0x48, 0x85, 0xC9, 0x48, 0x0F, 0x45, 0xC1, 0xC3 };
+        bool code = Pattern::InCode("engine2.dll", fIn) && Pattern::InCode("engine2.dll", fConn) &&
+                    Pattern::InCode("engine2.dll", fN[0]) && Pattern::InCode("engine2.dll", fN[1]);
+        if (!code || !Match(fConn, kConn, sizeof(kConn) / sizeof(int)) || !Match(fIn, kIn, sizeof(kIn) / sizeof(int)) ||
+            !Match(fN[0], kName, sizeof(kName) / sizeof(int)) || !Match(fN[1], kName, sizeof(kName) / sizeof(int))) {
+            Log::Warn("[state] engine vtable slots 39/40/91/92 changed (IsInGame / IsConnected / level name): game state from ticks only");
+            return false;
+        }
+        uintptr_t cl = Rip(fConn, 3, 7), cl2 = Rip(fIn, 3, 7);
+        int32_t off = Read<int32_t>(fConn + 14), off2 = Read<int32_t>(fIn + 23);
+        if (cl != cl2 || off != off2 || off <= 0 || off > 0x10000) {
+            Log::Warn("[state] IsInGame / IsConnected disagree (client state %p/%p, signon +0x%X/+0x%X): game state from ticks only",
+                      (void*)cl, (void*)cl2, off, off2);
+            return false;
+        }
+        g_engine = e; g_clGlobal = cl; g_signonOff = off;
+        g_isInGame = reinterpret_cast<tBoolFn>(fIn);
+        g_levelName[0] = reinterpret_cast<tStrFn>(fN[0]);
+        g_levelName[1] = reinterpret_cast<tStrFn>(fN[1]);
+        g_engineOk = true;
+        Log::Ok("[state] engine: IsInGame engine2+0x%llX, signon at [engine2+0x%llX]+0x%X, level name slots 91/92",
+                (unsigned long long)(fIn - (uintptr_t)eng), (unsigned long long)(cl - (uintptr_t)eng), off);
+        return true;
+    }
+
+    inline bool EngineOk() { return g_engineOk; }
+
+    // CreateMove, every call (game thread).
+    inline void OnTick(bool haveController) {
+        g_lastTickMs.store(GetTickCount64(), std::memory_order_relaxed);
+        g_tickCtrl.store(haveController, std::memory_order_relaxed);
+        if (!g_tidTick.load(std::memory_order_relaxed)) g_tidTick = GetCurrentThreadId();
+    }
+    inline void SetGameRelMouse(bool rel) { g_gameRel.store(rel, std::memory_order_relaxed); }
+    inline void NoteWndThread()     { if (!g_tidWnd.load(std::memory_order_relaxed)) g_tidWnd = GetCurrentThreadId(); }
+    inline void NotePresentThread() { if (!g_tidPresent.load(std::memory_order_relaxed)) g_tidPresent = GetCurrentThreadId(); }
+
+    inline State Get()       { return (State)g_state.load(std::memory_order_relaxed); }
+    inline bool  IsInMap()   { return Get() == InMap; }
+    inline int   Signon()    { return g_signon.load(std::memory_order_relaxed); }
+    inline bool  Connected() { return Signon() >= 2; }
+    inline ULONGLONG TickAgeMs() {
+        ULONGLONG t = g_lastTickMs.load(std::memory_order_relaxed);
+        return t ? GetTickCount64() - t : ~0ull;
+    }
+    inline bool  MenuUiOpen() { return Get() != InMap || !g_gameRel.load(std::memory_order_relaxed); }
+    inline void  Map(char* out, size_t n) {
+        AcquireSRWLockShared(&g_mapLock);
+        snprintf(out, n, "%s", g_map);
+        ReleaseSRWLockShared(&g_mapLock);
+    }
+    inline bool  MapIs(const char* name) {
+        char m[64]; Map(m, sizeof(m));
+        char s[64]; detail::ShortName(name ? name : "", s, sizeof(s));
+        return m[0] && !_stricmp(m, s);
+    }
+    // "InMap de_nuke" / "MainMenu" / "Loading de_nuke (signon 3)"
+    inline void Summary(char* out, size_t n) {
+        char m[64]; Map(m, sizeof(m));
+        State s = Get();
+        int so = Signon();
+        if (s == Loading && so >= 0) snprintf(out, n, "%s%s%s (signon %d)", Name(s), m[0] ? " " : "", m, so);
+        else snprintf(out, n, "%s%s%s", Name(s), m[0] ? " " : "", m);
+    }
+
+    // Present (render thread), every frame; does its work at most every 100 ms.
+    inline void Update() {
+        static ULONGLONG s_last = 0;
+        ULONGLONG now = GetTickCount64();
+        if (now - s_last < 100) return;
+        s_last = now;
+
+        int signon = -1;
+        bool inGame = false;
+        char full[128] = {}, shortName[64] = {};
+        if (g_engineOk) {
+            uintptr_t cl = Read<uintptr_t>(g_clGlobal);
+            signon = cl ? Read<int32_t>(cl + g_signonOff) : 0;
+            if (!detail::SafeBool(g_isInGame, g_engine, inGame)) {
+                g_engineOk = false;
+                Log::Error("[state] IsInGame faulted: game state from ticks only");
+            }
+            if (g_engineOk && signon >= 2) {
+                for (tStrFn fn : g_levelName) {
+                    if (!detail::SafeStr(fn, g_engine, full, sizeof(full))) { full[0] = 0; continue; }
+                    if (full[0]) break;
+                }
+                detail::ShortName(full, shortName, sizeof(shortName));
+            }
+        }
+        bool ticking = TickAgeMs() < kTickFreshMs;
+        bool ctrl = g_tickCtrl.load(std::memory_order_relaxed);
+        State s;
+        if (g_engineOk) {
+            if (signon <= 0) s = MainMenu;
+            else if (signon < 6 || signon > 6 || !inGame) s = Loading;
+            else if (!ticking) s = NoTicks;
+            else s = ctrl ? InMap : Loading;
+        } else {
+            s = ticking && ctrl ? InMap : MainMenu;
+        }
+        g_signon = signon;
+        g_inGame = inGame;
+        AcquireSRWLockExclusive(&g_mapLock);
+        bool mapChanged = strcmp(g_map, shortName) != 0;
+        if (mapChanged) snprintf(g_map, sizeof(g_map), "%s", shortName);
+        ReleaseSRWLockExclusive(&g_mapLock);
+        State old = (State)g_state.exchange(s);
+        if (old != s || mapChanged) {
+            ULONGLONG since = g_sinceMs.exchange(now);
+            Log::Info("[state] %s -> %s  map=%s signon=%d in_game=%d tick_age=%lldms (%.1f s in %s)",
+                      Name(old), Name(s), shortName[0] ? shortName : "-", signon, (int)inGame,
+                      ticking ? (long long)TickAgeMs() : -1LL, since ? (now - since) / 1000.0 : 0.0, Name(old));
+        }
+        static bool s_tidLogged = false;
+        if (!s_tidLogged && g_tidTick.load() && g_tidWnd.load() && g_tidPresent.load()) {
+            s_tidLogged = true;
+            Log::Info("[state] threads: createmove=%lu window(wndproc)=%lu present=%lu%s", g_tidTick.load(), g_tidWnd.load(),
+                      g_tidPresent.load(), g_tidTick.load() == g_tidWnd.load() ? " (console commands at the menu: window thread = game thread)"
+                                                                                : " (WARNING: window thread is not the game thread)");
+        }
+    }
+}
