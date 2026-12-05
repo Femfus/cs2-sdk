@@ -31,10 +31,12 @@ edit -> cmake --build build -> python tests/run.py <scenario> [key=value ...]
    eject it with INSERT (exit code 3);
 3. writes the request to the trigger file, prints the run's `[test]` lines as they come
    and exits when the `DONE` line appears: 0 = every check passed, 1 = a check failed,
-   4 = timeout.
+   4 = timeout, 5 = no check failed but a case ended as `ENV` (an environment problem, see
+   "Open arena").
 
 Several runs in one call print one summary at the end (exit code: 4 if one timed out, else
-1 if a check failed, else 0): `python tests/run.py smoke rage_quick scripts/cond.txt`.
+1 if a check failed, else 5 if a case was ENV, else 0; the summary has a `PASS` / `FAIL` /
+`ENV` label and the env count per run): `python tests/run.py smoke rage_quick scripts/cond.txt`.
 `key=value` before the first name goes to every run, after a name to that run; a run's own
 key wins over a global one (`run.py shots=10 scripts/a.txt scripts/b.txt shots=30`: a gets
 10, b 30). The DLL also takes the last of equal keys (`Run::Param`, script variables,
@@ -70,7 +72,9 @@ it goes down or up: `UserCmd::Cmd::SetHeld`).
 
 - Every line goes to the debug console and `%APPDATA%\MollySDK\log.txt` with a `[test]` tag.
 - Each run writes `%APPDATA%\MollySDK\tests\results\<scenario>-<yyyymmdd-hhmmss>.txt`.
-- The last line of a run is always `DONE <scenario> pass=N fail=M result=<file>`.
+- The last line of a run is always `DONE <scenario> pass=N fail=M env=K result=<file>` (`env`:
+  cases given up for environment reasons, or 1 when the run itself had to stop for one; see
+  "Open arena". Never counted as passed).
 - `%APPDATA%\MollySDK\tests\loaded.txt` exists while a build with tests is injected
   (pid + build time); it is deleted when the unload starts. `tests\unloaded.txt`
   (`pid=`, `result=ok`, or `stuck` when the unload gave up and the copy stays loaded) is
@@ -430,7 +434,8 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `jump` / `jump on [ticks]` / `jump off` | one jump / a fresh jump every N ticks (default 48) |
 | `strafe on [ticks]\|off` / `strafe <seconds> [ticks]` | A / D alternating, N ticks a side (default 32) |
 | `circle on\|off\|<seconds>` | strafing left around the bot, facing it |
-| `leash <units>` | while a movement condition is on, the player is put back on the spot when farther (default 300, 0 = off) |
+| `leash <units>` | while a movement condition is on, the player is put back on the spot when farther (default 300, 0 = off; the arena's own leash replaces it while the arena is on) |
+| `arena [radius] [reach]` / `arena off` | the player on an open, flat, wall-free floor with `radius` units clear all around (default 600) and `reach` along its most open direction (default: the farthest `place bot` + 64); the view turned along that direction, `place bot` puts the bot along it. On until `arena off` (back to the script's spot) or `spot`. See "Open arena" |
 | `wait <seconds>` / `wait <N>t` / `wait still [max s]` | time / ticks / until standing still 0.3 s |
 | `fire <shots> [timeout s]` | ragebot on until that many shots fired and resolved (bot put back if it leaves its place; walking bot: shoots while it walks). With a timeout the step just ends there (no fail) |
 | `case <name> [description]` | starts a case: its own stats from here, the overlay's case panel; the run ends with a table of all cases |
@@ -465,6 +470,65 @@ Prediction + server truth (below): `agree`, `disagree`, `predicted`, `predicted_
 > 64 u, measured by ShotLog), `seed_held`, `self_tp_waits` (presses held because the local
 player itself teleported, until its speed moves as predicted), and
 `misses.<nofire|seed|accuracy|eye|lagcomp_time|pose_angle|pose_position|pose_anim|predicted|hitbox>`.
+Open arena: `arena_on`, `arena_ok` (on and found with the radius asked for), `arena_clear` (its smallest
+clearance), `arena_reach` (along its open direction), `arena_resets` (re-centres in the case),
+`env_retries` (environment retries in the run so far).
+
+### Open arena and environment failures (`arena`, `tests/Arena.hpp`)
+
+Movement cases used to run on a pinned spot (de_nuke Outside: 1,767 units clear ahead, but only
+150-240 to the sides), and the player ran into walls: failures that said nothing about the SDK.
+`arena` puts the player where nothing but the feature can go wrong, and tells the rest apart.
+
+How the spot is chosen (each time `arena` runs; a search takes ~1 spot per tick, 3 ms a tick):
+
+1. Candidates: the spot that passed last on this map (session cache) and the map's list in
+   `tests/Arena.hpp` `kCands` (de_nuke: the rage spot and 400 / 800 units along its line; de_dust2 and
+   de_mirage: rough positions from memory, unverified). None is trusted: each is checked with the
+   engine's traces (below) every time.
+2. Without one that passes, a search: rings 320 units apart out to 2,560 around the player, the
+   script's spot and the candidates, each point traced from 700 units above (roofs: "on top of the
+   map") and from near the seed's height. The spot with the largest clearance wins (it stops early at
+   one as open as the check can see). Under half the radius anywhere: ENV "no open area".
+3. The check (`Arena::Evaluate`, geometry only: the bullet mask without players / hitboxes, plus the
+   camera mask with 0x10, taken to be player clip, so invisible clip walls around roofs count;
+   `arena_clip=0`: bullets only): a floor (a 32-unit box traced down), flat (4 rays at 24 units within
+   12: normal z > ~0.9), 150 units free above the head, then in 16 directions the first wall (boxes
+   at foot height 20-48, above step height, and head height 44-72) and the first floor gap / step /
+   rise over 48 (probes every 96 units). Clearance = the smallest of the 16; the view yaw = the most
+   open direction.
+4. After the teleport (`setpos` / `setang`, `sv_cheats 1` is sent): standing there 8 ticks, then 1 s
+   (the first time per spot and session; 0.25 s after) without damage, a fall or sliding off.
+   Otherwise the spot is never used again this session and the next is taken (4 rejects: ENV).
+   Trigger_hurt / out-of-bounds volumes are not traced: this watch is what catches them.
+
+The line: `[test] arena: de_nuke (x y z) clear=NNN u, yaw Y with NNN u (wanted R, reach N), from the
+candidate|cache|search, N spot(s) checked` (`WARNING ... arena_ok 0` when only 0.5-1 x the radius was
+found: it is used, the leash just re-centres more). `verbose=1` prints every candidate.
+
+Leash (while a movement condition is on): when the player gets within 150 units (0.4 x on small
+arenas) of the cleared edge in its direction from the centre, or a box trace along the velocity
+finds geometry within 100 + 0.15 x speed units, it is put back half the clearance behind the centre
+(opposite its heading), at the same height above the floor, view and keys unchanged. The next 6 ticks
+are left out of the per-tick samples and the jump chain is cut (no jump gain / grounded run across
+it); `arena_resets` counts them, `[test] arena: re-centred (...)` logs them.
+
+Environment problems, checked every tick while the arena is on in a case (not for 16 ticks after a
+teleport): world damage or death, a fall below the arena floor, a wall (speed halved in a tick with
+geometry within 32 units ahead), stuck (move keys held on the ground, ragebot off, no movement for 1 s),
+the placed bot's head hidden by geometry for 1.5 s while the ragebot runs, a bot that `place` can't
+put down in 6 s, more than `arena_maxresets` (25) re-centres in a case, and `arena` finding no spot.
+Each logs `[ENV] <case>: <reason>`; the case starts again in the arena with its checks so far
+dropped (up to `envretries=N`, default 2); after that it is reported `ENV`: no checks, `ENV` in the
+case table, `env=1` in the DONE line, run.py exit code 5. Its remaining `set` / `cmd` / `leash` /
+`botmove` / `mimic` / condition on-off lines still run, so the next case starts as the script meant.
+Outside a case the run stops as ENV. Feature metrics that are wrong stay `FAIL`, never retried.
+
+Used by the movement cases of `strafe.txt`, `velgraph.txt` (900 around, 1,600 along the view),
+`fixes.txt` (`spares_*`, 600), `cond.txt`, `rage_jump.txt`, `rage_runshoot.txt` (300 around, the bot
+`$dist` + 64 along it; `arena off` before their standing / bot cases), and `arena.txt` (the arena
+itself: placed with `arena_clear >= radius`, then 3 s of W + bhop + auto-strafe with few re-centres
+and no retry). The wallbang scripts (`aw_*.txt`) keep their walls: no arena there.
 
 ### Server truth and exact prediction (`truth.txt`)
 
@@ -526,7 +590,14 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
   (takeoff speed - the previous takeoff speed), `takeoff_speed_last`, `ground_ticks_max` / `_avg`
   (grounded ticks before each takeoff but the first); counters: `gate_fail` (commands failing the local
   copy of the server's step check), `strafe_starved` (no step object for the plan), `strafe_yields`
-  (ragebot movement / attack ticks); -1 / -9999 = no such tick / jump;
+  (ragebot movement / attack ticks); -1 / -9999 = no such tick / jump; the step-object pool
+  (`Movement::g_strafePool` / `g_strafeCapped`): `strafe_pool_capped` (strafed ticks with fewer segments
+  than wanted because the slot had too few spare step objects: the strafer never allocates, and an
+  unfocused run with only W / jump steps keeps the pool at 1-4), `strafe_free_ticks` (not capped),
+  `strafe_uncapped_short` (not capped, yet fewer segments than wanted: a planning failure),
+  `strafe_segs_min_free`, `strafe_pool_unused` (fewer segments than min(spare objects, wanted)),
+  `strafe_pool_min` / `_avg` / `_max`; each strafing case prints a `strafe:` line with them and a
+  histogram of spare objects per tick;
 - ragebot counters since the case started: `tick_held` (takeoff / landing ticks held), `air_held`,
   `fallbacks`, `air_stop_ticks`, `slow_ticks`; `model_err_max` / `_avg` / `_n` (`Ragebot::g_acc.modelErr`);
   slow walk `slow_speed_max` / `slow_speed_ticks` (speed after 10+ ticks of the slow plan in a row),
@@ -561,7 +632,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `rage_jump.txt` | shot-tick model error standing / running / jumping; AK / Deagle / AWP jumping: no air shot, no press on takeoff / landing (held: `tick_held`); scoped SSG jumping / bhop / hc 0: air shots in the apex window, predicted and real speed under 0.34 x max; slow walk; BetterPoint fallback at 1500 | model error 0 (8e-8 jumping); AK / Deagle / AWP 0 presses in 20 s, ~50 takeoff / landing holds |
 | `rage_runshoot.txt` | running / strafing / walking AK (Quick, Full) and Deagle: every press judged and every shot under 0.34 x max, binomial floors | |
 | `rage_targets.txt` | standing / crouching / walking bot (bots can't jump from the console) | |
-| `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (>= 2 segments, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
+| `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (no fewer than 8 segments on a tick the step pool did not cap, >= 1.5 on average, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
 

@@ -1,0 +1,39 @@
+# The open arena itself (tests/Arena.hpp, tests/Script.hpp "arena"; README "Open arena"): on the map
+# that is loaded (de_nuke / de_dust2 / de_mirage have candidates, any other map is searched), the
+# player is put on a flat open floor with $radius units clear all around, checked with the engine's
+# traces and 1 s of standing there (no damage, no fall). Then $secs s of W + bhop + directional
+# auto-strafe (knife) in it: the leash re-centres near the edge / a wall (arena_resets, the ticks
+# around it left out), and nothing may go wrong for environment reasons (env_retries == 0; an ENV
+# case would show as env=1 in the DONE line).
+#   place: arena_on / arena_ok 1, arena_clear >= $radius, standing on the ground
+#   move:  >= 2 jumps, strafed >= 100 ticks, at most $maxresets re-centres, no retry
+# Run: python tests/run.py scripts/arena.txt [radius=600 secs=3 maxresets=4 verbose=1 (every candidate)]
+param radius 600
+param secs 3
+param maxresets 4
+leash 0
+set aa_enabled 0
+case place the arena on this map ($radius units)
+arena $radius
+wait 0.3
+expect arena_on == 1
+expect arena_ok == 1
+expect arena_clear >= $radius
+expect grounded == 1
+expect env_retries == 0
+case move W + bhop + directional auto-strafe for $secs s in the arena
+arena $radius
+weapon knife
+set strafe_mode 1
+move w
+bhop on
+wait 60t
+mark
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect jumps >= 2
+expect strafe_ticks >= 100
+expect arena_resets <= $maxresets
+expect env_retries == 0

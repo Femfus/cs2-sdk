@@ -324,6 +324,13 @@ namespace Movement {
     inline float         g_strafePredSpeed = 0.f;// predicted speed after g_strafeApplied
     inline float         g_strafeModelErr = 0.f; // |predicted - read| speed of the last strafed tick
     inline volatile LONG g_strafeTicks = 0, g_strafeYields = 0, g_strafeStarved = 0, g_strafeGateFails = 0;
+    // pool-capped: ticks whose plan has fewer segments than wanted because the command slot
+    // had too few spare step objects (the strafer never allocates: the game sizes the pool from
+    // its own steps, so an unfocused test run with only W / jump steps keeps it at 1-4)
+    inline volatile LONG g_strafePoolCapped = 0;
+    inline int           g_strafePool   = 0;     // spare objects for the last applied plan (freeAfter)
+    inline int           g_strafeWant   = 0;     // segments it wanted then
+    inline bool          g_strafeCapped = false; // the last applied plan was pool-capped
 
     inline float NormDeg(float a) {
         if (!std::isfinite(a)) return 0.f;
@@ -471,6 +478,11 @@ namespace Movement {
         if (n > kStrafeMaxTotal - keptAfter) n = kStrafeMaxTotal - keptAfter;
         if (n > UserCmd::kMaxYawSegs) n = UserCmd::kMaxYawSegs;
         if (n < 1) { g_strafeWhy = "no steps"; StrafeSkip(ctx.tick, g_strafeStarved); return; }
+        // the most segments the step limits allow without the spare-object limit
+        int nNoPool = want;
+        if (nNoPool > kStrafeMaxTotal - keptAfter) nNoPool = kStrafeMaxTotal - keptAfter;
+        if (nNoPool > UserCmd::kMaxYawSegs) nNoPool = UserCmd::kMaxYawSegs;
+        int nTried = n;
 
         float f = 0.f, l = 0.f, ang = 0.f;
         KeyDir(g_sKeys, f, l, ang);
@@ -489,7 +501,16 @@ namespace Movement {
 
         int total = 0;
         if (!cmd.GateOk(total)) InterlockedIncrement(&g_strafeGateFails);
-        if (g_strafeApplied != ctx.tick) InterlockedIncrement(&g_strafeTicks);
+        // pool-capped: fewer than the step limits allow, because of the spare objects (freeAfter
+        // under it, or a bigger plan did not fit the objects ApplyYawPlan found)
+        bool capped = p.n < nNoPool && (freeAfter < nNoPool || p.n < nTried);
+        if (g_strafeApplied != ctx.tick) {
+            InterlockedIncrement(&g_strafeTicks);
+            if (capped) InterlockedIncrement(&g_strafePoolCapped);
+        }
+        g_strafeCapped   = capped;
+        g_strafePool     = freeAfter;
+        g_strafeWant     = want;
         g_strafeApplied  = ctx.tick;
         g_strafeSegs     = p.n;
         g_strafeAdded    = added;

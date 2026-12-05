@@ -24,6 +24,7 @@
 #include <deque>
 #include <algorithm>
 #include "ScriptParse.hpp"
+#include "Arena.hpp"
 #include "../engine/Autowall.hpp"
 #include "../features/HitFx.hpp"
 #include "../features/PenCrosshair.hpp"
@@ -76,17 +77,27 @@ namespace Tests { namespace Script {
         long spCalls0 = 0, spObjs0 = 0, spStale0 = 0, spStaleCalls0 = 0;
         long simTicks0 = 0, simDead0 = 0, simDeadAtk0 = 0, simDeadSpd0 = 0, simDeaths0 = 0, simDeathsHeld0 = 0, simRespAtk0 = 0;
         int respawns = 0, respawnTp = 0, prevAlive = -1;
+        // open arena: re-centres in this case; env = given up for environment reasons (ENV, not FAIL)
+        int arenaResets = 0;
+        bool env = false;
         // auto-strafe (Movement::Strafe): sampled on the tick after a strafed tick, and per
         // jump (a takeoff: ground -> air, or straight out of the air when the bhop jumped at
         // a mid-tick landing: vz up by > 150 u/s in one tick)
         struct StrafeRun {
             int ticks = 0, segSum = 0, segMin = 99, stepsMax = 0;
+            // the step-object pool (Movement::g_strafePool / g_strafeCapped): segments on ticks the
+            // pool did not cap, spare objects per strafed tick, pool-capped ticks
+            int segMinFree = 99, freeTicks = 0, capped = 0, poolMin = 99, poolMax = 0, poolN = 0, poolSum = 0;
+            int poolHist[6] = {};           // 0, 1, 2, 3, 4, 5+ spare objects
+            int uncappedShort = 0;          // not pool-capped, yet fewer segments than wanted: a planning failure
+            int poolUnused = 0;             // fewer segments than min(spare objects, wanted)
             int dv2N = 0; double dv2Sum = 0.0; float dv2Min = 1e9f;
             int adirN = 0; double adirSum = 0.0; float adirMax = 0.f;
             float modelErrMax = 0.f;
             int jumps = 0, gainN = 0; double gainSum = 0.0; float gainMin = 1e9f, takeoffSp = 0.f;
             int groundRun = 0, groundN = 0, groundSum = 0, groundMax = 0;
             float prevSp = 0.f, prevVz = 0.f; bool havePrev = false;
+            bool chainBroken = false;       // an arena re-centre since the last takeoff: no gain / ground run across it
             long gate0 = 0, starved0 = 0, yields0 = 0;
             // velocity graph (features/VelocityGraph.hpp): its sample of the last tick vs the
             // speed read here then (the graph samples after the script in the same call)
@@ -148,6 +159,36 @@ namespace Tests { namespace Script {
         // wallspot: the wall found (place bot wall puts the bot behind it)
         bool haveWall = false;
         float wallEnter = 0.f, wallExit = 0.f, wallBot = 0.f;
+        // open arena ("arena"): the spot in use (rs.spot is set to it while on) and the running step
+        struct ArenaRun {
+            struct Pt { float x, y, zTop, drop; int src; };   // src 1 cache, 2 candidate, 3 search
+            std::vector<Pt> q;
+            size_t qi = 0;
+            int phase = 0;              // 0 queue, 1 checking spots, 2 teleport, 3 watch
+            bool searched = false;
+            float R = 600.f, reach = 0.f, horizon = 900.f;
+            Arena::Spot best;
+            float bestScore = -1.f;
+            int bestSrc = 0, evals = 0, rejects = 0, atTicks = 0, airTicks = 0, hp0 = 0, sentTick = -1000;
+            bool fullWatch = false;
+            ULONGLONG t0 = 0, tWatch = 0;
+            std::string map;
+        } ar;
+        Arena::Spot arena;
+        bool arenaOn = false, arenaOk = false, preArenaHave = false;
+        float arenaR = 0.f;
+        Spot preArenaSpot{};
+        int lastReset = -1000, excludeUntil = -1, quietUntil = -1;
+        // environment vs project failures: detectors (Sample) and the case's retries (EnvHandle)
+        std::string envWhy;                 // set by a detector: handled before the step runs
+        size_t caseStep = 0, caseChecks0 = 0;
+        int caseRetries = 0, envRetries = 0;
+        bool retrying = false;
+        std::vector<size_t> nextCaseStep;   // per runner step: the next "case" step (or "end")
+        int hpPrev = -1, stuckTicks = 0, hiddenChecks = 0;
+        float prevSpEnv = 0.f;
+        Vector3 prevVel{}, prevO{};
+        bool havePrevO = false;
     };
 
     // ---- case statistics ----
@@ -292,7 +333,32 @@ namespace Tests { namespace Script {
         return o;
     }
 
+    // The step-object pool and the open arena (apart: MSVC limits the length of an else-if chain).
+    inline bool MetricArenaPool(const State& S, const std::string& m, double& v) {
+        const CaseRun& c = S.cur;
+        // auto-strafe's step-object pool (features/Movement.hpp g_strafePool / g_strafeCapped)
+        if (m == "strafe_pool_capped") v = c.st.capped;
+        else if (m == "strafe_free_ticks") v = c.st.freeTicks;
+        else if (m == "strafe_uncapped_short") v = c.st.uncappedShort;
+        else if (m == "strafe_pool_unused") v = c.st.poolUnused;
+        else if (m == "strafe_segs_min_free") v = c.st.freeTicks ? c.st.segMinFree : -1.0;
+        else if (m == "strafe_pool_min") v = c.st.poolN ? c.st.poolMin : -1.0;
+        else if (m == "strafe_pool_max") v = c.st.poolN ? c.st.poolMax : -1.0;
+        else if (m == "strafe_pool_avg") v = c.st.poolN ? (double)c.st.poolSum / c.st.poolN : -1.0;
+        // open arena (tests/Arena.hpp): on / passed its check at the radius asked for, its smallest
+        // clearance and the one along its open direction, re-centres in this case, retries in this run
+        else if (m == "arena_on") v = S.arenaOn ? 1.0 : 0.0;
+        else if (m == "arena_ok") v = S.arenaOn && S.arenaOk ? 1.0 : 0.0;
+        else if (m == "arena_clear") v = S.arenaOn ? S.arena.clear : 0.0;
+        else if (m == "arena_reach") v = S.arenaOn ? S.arena.clearYaw : 0.0;
+        else if (m == "arena_resets") v = c.arenaResets;
+        else if (m == "env_retries") v = S.envRetries;
+        else return false;
+        return true;
+    }
+
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
+        if (MetricArenaPool(S, m, v)) return true;
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
         // autowall now
@@ -529,6 +595,10 @@ namespace Tests { namespace Script {
     inline std::string Summary(const State& S) {
         Stats x = Compute(S);
         char b[256];
+        if (S.cur.env) {   // given up for environment reasons: no numbers to compare
+            snprintf(b, sizeof(b), "%-15s ENV (environment, not a failure: see the [ENV] lines)", S.cur.name.substr(0, 15).c_str());
+            return b;
+        }
         snprintf(b, sizeof(b), "%-15s %5d %5d %5d %5.0f%% %6d %4d | %5d %5d %6d %6d %6d %4d | %7.0f %8.0f %4d",
                  S.cur.name.substr(0, 15).c_str(), x.presses, x.shots, x.hits, HitRate(x), x.nofire, x.air,
                  x.reasons[ShotLog::ROcclusion], x.reasons[ShotLog::RMoved], x.reasons[ShotLog::RRecoil],
@@ -593,24 +663,38 @@ namespace Tests { namespace Script {
                 r.Out("  press: speed %.1f predicted %.1f after %.1f (vmax %.0f) ground %d->%d airNext %d window %d (air term %.4f, vz after %.1f) hc %d fallback %d wall %d dmg %.1f found->press %d",
                       p.speed, p.pspeed, p.after, p.vmax, p.groundNow ? 1 : 0, p.groundAfter, p.airNext ? 1 : 0, p.window ? 1 : 0, p.pair, p.pvz, p.hc,
                       p.fallback ? 1 : 0, p.wall ? 1 : 0, p.dmg, p.toPress);
+        {   // auto-strafe: segments and the step-object pool (spare objects per strafed tick)
+            const CaseRun::StrafeRun& st = S.cur.st;
+            if (st.ticks > 0)
+                r.Out("  %s strafe: %d ticks, segs avg %.2f min %d (min %d on %d not pool-capped ticks), pool-capped %d, short when not capped %d, under the pool %d; spare objects min %d avg %.2f max %d (0:%d 1:%d 2:%d 3:%d 4:%d 5+:%d)",
+                      S.cur.name.c_str(), st.ticks, (double)st.segSum / st.ticks, st.segMin, st.freeTicks ? st.segMinFree : -1, st.freeTicks, st.capped, st.uncappedShort, st.poolUnused,
+                      st.poolMin, st.poolN ? (double)st.poolSum / st.poolN : 0.0, st.poolMax,
+                      st.poolHist[0], st.poolHist[1], st.poolHist[2], st.poolHist[3], st.poolHist[4], st.poolHist[5]);
+        }
         std::string line = Summary(S);
         S.table.push_back(line);
         r.Out("%s", line.c_str());
         std::string t = TruthSummary(S);
         if (!t.empty()) { S.table.push_back(t); r.Out("%s", t.c_str()); }
     }
-    inline void StartCase(Run& r, State& S, const std::string& name, const std::string& desc) {
-        CloseCase(r, S);
+    // A fresh case `idx` (its stats from now on). StartCase: the next case; a retry after an
+    // environment problem (EnvHandle) starts the same one again.
+    inline void InitCase(State& S, const std::string& name, const std::string& desc, int idx) {
         S.cur = CaseRun{};
         Baseline(S.cur);
         S.cur.name = name; S.cur.desc = desc;
-        S.cur.idx = S.nextCase++;
+        S.cur.idx = idx;
         S.cur.logStart = ShotLog::g_count;
         S.cur.tpHeld0 = Ragebot::g_tpHeld; S.cur.seedHeld0 = Ragebot::g_seedHeld;
         S.foundTick = -1; S.needAfter = false;
+        S.stuckTicks = S.hiddenChecks = 0;
         ShotLog::g_tag = S.cur.idx;
         int want = S.cur.idx < (int)S.caseWant.size() ? S.caseWant[S.cur.idx] : 0;
         TestOverlay::SetCase(S.cur.idx, S.prog.cases, name.c_str(), desc.c_str(), CondText(S).c_str(), want, S.cur.logStart);
+    }
+    inline void StartCase(Run& r, State& S, const std::string& name, const std::string& desc) {
+        CloseCase(r, S);
+        InitCase(S, name, desc, S.nextCase++);
         r.Out("---- case %d/%d %s%s%s", S.cur.idx + 1, S.prog.cases, name.c_str(), desc.empty() ? "" : ": ", desc.c_str());
     }
     inline void RefreshCase(State& S) {   // the overlay's condition text after it changed
@@ -630,19 +714,30 @@ namespace Tests { namespace Script {
         bool strafed = Movement::g_strafeApplied == r.tick - 1;
         if (gr) ++s.groundRun;
         if (takeoff) {
-            if (s.jumps > 0) {
+            if (s.jumps > 0 && !s.chainBroken) {
                 float g = sp - s.takeoffSp;
                 s.gainSum += g; s.gainMin = fminf(s.gainMin, g); ++s.gainN;
                 s.groundSum += s.groundRun; s.groundMax = s.groundRun > s.groundMax ? s.groundRun : s.groundMax; ++s.groundN;
             }
             s.takeoffSp = sp; ++s.jumps;
             s.groundRun = 0;
+            s.chainBroken = false;
         }
         if (strafed) {
             ++s.ticks;
             s.segSum += Movement::g_strafeSegs;
             if (Movement::g_strafeSegs < s.segMin) s.segMin = Movement::g_strafeSegs;
             if (Movement::g_strafeTotal > s.stepsMax) s.stepsMax = Movement::g_strafeTotal;
+            if (Movement::g_strafeCapped) ++s.capped;
+            else {
+                ++s.freeTicks;
+                if (Movement::g_strafeSegs < s.segMinFree) s.segMinFree = Movement::g_strafeSegs;
+                if (Movement::g_strafeSegs < Movement::g_strafeWant) ++s.uncappedShort;
+            }
+            int pool = Movement::g_strafePool < 0 ? 0 : Movement::g_strafePool;
+            if (Movement::g_strafeSegs < (pool < Movement::g_strafeWant ? pool : Movement::g_strafeWant)) ++s.poolUnused;
+            s.poolMin = pool < s.poolMin ? pool : s.poolMin; s.poolMax = pool > s.poolMax ? pool : s.poolMax;
+            s.poolSum += pool; ++s.poolN; ++s.poolHist[pool < 5 ? pool : 5];
             // a whole air tick (no landing / takeoff in it): its gain and the model's error
             if (airBefore && !gr && !takeoff && s.havePrev) {
                 float d = sp * sp - s.prevSp * s.prevSp;
@@ -738,6 +833,103 @@ namespace Tests { namespace Script {
         if (ThirdPerson::detail::g_leaving.load()) ++c.tpLeaving;
     }
 
+    // ---- open arena: leash (re-centre) and the environment detectors ----
+    // A case is guarded while the arena is on: what happens to the player there that is not the
+    // feature's doing (a wall, a fall, world damage, stuck, the bot hidden by geometry) is an
+    // environment problem: the case is retried (EnvHandle), never passed or failed on it.
+    inline bool Guarded(const State& S) { return S.arenaOn && S.cur.idx >= 0 && !S.cur.env; }
+    inline void EnvSet(State& S, const char* fmt, ...) {
+        if (!S.envWhy.empty()) return;            // the first reason of the tick wins
+        char b[320];
+        va_list a; va_start(a, fmt); vsnprintf(b, sizeof(b), fmt, a); va_end(a);
+        S.envWhy = b;
+    }
+
+    // Back into the arena: to the far side of the centre from where the player is heading (half
+    // the clearance behind it), at the same height above the floor (a jump goes on), the view
+    // and (with setpos) the speed kept. The next ticks are left out of the samples (Sample) and
+    // the jump chain is cut, so no gain / grounded run is measured across it.
+    inline void ArenaReset(Run& r, State& S, const Vector3& o, const Vector3& vel, float sp, const char* why, float ahead) {
+        const Arena::Spot& A = S.arena;
+        const float kDeg = 0.017453292f;
+        float dx, dy;
+        if (sp > 1.f) { dx = vel.x / sp; dy = vel.y / sp; }
+        else { float y = ViewAngles(r.client).y * kDeg; dx = cosf(y); dy = sinf(y); }
+        float back = 0.5f * Arena::ClearAt(A, atan2f(-dy, -dx) / kDeg);
+        float tx = A.x - dx * back, ty = A.y - dy * back;
+        float ft = Arena::FloorAt(r.local, tx, ty, A.z + 40.f, 120.f);
+        if (std::isnan(ft) || fabsf(ft - A.z) > Arena::kRise) { tx = A.x; ty = A.y; ft = A.z; }
+        float fh = Arena::FloorAt(r.local, o.x, o.y, o.z + 2.f, 400.f);
+        float above = std::isnan(fh) ? 0.f : fmaxf(0.f, o.z - fh);
+        Console::ExecF("setpos %.1f %.1f %.1f", tx, ty, ft + above + 1.f);
+        ++S.cur.arenaResets;
+        S.lastReset = S.leashTick = r.tick;
+        S.excludeUntil = r.tick + 6;              // the console line lands a tick or two later
+        S.quietUntil = r.tick + 16;
+        S.lastLeash = GetTickCount64();
+        if (ahead > 0.f) r.Out("arena: re-centred (%s, %.0f units, %.0f u/s) from (%.0f %.0f) to (%.0f %.0f)", why, ahead, sp, o.x, o.y, tx, ty);
+        else r.Out("arena: re-centred (%s, %.0f u/s) from (%.0f %.0f) to (%.0f %.0f)", why, sp, o.x, o.y, tx, ty);
+    }
+
+    inline void ArenaTick(Run& r, State& S, const Vector3& o, float sp, bool gr, bool moving) {
+        const Arena::Spot& A = S.arena;
+        const float kDeg = 0.017453292f;
+        Vector3 vel = Velocity(r.local);
+        int hp = Read<int32_t>(r.local + EO::m_iHealth);
+        bool quiet = r.tick <= S.quietUntil;
+        bool keys = (g_condKeys & UserCmd::kMoveKeys) || g_condStrafe || g_condCircle;
+        if (Guarded(S) && !quiet && S.envWhy.empty()) {
+            if (S.hpPrev > 0 && hp < S.hpPrev)
+                EnvSet(S, "took world damage (health %d -> %d) at (%.0f %.0f %.0f)", S.hpPrev, hp, o.x, o.y, o.z);
+            else if (o.z < A.z - 48.f)
+                EnvSet(S, "fell off the arena (z %.0f, its floor %.0f) at (%.0f %.0f)", o.z, A.z, o.x, o.y);
+            else if (moving && S.havePrevO && S.prevSpEnv >= 120.f && sp < 0.5f * S.prevSpEnv) {
+                // a speed collapse with geometry right ahead in the old direction: a wall
+                float ps = Speed2D(S.prevVel);
+                if (ps > 1.f) {
+                    Vector3 d(S.prevVel.x / ps, S.prevVel.y / ps, 0.f), c = o + Vector3(0.f, 0.f, 34.f);
+                    float f = Arena::Frac(r.local, c, c + d * 32.f, 14.f);
+                    if (f < 1.f) EnvSet(S, "blocked by a wall: speed %.0f -> %.0f u/s with geometry %.0f units ahead at (%.0f %.0f %.0f)",
+                                        S.prevSpEnv, sp, f * 32.f, o.x, o.y, o.z);
+                }
+            }
+            if (S.envWhy.empty()) {
+                // stuck: move keys held on the ground (not while the ragebot may stop us) without moving
+                if (keys && gr && !g_cfg.rage_enabled && S.havePrevO && Dist2D(o, S.prevO) < 0.15f) {
+                    if (++S.stuckTicks >= 64) EnvSet(S, "stuck: move keys held for 1 s without moving at (%.0f %.0f %.0f)", o.x, o.y, o.z);
+                } else S.stuckTicks = 0;
+            }
+            if (S.envWhy.empty() && S.placed && !S.botMoves && g_cfg.rage_enabled && (r.tick % 8) == 0) {
+                // the placed bot's head hidden by geometry while the ragebot runs
+                uintptr_t pawn = 0;
+                Vector3 eye = EyePos(r.local), p; int g = 0;
+                if (EnemySlot(r.local, pawn) && Dist2D(GetAbsOrigin(pawn), S.rs.target) < 32.f && BotPoint(pawn, eye, Ragebot::HbHead, p, g)) {
+                    bool vis = Visibility::PointVisible(r.local, eye, p, pawn);
+                    if (!vis && Trace::Ok()) {
+                        if (++S.hiddenChecks >= 12) EnvSet(S, "the bot's head hidden by geometry for 1.5 s (bot %.0f units away)", Dist2D(GetAbsOrigin(pawn), o));
+                    } else S.hiddenChecks = 0;
+                } else S.hiddenChecks = 0;
+            }
+            int maxResets = r.ParamI("arena_maxresets", 25);
+            if (S.envWhy.empty() && S.cur.arenaResets > maxResets)
+                EnvSet(S, "the arena re-centred the player %d times in this case (> %d): an obstacle its check missed?", S.cur.arenaResets, maxResets);
+        }
+        S.hpPrev = hp; S.prevSpEnv = sp; S.prevVel = vel; S.prevO = o; S.havePrevO = true;
+        // leash: near the edge of the cleared area, or geometry ahead in the move direction
+        if (moving && !S.needAfter && S.envWhy.empty() && r.tick - S.lastReset > 16) {
+            float rx = o.x - A.x, ry = o.y - A.y, dist = sqrtf(rx * rx + ry * ry);
+            float cl = Arena::ClearAt(A, atan2f(ry, rx) / kDeg);
+            float limit = cl - fminf(150.f, 0.4f * cl);
+            if (dist > 16.f && dist > limit) { ArenaReset(r, S, o, vel, sp, "edge", 0.f); return; }
+            if (sp > 50.f) {
+                Vector3 d(vel.x / sp, vel.y / sp, 0.f), c = o + Vector3(0.f, 0.f, 34.f);
+                float look = 100.f + sp * 0.15f;
+                float f = Arena::Frac(r.local, c, c + d * look, 14.f);
+                if (f < 1.f) ArenaReset(r, S, o, vel, sp, "wall ahead", fmaxf(1.f, f * look));
+            }
+        }
+    }
+
     // Once per tick, before the step: the case's samples, circle facing, leash.
     inline void Sample(Run& r, State& S) {
         if (r.tick == S.lastTick) return;
@@ -751,6 +943,7 @@ namespace Tests { namespace Script {
                 if (tp) ++S.cur.respawnTp;
                 Log::Info("[test] respawn at tick %d: self-teleport wait tick %d (%s)", r.tick, Ragebot::g_selfTpTick, tp ? "started" : "NOT started");
             }
+            if (S.cur.prevAlive == 1 && !alive && Guarded(S) && r.tick > S.quietUntil) EnvSet(S, "the local player died in the arena");
             S.cur.prevAlive = alive;
         }
         if (!r.local || !IsAlive(r.local)) return;
@@ -766,7 +959,13 @@ namespace Tests { namespace Script {
             }
             S.needAfter = false;
         }
-        SampleConditions(r, S, sp, gr);
+        if (r.tick <= S.excludeUntil) {
+            // just re-centred by the arena: the teleport's ticks are left out, and the first tick
+            // after them has no "last tick" (no speed / ground change across the teleport)
+            CaseRun& c = S.cur;
+            c.prevGround = -1; c.st.havePrev = false; c.st.chainBroken = true; c.st.groundRun = 0; c.st.vgTick = -1;
+            c.botHave = false;
+        } else SampleConditions(r, S, sp, gr);
         if (g_cfg.rage_enabled) {
             ++S.cur.rageTicks;
             if (Ragebot::g_target) { ++S.cur.targetTicks; if (S.foundTick < 0) S.foundTick = r.tick; }
@@ -798,6 +997,8 @@ namespace Tests { namespace Script {
         }
         bool moving = g_condKeys || g_condStrafe || g_condCircle || g_condBhop || g_condJumpEvery;
         ULONGLONG now = GetTickCount64();
+        // the arena's own leash and checks replace the plain leash while it is on
+        if (S.arenaOn) { ArenaTick(r, S, o, sp, gr, moving); return; }
         // not while a press waits for its speed after (next tick): the setpos would be measured
         if (moving && !S.needAfter && S.haveSpot && S.leash > 0.f && Dist2D(o, Vector3(S.rs.spot.x, S.rs.spot.y, 0.f)) > S.leash && now - S.lastLeash > 1000) {
             S.lastLeash = now; S.leashTick = r.tick;
@@ -815,11 +1016,226 @@ namespace Tests { namespace Script {
         S.settleFrom = -1;
         S.lastTick = S.foundTick = -1; S.needAfter = false;
         S.lastSeq = Ragebot::g_shotSeq;
+        S.arenaOn = S.retrying = false; S.caseStep = 0; S.envWhy.clear();
+        S.excludeUntil = S.quietUntil = -1; S.lastReset = -1000;
         CondReset();
         Hold(0);
     }
 
     inline bool OnOff(const std::string& s) { return s == "on"; }
+
+    inline Res Exec(Run& r, State& S, const Instr& in);
+
+    // The settings / conditions of an instruction of a case given up as ENV, applied at once so
+    // the next case starts with the state the script meant (set, cmd, leash, botmove, mimic, the
+    // conditions' on / off forms, arena off). Everything else (waits, fire, expect, ...) is skipped.
+    inline void Replay(Run& r, State& S, const Instr& in) {
+        size_t n = in.a.size() - 1;
+        switch (in.v) {
+        case VSet: case VCmd: case VLeash: case VBotMove: case VMimic: case VCrouch: case VWalk: case VBhop:
+            Exec(r, S, in); return;
+        case VJump:   if (n >= 1) Exec(r, S, in); return;                                     // not a single "jump"
+        case VStrafe: case VCircle: if (in.a[1] == "on" || in.a[1] == "off") Exec(r, S, in); return;
+        case VArena:  if (n == 1 && in.a[1] == "off") Exec(r, S, in); return;
+        case VMove:
+            if (in.a[1] == "off") { Exec(r, S, in); return; }
+            if (n == 1) {
+                uint64_t b; float f, l;
+                if (ParseKeys(in.a[1], b, f, l)) { g_condKeys = b; g_condFwd = f; g_condLeft = l; }
+            }
+            return;
+        default: return;
+        }
+    }
+
+    // An environment problem (S.envWhy, from a detector or a verb): "[ENV] <reason>". Inside a case:
+    // the case starts again in the arena (its checks so far dropped), up to envretries=N times
+    // (default 2); then it is reported as ENV (counted apart from FAIL in the DONE line, never
+    // passed) and the run goes on with the next case. Outside a case the run ends as ENV.
+    inline Res EnvHandle(Run& r, State& S) {
+        std::string why;
+        why.swap(S.envWhy);
+        r.Out("[ENV] %s: %s", S.cur.idx >= 0 ? S.cur.name.c_str() : "-", why.c_str());
+        CondReset();
+        Hold(0);
+        g_cfg.rage_enabled = false;
+        g_cfg.bhop_enabled = false;
+        Movement::g_testHold = false;
+        S.stuckTicks = S.hiddenChecks = 0;
+        S.quietUntil = r.tick + 32;
+        S.hpPrev = -1; S.havePrevO = false;
+        if (S.cur.idx < 0 || !S.caseStep) {
+            r.envFail = true;
+            return r.Failf("[ENV] %s (outside a case: the run can't go on)", why.c_str());
+        }
+        size_t dropped = r.checks.size() > S.caseChecks0 ? r.checks.size() - S.caseChecks0 : 0;
+        if (r.checks.size() > S.caseChecks0) r.checks.resize(S.caseChecks0);
+        int maxRetries = r.ParamI("envretries", 2);
+        if (S.caseRetries < maxRetries) {
+            ++S.caseRetries; ++S.envRetries;
+            r.Out("[ENV] %s: retry %d/%d in the arena (%zu check(s) of the attempt dropped)", S.cur.name.c_str(), S.caseRetries, maxRetries, dropped);
+            if (S.arenaOn) r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", S.arena.x, S.arena.y, S.arena.z + 1.f, S.arena.yaw);
+            S.retrying = true;
+            r.Goto(S.caseStep);
+            return Wait;
+        }
+        ++r.env;
+        S.cur.env = true;
+        r.Out("[ENV] case %s: environment problem in %d attempt(s), last: %s. Reported as ENV (not a project failure, not a pass)",
+              S.cur.name.c_str(), S.caseRetries + 1, why.c_str());
+        size_t to = r.i < S.nextCaseStep.size() ? S.nextCaseStep[r.i] : r.steps.size() - 1;
+        for (size_t st = r.i; st < to && st >= 1 && st - 1 < S.prog.code.size(); ++st) Replay(r, S, S.prog.code[st - 1]);
+        if (S.arenaOn) r.Cmd("setpos %.1f %.1f %.1f", S.arena.x, S.arena.y, S.arena.z + 1.f);
+        r.Goto(to);
+        return Wait;
+    }
+
+    // arena [radius] [reach] | arena off: see tests/Arena.hpp and README "Open arena".
+    inline Res ArenaStep(Run& r, State& S, const Instr& in) {
+        const auto& a = in.a;
+        size_t n = a.size() - 1;
+        State::ArenaRun& A = S.ar;
+        ULONGLONG now = GetTickCount64();
+        S.quietUntil = r.tick + 16;
+        if (n == 1 && a[1] == "off") {
+            if (S.arenaOn) {
+                S.arenaOn = false;
+                S.rs.spot = S.preArenaSpot; S.haveSpot = S.preArenaHave;
+                r.Out("arena off: back to the script's spot (%.0f %.0f %.0f)", S.rs.spot.x, S.rs.spot.y, S.rs.spot.z);
+            }
+            return Next;
+        }
+        auto envFail = [&](const char* fmt, ...) -> Res {
+            char b[320];
+            va_list v; va_start(v, fmt); vsnprintf(b, sizeof(b), fmt, v); va_end(v);
+            S.envWhy = std::string("arena: ") + b;
+            return EnvHandle(r, S);
+        };
+        if (r.First()) {
+            if (!Console::Ok()) return r.Failf("arena: console commands unavailable");
+            if (!Trace::Ok()) return r.Failf("arena: engine trace unavailable");
+            A = State::ArenaRun{};
+            double d = 0.0;
+            if (n >= 1 && Num(a[1], d)) A.R = (float)d;
+            // reach: given, else the farthest "place bot" of the script + 64 (as "spot nuke")
+            if (n >= 2 && Num(a[2], d)) A.reach = (float)d;
+            else if (S.prog.need > 0.f) A.reach = S.prog.need + 64.f;
+            A.horizon = fminf(fmaxf(fmaxf(1.5f * A.R, A.reach), A.R), 3200.f);
+            Arena::g_useClip = r.ParamI("arena_clip", 1) != 0;
+            char m[64]; GameState::Map(m, sizeof(m));
+            A.map = m;
+            A.t0 = now;
+            r.Cmd("sv_cheats 1");
+            return Wait;
+        }
+        if (!r.local || !IsAlive(r.local)) {
+            if (now - A.t0 > 6000) return envFail("no live local player for 6 s");
+            return Wait;                                  // respawning
+        }
+        if (!Trace::Ok()) return r.Failf("arena: engine trace unavailable");
+        Vector3 o = GetAbsOrigin(r.local);
+        auto score = [&](const Arena::Spot& s) { return fminf(s.clear / A.R, A.reach > 0.f ? s.clearYaw / A.reach : 1e9f); };
+        auto reject = [&](const char* why) -> Res {
+            Arena::MarkBad(A.map, A.best.x, A.best.y);
+            r.Out("arena: spot (%.0f %.0f %.0f) rejected after the teleport: %s", A.best.x, A.best.y, A.best.z, why);
+            if (++A.rejects >= 4) return envFail("%d spots rejected after the teleport, the last: %s", A.rejects, why);
+            A.phase = 0;
+            return Wait;
+        };
+
+        if (A.phase == 0) {                               // the cached spot and the map's candidates first
+            A.q.clear(); A.qi = 0; A.searched = false;
+            A.best = {}; A.bestScore = -1.f; A.bestSrc = 0;
+            if (const Arena::Cached* c = Arena::Find(A.map)) A.q.push_back({ c->s.x, c->s.y, c->s.z + 64.f, 400.f, 1 });
+            for (auto& c : Arena::kCands) if (A.map == c.map) A.q.push_back({ c.x, c.y, c.z + 64.f, 400.f, 2 });
+            A.phase = 1;
+        }
+        if (A.phase == 1) {
+            LARGE_INTEGER f, t0, t1;
+            QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+            bool verbose = r.ParamI("verbose", 0) != 0;
+            while (A.qi < A.q.size() && A.evals < 2500) {
+                State::ArenaRun::Pt p = A.q[A.qi++];
+                if (Arena::IsBad(A.map, p.x, p.y)) continue;
+                float beat = p.src == 3 && A.bestScore >= 1.f ? A.bestScore * A.R : -1.f;
+                Arena::Eval e = Arena::Evaluate(r.local, p.x, p.y, p.zTop, p.drop, A.horizon, beat);
+                ++A.evals;
+                if (verbose && p.src != 3)
+                    r.Out("  arena candidate (%.0f %.0f): %s clear %.0f, %.0f along yaw %.0f", p.x, p.y, e.ok ? "ok" : e.why, e.s.clear, e.s.clearYaw, e.s.yaw);
+                if (e.ok && score(e.s) > A.bestScore) { A.bestScore = score(e.s); A.best = e.s; A.bestSrc = p.src; }
+                if (p.src == 3 && A.bestScore >= 1.f && A.best.clear >= A.horizon * 0.95f - 16.f) { A.qi = A.q.size(); break; }   // as open as it gets
+                QueryPerformanceCounter(&t1);
+                if ((double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart > 3.0) return Wait;   // 3 ms per tick
+            }
+            if (A.bestScore < 1.f && !A.searched) {
+                // search: rings (320 units apart, out to 2,560) around the player, the script's spot
+                // and the candidates; each point from high above (roofs: "on top of the map") and
+                // from near the seed's height
+                A.searched = true;
+                std::vector<Vector3> seeds{ o };
+                if (S.haveSpot && !S.arenaOn) seeds.push_back(Vector3(S.rs.spot.x, S.rs.spot.y, S.rs.spot.z));
+                for (auto& c : Arena::kCands) if (A.map == c.map) seeds.push_back(Vector3(c.x, c.y, c.z));
+                std::vector<Vector3> uniq;
+                for (auto& s : seeds) {
+                    bool dup = false;
+                    for (auto& u : uniq) if (Dist2D(s, u) < 256.f) dup = true;
+                    if (!dup) uniq.push_back(s);
+                }
+                A.q.clear(); A.qi = 0;
+                for (int k = 0; k <= 8; ++k)
+                    for (auto& s : uniq) {
+                        int cnt = k ? 6 * k : 1;
+                        for (int j = 0; j < cnt; ++j) {
+                            float ang = 6.2831853f * j / cnt + 0.37f * k, rr = 320.f * k;
+                            float x = s.x + cosf(ang) * rr, y = s.y + sinf(ang) * rr;
+                            A.q.push_back({ x, y, s.z + 700.f, 1800.f, 3 });
+                            A.q.push_back({ x, y, s.z + 100.f, 500.f, 3 });
+                        }
+                    }
+                r.Out("arena: no candidate on %s with %.0f units clear%s: searching %zu points", A.map.empty() ? "?" : A.map.c_str(), A.R,
+                      A.reach > 0.f ? " and the reach" : "", A.q.size());
+                return Wait;
+            }
+            if (A.qi < A.q.size() && A.evals < 2500) return Wait;
+            if (A.bestScore < 0.5f)
+                return envFail("no open area on %s: wanted %.0f units clear around (reach %.0f), the best of %d spots %.0f (%.0f along its yaw)",
+                               A.map.c_str(), A.R, A.reach, A.evals, fmaxf(0.f, A.best.clear), fmaxf(0.f, A.best.clearYaw));
+            A.phase = 2; A.t0 = now; A.atTicks = 0; A.sentTick = -1000;
+        }
+        Arena::Spot& b = A.best;
+        if (A.phase == 2) {                               // teleport and stand there
+            bool at = Dist2D(o, Vector3(b.x, b.y, 0.f)) < 16.f && Grounded(r.local) && fabsf(o.z - b.z) < 16.f;
+            if (!at && r.tick - A.sentTick >= 32) {
+                r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", b.x, b.y, b.z + 1.f, b.yaw);
+                A.sentTick = r.tick;
+            }
+            if (!at) { A.atTicks = 0; return now - A.t0 > 3000 ? reject("could not stand there within 3 s") : Wait; }
+            if (++A.atTicks < 8) return Wait;
+            A.phase = 3; A.tWatch = now; A.airTicks = 0;
+            A.hp0 = Read<int32_t>(r.local + EO::m_iHealth);
+            A.fullWatch = !Arena::Watched(A.map, b);
+        }
+        if (A.phase == 3) {                               // no damage / fall / slide: 1 s the first time, else 0.25 s
+            int hp = Read<int32_t>(r.local + EO::m_iHealth);
+            if (hp < A.hp0) return reject("took damage there");
+            if (o.z < b.z - 16.f) return reject("fell");
+            if (Dist2D(o, Vector3(b.x, b.y, 0.f)) > 24.f) return reject("slid away");
+            if (!Grounded(r.local) && ++A.airTicks > 8) return reject("not on the ground");
+            if (now - A.tWatch < (A.fullWatch ? 1000u : 250u)) return Wait;
+        }
+        if (!S.arenaOn) { S.preArenaSpot = S.rs.spot; S.preArenaHave = S.haveSpot; }
+        S.arena = b; S.arenaOn = true; S.arenaOk = A.bestScore >= 1.f; S.arenaR = A.R;
+        S.rs.spot = { b.x, b.y, b.z, b.yaw };
+        S.haveSpot = true;
+        Arena::Store(A.map, b);
+        S.lastReset = r.tick; S.stuckTicks = S.hiddenChecks = 0;
+        S.hpPrev = Read<int32_t>(r.local + EO::m_iHealth); S.havePrevO = false;
+        static const char* kSrc[4] = { "-", "cache", "candidate", "search" };
+        r.Out("arena: %s (%.0f %.0f %.0f) clear=%.0f u, yaw %.0f with %.0f u (wanted %.0f, reach %.0f), from the %s, %d spot(s) checked%s",
+              A.map.empty() ? "?" : A.map.c_str(), b.x, b.y, b.z, b.clear, b.yaw, b.clearYaw, A.R, A.reach, kSrc[A.bestSrc & 3], A.evals,
+              S.arenaOk ? "" : "; WARNING: less than wanted (arena_ok 0), the leash re-centres more often");
+        return Next;
+    }
 
     // wallspot thin|thick [min] [max]: from where the player stands (on the spot), the first
     // direction (from the spot's yaw outwards, 2 deg steps) with a flat wall `min`..`max` units
@@ -959,6 +1375,7 @@ namespace Tests { namespace Script {
             Spot& sp = S.rs.spot;
             if (r.First()) {
                 if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first");
+                S.arenaOn = false;                       // a spot replaces the arena
                 if (a[1] == "here") {
                     Vector3 o = GetAbsOrigin(r.local);
                     sp = { o.x, o.y, o.z, ViewAngles(r.client).y };
@@ -1144,6 +1561,11 @@ namespace Tests { namespace Script {
             }
             uintptr_t pawn = 0;
             int slot = EnemySlot(r.local, pawn);
+            if (Guarded(S) && r.StepMs() > 6000) {               // in the arena: geometry, not the feature
+                S.envWhy = slot ? "bot not placed: still " + std::to_string((int)Dist2D(GetAbsOrigin(pawn), st.target)) + " units from its place after 6 s"
+                                : std::string("bot not placed: no live enemy bot for 6 s");
+                return EnvHandle(r, S);
+            }
             if (!slot) { st.stillSince = 0; return Wait; }      // dead: respawns (mp_respawn_on_death)
             st.botSlot = slot;
             if (Dist2D(GetAbsOrigin(pawn), st.target) > 32.f) {
@@ -1339,8 +1761,18 @@ namespace Tests { namespace Script {
         }
 
         case VCase:
+            if (S.retrying && r.i == S.caseStep) {
+                // the same case again after an environment problem (EnvHandle)
+                S.retrying = false;
+                InitCase(S, S.cur.name, S.cur.desc, S.cur.idx);
+                r.Out("---- case %d/%d %s: retry %d (environment)", S.cur.idx + 1, S.prog.cases, S.cur.name.c_str(), S.caseRetries);
+                return Next;
+            }
             StartCase(r, S, a[1], in.tail2);
+            S.caseStep = r.i; S.caseChecks0 = r.checks.size(); S.caseRetries = 0;
             return Next;
+
+        case VArena: return ArenaStep(r, S, in);
 
         case VExpect: {
             double v = 0.0, x = 0.0;
@@ -1483,6 +1915,7 @@ namespace Tests { namespace Script {
         case VBots:   Int(in.a[1], iv, 1, 10); return 10000 + 3000 * iv;
         case VPlace:  return 8000;
         case VWallSpot: return 5000;
+        case VArena:  return 60000;     // a search: ~1 spot per tick, up to 2,500
         case VWeapon: return 5000;
         case VHold:   Num(in.a[2], d); return (DWORD)(d * 1000.0) + 5000;
         case VMove:   if (n == 2) { Num(in.a[2], d); return (DWORD)(d * 1000.0) + 5000; } return 1000;
@@ -1545,13 +1978,32 @@ namespace Tests { namespace Script {
             snprintf(nm, sizeof(nm), "%s", in.text.c_str());
             S->names.push_back(nm);
             r.steps.push_back({ S->names.back().c_str(), [S, k](Run& r) -> Res {
+                const Instr& in = S->prog.code[k];
+                // steps that teleport the player: no environment checks now and for 16 ticks after
+                if (in.v == VArena || in.v == VPlace || in.v == VSpot || in.v == VMap || in.v == VWallSpot) S->quietUntil = r.tick + 16;
                 Sample(r, *S);
-                return Exec(r, *S, S->prog.code[k]);
+                if (!S->envWhy.empty()) {
+                    if (in.v == VCase) S->envWhy.clear();      // the last case's lines are all done: too late for it
+                    else return EnvHandle(r, *S);
+                }
+                return Exec(r, *S, in);
             }, TimeoutOf(in) });
+        }
+        // per runner step (instruction k = step k + 1): the next "case" step after it, or "end"
+        S->nextCaseStep.assign(S->prog.code.size() + 2, S->prog.code.size() + 1);
+        {
+            size_t next = S->prog.code.size() + 1;
+            for (size_t k = S->prog.code.size(); k-- > 0;) {
+                S->nextCaseStep[k + 1] = next;
+                if (S->prog.code[k].v == VCase) next = k + 1;
+            }
         }
         r.steps.push_back({ "end", [S](Run& r) -> Res {
             g_cfg.rage_enabled = false;
             CloseCase(r, *S);
+            if (r.env || S->envRetries)
+                r.Out("environment: %d case(s) ENV, %d retr%s (envretries=%d per case)", r.env, S->envRetries, S->envRetries == 1 ? "y" : "ies",
+                      r.ParamI("envretries", 2));
             if (!S->table.empty()) {
                 r.Out("%s", kTableHead);
                 for (auto& l : S->table) r.Out("%s", l.c_str());

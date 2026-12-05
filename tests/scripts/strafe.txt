@@ -7,14 +7,22 @@
 #            heading within $dir_err deg of the view on average, one segment, <= 11 steps,
 #            no grounded tick per landing, the local copy of the server's step check passes
 #   sub:     Subtick, strafe_steps $steps: >= $sub_dv2 (model 684 at friction 0.25 with 8
-#            segments), at least 2 segments on every strafed tick (strafe_segs_min: the spare
-#            step objects there are; an unfocused test run may have few - see the printout)
+#            segments). Segments per tick are limited by the command slot's spare step objects:
+#            the strafer never allocates, and an unfocused test run (only W / jump steps from the
+#            game) keeps the pool at 1-4 objects, so a plan with fewer segments than wanted is an
+#            environment limit there ("pool-capped", features/Movement.hpp g_strafePoolCapped).
+#            Checked: no tick that was NOT pool-capped planned fewer than $steps segments
+#            (strafe_uncapped_short == 0), >= 2 segments on average; the case end prints the
+#            segments and the spare objects per tick (min / avg / max and a histogram)
 #   dir_aa:  Directional with anti-aim Backward +22.5 / pitch down: the same gain (the step
 #            angles carry the movement, the base angles stay anti-aim's)
 #   turn:    Directional, then A held (wish = view + 90) after $turnwait: the heading follows
 #            it (air_dir_err_avg <= $turn_err once settled)
-# Run: python tests/run.py scripts/strafe.txt [secs=3 steps=8 dir_dv2=400 sub_dv2=480]
-# The spot must have ~1000 units clear along its yaw (pin another with sx/sy/sz/syaw).
+# Run: python tests/run.py scripts/strafe.txt [secs=3 steps=8 dir_dv2=400 sub_dv2=480 arena=900 reach=1600]
+# Every case starts in the open arena ("arena": $arena units clear around, $reach along the view),
+# re-centred when the player nears its edge or a wall (those ticks left out); a wall / fall / stuck is
+# ENV and the case is retried (tests/README.md "Open arena"). The old pinned de_nuke spot had only
+# 150-240 units to the sides.
 param secs 3
 param skip 60t
 param steps 8
@@ -23,20 +31,18 @@ param sub_dv2 480
 param dir_err 5
 param turn_err 8
 param turnwait 1
-param sx 1485
-param sy -672
-param sz -416
-param syaw -72.7
+param arena 900                # open arena: 900 units clear all around (tests/Arena.hpp)
+param reach 1600               # and 1,600 along its open direction (the view: W runs along it)
 spot nuke
 setup
 leash 0
 set aa_enabled 0
 set aa_pitch 1
 weapon knife
-spot $sx $sy $sz $syaw
+arena $arena $reach
 wait 1
 case none strafe off, W held, bhop
-spot $sx $sy $sz $syaw
+arena $arena $reach
 set strafe_mode 0
 move w
 bhop on
@@ -49,7 +55,7 @@ expect jumps >= 2
 expect speed_max <= 252             # was jump_gain_avg <= 5: 14-15 measured, the first takeoffs after mark are still accelerating to 250 on the ground (velgraph: vmax 250, gain avg 1.8)
 expect strafe_ticks == 0
 case dir Directional, W held, bhop
-spot $sx $sy $sz $syaw
+arena $arena $reach
 set strafe_mode 1
 move w
 bhop on
@@ -72,7 +78,7 @@ expect gate_fail == 0
 expect strafe_starved == 0
 expect strafe_model_err_max <= 2
 case sub Subtick $steps steps, W held, bhop
-spot $sx $sy $sz $syaw
+arena $arena $reach
 set strafe_mode 2
 set strafe_steps $steps
 move w
@@ -85,7 +91,9 @@ move off
 set strafe_mode 0
 expect jumps >= 2
 expect strafe_ticks >= 100
-expect strafe_segs_min >= 2
+expect strafe_uncapped_short == 0   # fewer segments than wanted only where the step pool capped it
+expect strafe_segs_avg >= 1.5        # the pool's 2-4 objects used (measured pools: 1 on 5 % of ticks, 2+ on the rest)
+print sub: segments / spare objects per tick: the "strafe:" line at the case end; pool-capped ticks are an unfocused-run limit
 expect dv2_air_min > 0
 expect dv2_air_avg >= $sub_dv2
 expect jump_gain_min > 0
@@ -95,7 +103,7 @@ expect steps_max <= 11
 expect gate_fail == 0
 expect strafe_model_err_max <= 2
 case dir_aa Directional with anti-aim Backward +22.5, pitch down
-spot $sx $sy $sz $syaw
+arena $arena $reach
 set strafe_mode 1
 set aa_yaw 1
 set aa_yaw_offset 22.5
@@ -116,7 +124,7 @@ expect jump_gain_min > 0
 expect air_dir_err_avg <= $dir_err
 expect gate_fail == 0
 case turn Directional, W then A (wish = view + 90)
-spot $sx $sy $sz $syaw
+arena $arena $reach
 set strafe_mode 1
 move w
 bhop on

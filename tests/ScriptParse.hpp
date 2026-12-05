@@ -24,7 +24,7 @@ namespace Tests { namespace Script {
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
         VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint,
-        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VCount
+        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -59,6 +59,7 @@ namespace Tests { namespace Script {
         { "truth",        "truth on|off (server truth: logging cvars + listener, engine/ServerLog.hpp)" },
         { "mimic",        "mimic on <yaw offset> | mimic off (the bot copies our commands: bot_mimic)" },
         { "expect_agree", "expect_agree <max disagreeing shots> (predicted hit/miss == the server's, per shot)" },
+        { "arena",        "arena [radius 64..4000, default 600] [reach along its open direction] | arena off (an open flat floor, re-centred while moving; tests/Arena.hpp)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -117,7 +118,8 @@ namespace Tests { namespace Script {
         "speed_ratio_max", "dir_err_avg", "dir_err_max", "along_speed_avg", "dir_n", "bot_duck_ticks", "bot_air_ticks", "bot_speed_max", "bot_dmg", "bot_deaths", "bot_hp",
         "bot_armor", "bot_visible", "air_frac", "duck_frac", "walking_frac", "bot_duck_frac", "bot_air_frac",
         // auto-strafe (features/Movement.hpp Strafe; tests/scripts/strafe.txt)
-        "strafe_ticks", "strafe_segs_avg", "strafe_segs_min", "steps_max", "dv2_air_avg", "dv2_air_min", "dv2_air_n",
+        "strafe_ticks", "strafe_segs_avg", "strafe_segs_min", "steps_max", "strafe_pool_capped", "strafe_free_ticks", "strafe_segs_min_free", "strafe_uncapped_short", "strafe_pool_unused",
+        "strafe_pool_min", "strafe_pool_max", "strafe_pool_avg", "dv2_air_avg", "dv2_air_min", "dv2_air_n",
         "air_dir_err_avg", "air_dir_err_max", "strafe_model_err_max", "jumps", "jump_gain_avg", "jump_gain_min",
         "takeoff_speed_last", "ground_ticks_max", "ground_ticks_avg", "gate_fail", "strafe_starved", "strafe_yields",
         // velocity graph (features/VelocityGraph.hpp; tests/scripts/velgraph.txt)
@@ -145,6 +147,8 @@ namespace Tests { namespace Script {
         // bug-fix checks (tests/Tests.hpp FixChecks; tests/scripts/fixes.txt)
         "spare_calls", "spare_objs", "spare_stale", "spare_stale_calls", "sim_ticks", "dead_ticks", "dead_attack_ticks",
         "dead_speed_ticks", "deaths", "deaths_held", "respawn_attack_ticks", "respawns", "respawn_tp", "attack_now",
+        // open arena + environment retries (tests/Arena.hpp, tests/Script.hpp "arena")
+        "arena_ok", "arena_on", "arena_clear", "arena_reach", "arena_resets", "env_retries",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>
@@ -404,6 +408,12 @@ namespace Tests { namespace Script {
                     if (n == 1 && a[1] == "off") return true;
                     return n == 2 && a[1] == "on" && Num(a[2], d) && d >= -180.0 && d <= 180.0 ? true : usage();
                 case VExpectAgree: return n == 1 && Int(a[1], iv, 0, 10000) ? true : usage();
+                case VArena:
+                    if (n == 1 && a[1] == "off") return true;
+                    if (n > 2) return usage();
+                    if (n >= 1 && (!Num(a[1], d) || d < 64.0 || d > 4000.0)) return usage();
+                    if (n == 2 && (!Num(a[2], d) || d < 0.0 || d > 3000.0)) return usage();
+                    return true;
                 default: return usage();
                 }
             }

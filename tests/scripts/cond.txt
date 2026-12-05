@@ -14,6 +14,8 @@ param weapon ak47
 param wait 40
 param jwait 20
 param walkmax 120
+param arena 300                # movement cases: the open arena, 300 units clear around
+param reach 864                # and the bot ($dist + 64) along its open direction
 spot nuke
 setup
 bots 1
@@ -47,6 +49,7 @@ expect shots >= 1
 expect air_presses == 0
 
 case walk shift-walk (IN_SPEED), A/D every 48 ticks
+arena $arena $reach
 place bot $dist
 walk on
 strafe on 48
@@ -62,6 +65,7 @@ walk off
 expect shots >= 1
 
 case run running sideways (D held)
+arena $arena $reach
 place bot $dist
 move d
 wait 0.4
@@ -74,6 +78,7 @@ move off
 expect shots >= 1
 
 case strafe A/D every 16 ticks
+arena $arena $reach
 place bot $dist
 strafe on 16
 wait 0.4
@@ -85,6 +90,7 @@ strafe off
 expect shots >= 1
 
 case jump a fresh jump every 64 ticks
+arena $arena $reach
 place bot $dist
 jump on 64
 mark
@@ -98,6 +104,7 @@ expect takeoff_presses == 0
 expect landing_presses == 0
 
 case bhop jump held, bhop on
+arena $arena $reach
 place bot $dist
 bhop on
 mark
@@ -111,6 +118,7 @@ expect takeoff_presses == 0
 expect landing_presses == 0
 
 case strafe_jump bhop + A/D every 24 ticks
+arena $arena $reach
 place bot $dist
 bhop on
 strafe on 24
@@ -127,6 +135,7 @@ expect takeoff_presses == 0
 expect landing_presses == 0
 
 case crouch_jump crouched, a jump every 64 ticks
+arena $arena $reach
 place bot $dist
 crouch on
 jump on 64
@@ -141,7 +150,8 @@ expect air_shots == 0
 expect takeoff_presses == 0
 expect landing_presses == 0
 
-# bot conditions (console)
+# bot conditions (console): back on the spot
+arena off
 case bot_crouch the bot crouches (bot_crouch 1)
 cleanup bot_crouch 0
 place bot $dist

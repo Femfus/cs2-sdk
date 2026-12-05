@@ -19,6 +19,8 @@ param dist 800
 param shots 6
 param wait 20
 param slowcap 66
+param arena 300                # movement cases: the open arena, 300 units clear around
+param reach 864                # and the bot ($dist + 64) along its open direction
 spot nuke
 setup
 bots 1
@@ -35,6 +37,7 @@ expect model_err_n >= 20
 expect model_err_max <= 0.002
 
 case model_run running (D), auto-stop off, holding
+arena $arena $reach
 set rage_autostop 0
 place bot $dist
 move d
@@ -47,6 +50,7 @@ expect model_err_max <= 0.002
 expect speed_max >= 180
 
 case model_jump jumping in place, auto-stop off, holding
+arena $arena $reach
 place bot $dist
 jump on 64
 mark
@@ -59,6 +63,7 @@ set rage_autostop 1
 
 for gun ak47 deagle awp
   case air_$gun $gun jumping in place, hc 50: no air shot, no press on takeoff / landing
+  arena $arena $reach
   weapon $gun
   set rage_hitchance 50
   place bot $dist
@@ -75,6 +80,7 @@ for gun ak47 deagle awp
 end
 
 case ssg_jump scoped SSG 08 at $dist, running jumps (D + jump every 64 t), hc 50
+arena $arena $reach
 weapon ssg08
 set rage_hitchance 50
 place bot $dist
@@ -95,6 +101,7 @@ expect takeoff_presses == 0
 expect landing_presses == 0
 
 case bhop_first the first "bhop on" of the run (ragebot off): it must jump
+arena $arena $reach
 # measured 2026-12-04: 0 takeoffs here in 3 of 3 runs of a probe script (every later
 # "bhop on" jumps); see the report
 weapon ssg08
@@ -110,6 +117,7 @@ move off
 wait 0.5
 
 case ssg_bhop scoped SSG 08, bhop + D held, hc 50: bhop keeps jumping
+arena $arena $reach
 place bot $dist
 move d
 bhop on
@@ -127,6 +135,7 @@ expect takeoff_presses == 0
 expect landing_presses == 0
 
 case ssg_jump_hc0 the same with hit chance 0 (auto-stop holds air shots for the window)
+arena $arena $reach
 set rage_hitchance 0
 place bot $dist
 move d
@@ -143,6 +152,7 @@ expect landing_presses == 0
 set rage_hitchance 50
 
 case slowwalk AK, auto-stop off, slow walk on, A/D every 48 t, hc 50
+arena $arena $reach
 weapon ak47
 set rage_autostop 0
 set rage_slowwalk 1
@@ -165,6 +175,7 @@ strafe off
 set rage_slowwalk 0
 set rage_autostop 1
 
+arena off
 case fallback AK at 1500, head + chest, hc 60: BetterPoint picks the chest
 set rage_hitboxes 0x05
 set rage_hitchance 60

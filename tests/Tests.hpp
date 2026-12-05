@@ -61,7 +61,8 @@ namespace TestOverlay {
 //   top of the scenario's TestConfig; "pin.<field>=<value>" holds it every tick.
 // Output: every line goes to the debug console and log.txt; each run also writes
 // %APPDATA%\MollySDK\tests\results\<scenario>-<yyyymmdd-hhmmss>.txt, and the last log
-// line of a run is always "DONE <scenario> pass=N fail=M result=<path>".
+// line of a run is always "DONE <scenario> pass=N fail=M env=K result=<path>" (env: cases
+// given up for environment reasons, tests/Script.hpp EnvHandle: neither failures nor passes).
 // While a run is active the SDK config is a copy set by the scenario (the player's own
 // config is put back at the end, in memory only: autoload.json on disk is never
 // touched), and the game's per-tick features run even when CS2 is not focused.
@@ -88,6 +89,8 @@ namespace Tests {
         std::vector<Check> checks;
         std::string out;                     // result file text
         std::string failMsg;
+        int         env = 0;                 // cases given up for environment reasons (tests/Script.hpp EnvHandle): ENV, not FAIL
+        bool        envFail = false;         // failMsg is an environment problem (counted in env, not fail)
         bool        focusSleepOff = false;   // "engine_no_focus_sleep 0" sent at Start (the overlay frame check)
         // per-tick context (set before every step call)
         int         tick = -1;
@@ -455,16 +458,20 @@ namespace Tests {
         for (auto& c : r.checks) (c.pass ? pass : fail)++;
         char buf[600] = "";
         if (aborted || !r.failMsg.empty()) {
-            ++fail;
-            snprintf(buf, sizeof(buf), "%s at step %zu/%zu \"%s\": %s", aborted ? "ABORTED" : "FAILED",
+            bool env = !aborted && r.envFail;   // an environment problem: visible, but not a project failure
+            if (env) ++r.env; else ++fail;
+            snprintf(buf, sizeof(buf), "%s at step %zu/%zu \"%s\": %s", aborted ? "ABORTED" : env ? "ENV" : "FAILED",
                      r.i + 1, r.steps.size(), r.i < r.steps.size() ? r.steps[r.i].name : "-",
                      why ? why : r.failMsg.c_str());
-            Log::Error("[test] \x1b[31m[FAIL]\x1b[0m %s", buf);
-            r.out += "[FAIL] "; r.out += buf; r.out += "\r\n";
+            if (env) Log::Warn("[test] [ENV] %s", buf);
+            else Log::Error("[test] \x1b[31m[FAIL]\x1b[0m %s", buf);
+            r.out += env ? "[ENV] " : "[FAIL] "; r.out += buf; r.out += "\r\n";
         }
         double secs = (GetTickCount64() - r.runStart) / 1000.0;
         char tail[256];
-        snprintf(tail, sizeof(tail), "%s: %d passed, %d failed in %.1f s", r.scenario.c_str(), pass, fail, secs);
+        if (r.env) snprintf(tail, sizeof(tail), "%s: %d passed, %d failed, %d ENV (environment, not counted as failures) in %.1f s",
+                            r.scenario.c_str(), pass, fail, r.env, secs);
+        else snprintf(tail, sizeof(tail), "%s: %d passed, %d failed in %.1f s", r.scenario.c_str(), pass, fail, secs);
         r.out += tail; r.out += "\r\n";
 
         // result file
@@ -484,7 +491,7 @@ namespace Tests {
             else path.clear();
         }
         (fail ? Log::Error : Log::Ok)("[test] %s", tail);
-        Log::Info("DONE %s pass=%d fail=%d result=%s", r.scenario.c_str(), pass, fail, path.empty() ? "-" : path.c_str());
+        Log::Info("DONE %s pass=%d fail=%d env=%d result=%s", r.scenario.c_str(), pass, fail, r.env, path.empty() ? "-" : path.c_str());
         TestOverlay::OnFinish(r, pass, fail, secs, buf, canSendCmds);   // the panel's result (tests/Overlay.hpp)
         g_active = false;
         g_run.reset();
@@ -844,7 +851,7 @@ namespace Tests {
     inline void WaitEnd(bool fail, const char* why) {
         if (fail) {
             Log::Error("[test] \x1b[31m[FAIL]\x1b[0m %s: %s", g_wait.scenario.c_str(), why);
-            Log::Info("DONE %s pass=0 fail=1 result=abort", g_wait.scenario.c_str());
+            Log::Info("DONE %s pass=0 fail=1 env=0 result=abort", g_wait.scenario.c_str());
             TestOverlay::PublishWait(g_wait.line, "map load failed", g_wait.start, true, why);
         }
         g_wait = MapWait{};

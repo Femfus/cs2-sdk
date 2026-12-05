@@ -16,6 +16,7 @@ param wreps 4
 param armed 1.5
 param respawn 5                # s dead before the respawn (measured ~3.1 s)
 param secs 4
+param arena 600                # spares_*: the open arena (tests/Arena.hpp)
 spot nuke
 setup
 bots 1
@@ -64,6 +65,7 @@ expect dead_speed_ticks == 0
 expect deaths_held >= 1
 expect respawn_tp >= $wreps
 case spares_plain bhop + W + anti-aim jitter, strafe off
+arena $arena
 weapon knife
 set aa_enabled 1
 set aa_yaw 2
@@ -78,6 +80,7 @@ expect jumps >= 2
 expect spare_calls > 0
 expect spare_stale == 0
 case spares_dir bhop + W + anti-aim jitter, directional strafe
+arena $arena
 set strafe_mode 1
 move w
 bhop on
@@ -89,6 +92,7 @@ expect strafe_ticks > 0
 expect spare_calls > 0
 expect spare_stale == 0
 case spares_sub bhop + W + anti-aim jitter, subtick strafe 8
+arena $arena
 set strafe_mode 2
 set strafe_steps 8
 move w

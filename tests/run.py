@@ -30,7 +30,9 @@ setting on top of the scenario's start config, pin.<field>=<value> holds it ever
      it: eject that one with INSERT in game.
   3. Per run: prints the game state (tests/state.txt: MainMenu / Loading / InMap / NoTicks
      and the map), writes "<name> key=value ..." to %APPDATA%/MollySDK/tests/run.txt, prints
-     the run's [test] lines from log.txt until "DONE <name> pass=N fail=M result=<file>".
+     the run's [test] lines from log.txt until "DONE <name> pass=N fail=M env=K result=<file>"
+     (env: cases given up for environment reasons - a wall, a fall, stuck, no open arena -
+     after their retries: shown as ENV, neither a pass nor a project failure).
      Not in a map: the DLL loads one first (map=<name> in the run, else the script's "map"
      line, else de_nuke; up to 120 s, "[test] waiting for map ..." lines) and then runs; a
      map that does not come ends the run with "DONE <name> pass=0 fail=1 result=abort".
@@ -38,7 +40,7 @@ setting on top of the scenario's start config, pin.<field>=<value> holds it ever
 
 Exit code: 0 all checks of all runs passed, 1 a check failed, 2 CS2 not running / not
 -insecure / bad usage, 3 can't inject / another copy loaded / nothing loaded (set/get),
-4 timeout.
+4 timeout, 5 no check failed but a case (or a run) ended as ENV (environment problem).
 
 Options: --timeout=S (per run, default 240), --no-inject (use whatever is loaded),
 --reinject (always eject + inject), --eject (eject at the end; alone: only eject),
@@ -385,14 +387,14 @@ def cmd_status(pid, cmd):
 
 # ---- runs ----
 def run_one(line, name, timeout, pid=None):
-    """(passed, failed, result file, status) of one run."""
+    """(passed, failed, env, result file, status) of one run."""
     log = LogReader()
     st = game_state(pid) if pid else None
     request(line)
     print("\n=== requested:", line)
     if st:
         print("game:", st)
-    done = re.compile(r"DONE %s pass=(\d+) fail=(\d+) result=(.*)$" % re.escape(name))
+    done = re.compile(r"DONE %s pass=(\d+) fail=(\d+)(?: env=(\d+))? result=(.*)$" % re.escape(name))
     ignored = '"%s" ignored' % line
     end = time.time() + timeout
     while time.time() < end:
@@ -401,11 +403,11 @@ def run_one(line, name, timeout, pid=None):
             if "[test]" in l:
                 print(l)
             if ignored in l:
-                return 0, 1, "-", "ignored: another test is running (python tests/run.py --abort)"
+                return 0, 1, 0, "-", "ignored: another test is running (python tests/run.py --abort)"
             m = done.search(l)
             if m:
-                return int(m.group(1)), int(m.group(2)), m.group(3).strip(), "done"
-    return 0, 0, "-", "timeout after %.0f s (still running? python tests/run.py --abort)" % timeout
+                return int(m.group(1)), int(m.group(2)), int(m.group(3) or 0), m.group(4).strip(), "done"
+    return 0, 0, 0, "-", "timeout after %.0f s (still running? python tests/run.py --abort)" % timeout
 
 
 def parse_runs(args):
@@ -486,24 +488,31 @@ def main():
 
     results = []
     for r in staged:
-        p, f, res, status = run_one(" ".join(r), r[0], timeout, pid)
-        results.append((r, p, f, res, status))
+        p, f, e, res, status = run_one(" ".join(r), r[0], timeout, pid)
+        results.append((r, p, f, e, res, status))
         if status.startswith("timeout"):
             print(status)
             break  # the game is busy with it: the next request would be ignored
 
     print("\n==== summary ====")
     code = 0
-    for r, p, f, res, status in results:
+    envs = 0
+    for r, p, f, e, res, status in results:
         ok = status == "done" and f == 0
-        print("%-4s %-22s %3d passed %3d failed  %s" % ("PASS" if ok else "FAIL", r[0], p, f,
+        label = ("ENV" if e else "PASS") if ok else "FAIL"
+        print("%-4s %-22s %3d passed %3d failed %3d env  %s" % (label, r[0], p, f, e,
               res if status == "done" else status))
+        if ok and e:
+            envs += e
+            print("     ENV: %d case(s) ended for environment reasons (see the [ENV] lines): not a project failure, not a pass" % e)
         if len(r) > 1:
             print("     params: %s" % " ".join(r[1:]))
         if status.startswith("timeout"):
             code = 4
         elif not ok and code == 0:
             code = 1
+    if code == 0 and envs:
+        code = 5
     for r in staged[len(results):]:
         print("SKIP %-22s (not run after the timeout)" % r[0])
 

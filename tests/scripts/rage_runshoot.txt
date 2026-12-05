@@ -12,6 +12,8 @@ param hc 50
 param wait 40
 param akline 73.1
 param dline 78.2
+param arena 300                # every case moves: the open arena, 300 units clear around
+param reach 864                # and the bot ($dist + 64) along its open direction
 spot nuke
 setup
 bots 1
@@ -19,6 +21,7 @@ leash 250
 set rage_hitchance $hc
 
 case run_quick AK, D held, Quick stop
+arena $arena $reach
 weapon ak47
 set rage_autostop 1
 place bot $dist
@@ -36,6 +39,7 @@ expect nofire_rate <= 25
 expect_binom hits 0.6 0.002
 
 case run_full AK, D held, Full stop
+arena $arena $reach
 set rage_autostop 2
 place bot $dist
 move d
@@ -50,6 +54,7 @@ expect nofire_rate <= 25
 expect_binom hits 0.5 0.002
 
 case strafe_quick AK, A/D every 16 ticks, Quick stop
+arena $arena $reach
 set rage_autostop 1
 place bot $dist
 strafe on 16
@@ -64,6 +69,7 @@ expect nofire_rate <= 25
 expect_binom hits 0.3 0.002
 
 case walk_quick AK, shift-walk + A/D every 48 ticks, Quick stop
+arena $arena $reach
 place bot $dist
 walk on
 strafe on 48
@@ -78,6 +84,7 @@ expect nofire_rate <= 25
 expect_binom hits 0.45 0.002
 
 case run_deagle Deagle, D held, Quick stop
+arena $arena $reach
 weapon deagle
 place bot $dist
 move d

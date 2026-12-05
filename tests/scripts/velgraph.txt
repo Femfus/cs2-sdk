@@ -1,5 +1,5 @@
 # Velocity graph (features/VelocityGraph.hpp): its data checked against the harness's own
-# samples, with the bhop and each auto-strafe mode. Same spot / setup as strafe.txt: knife
+# samples, with the bhop and each auto-strafe mode. Same arena / setup as strafe.txt: knife
 # (250 u/s max), bhop held, W held, $secs s per case, samples from the first jump on ($skip).
 #   every case:  the graph sampled every tick (vg_samples, vg_matched >= ticks - a few), its
 #                speed is the pawn's horizontal speed at that tick (vg_speed_err_max < 1), it
@@ -9,14 +9,12 @@
 #   dir:   Directional: the graph shows the strafer acting (vg_strafed), every landed jump
 #          gained speed (vg_gain_min > 0), no lost bhop (ground_ticks_max <= 1 in strafe.txt)
 #   sub:   Subtick $steps steps: the same
-# Run: python tests/run.py scripts/velgraph.txt [secs=3 steps=8]
+# Run: python tests/run.py scripts/velgraph.txt [secs=3 steps=8 arena=900 reach=1600]
 param secs 3
 param skip 60t
 param steps 8
-param sx 1485
-param sy -672
-param sz -416
-param syaw -72.7
+param arena 900                # open arena: 900 units clear all around (tests/Arena.hpp)
+param reach 1600               # and 1,600 along its open direction (the view: W runs along it)
 spot nuke
 setup
 leash 0
@@ -24,10 +22,10 @@ set aa_enabled 0
 set velgraph_enabled 1
 set velgraph_seconds 4
 weapon knife
-spot $sx $sy $sz $syaw
+arena $arena $reach
 wait 1
 case none strafe off, W held, bhop
-spot $sx $sy $sz $syaw
+arena $arena $reach
 set strafe_mode 0
 move w
 bhop on
@@ -48,7 +46,7 @@ expect vg_strafed == 0
 expect vg_vmax >= 249
 expect vg_vmax <= 251
 case dir Directional, W held, bhop
-spot $sx $sy $sz $syaw
+arena $arena $reach
 set strafe_mode 1
 move w
 bhop on
@@ -69,7 +67,7 @@ expect vg_lost_bhops == 0
 expect vg_strafed >= 100
 expect strafe_ticks >= 100
 case sub Subtick $steps steps, W held, bhop
-spot $sx $sy $sz $syaw
+arena $arena $reach
 set strafe_mode 2
 set strafe_steps $steps
 move w
@@ -90,3 +88,4 @@ expect vg_gain_min > 0
 expect vg_lost_bhops == 0
 expect vg_strafed >= 100
 expect strafe_ticks >= 100
+expect strafe_uncapped_short == 0   # segments under $steps only where the step pool capped it (strafe.txt "sub")
