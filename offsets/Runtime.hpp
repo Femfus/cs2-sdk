@@ -51,7 +51,9 @@ namespace Offsets {
 
         // A global must live inside client.dll and outside its code.
         inline bool IsDataRva(uintptr_t rva) {
-            if (!rva || g_base + rva >= g_img.end) return false;
+            // rva is (address - g_base) unsigned: an address below client.dll wraps to a huge
+            // rva, so check the full address against both ends of the image
+            if (!rva || g_base + rva < g_img.begin || g_base + rva >= g_img.end) return false;
             return !Pattern::InCode("client.dll", g_base + rva);
         }
 
