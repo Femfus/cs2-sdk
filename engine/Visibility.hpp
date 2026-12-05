@@ -124,6 +124,10 @@ namespace Visibility {
     struct HitInfo { int kind; int index; float frac; float dist; float len; };
     inline HitInfo g_lastHidden{ -1, 0, 0.f, 0.f, 0.f };   // the last hidden point's trace (game thread writes)
     inline char    g_lastOther[32] = {};                   // class name of the last "other" entity hit
+    // every kCmpEvery-th trace runs again without the bullet filter tweaks (Trace.hpp
+    // g_shotPlain): how often they decide it (plain hidden by the world, with them seen)
+    constexpr int kCmpEvery = 16;
+    inline std::atomic<long> g_cmpN{ 0 }, g_cmpSaved{ 0 };
 
     inline int EntIndex(uintptr_t ent) {
         uintptr_t id = ent ? Read<uintptr_t>(ent + 0x10) : 0;   // CEntityIdentity
@@ -166,6 +170,19 @@ namespace Visibility {
             int kind = ClassifyHit(local, pawn, hit, frac);
             g_hitKinds[kind].fetch_add(1, std::memory_order_relaxed);
             bool vis = kind == HkTarget || kind == HkClear;
+            static int s_n = 0;
+            if (Trace::HasShotFilter() && ++s_n >= kCmpEvery) {
+                s_n = 0;
+                uintptr_t h2 = 0; bool t2 = false;
+                Trace::detail::g_shotPlain = true;
+                float f2 = Trace::Ray(local, eye, p, Trace::kMaskShot, 3, 0.f, h2, t2);
+                Trace::detail::g_shotPlain = false;
+                if (t2) {
+                    g_cmpN.fetch_add(1, std::memory_order_relaxed);
+                    int k2 = ClassifyHit(local, pawn, h2, f2);
+                    if (vis && k2 == HkWorld) g_cmpSaved.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
             if (!vis) {
                 float len = (p - eye).Length();
                 g_lastHidden = { kind, hit ? EntIndex(hit) : -1, frac, frac * len, len };

@@ -315,6 +315,8 @@ namespace Autowall {
         o_fOrQword = (uint32_t)(Disp(a + kFOrQword) - fb);
         v_fOrQword = Read<uint64_t>(a + kFImm64);
         if (o_fOrByte >= 0x50 || o_fOrQword > 0x48 || (o_fOrQword & 7)) return fail("filter tweak offsets implausible");
+        // the visibility / ragebot line traces with the bullet mask take the same tweaks
+        Trace::SetShotFilter(o_fOrByte, v_fOrByte, o_fOrQword, v_fOrQword);
 
         // weapon vdata: pointer from the getters, fields from the schema
         static const char* vdc[] = { "CCSWeaponBaseVData", "CBasePlayerWeaponVData" };

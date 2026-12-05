@@ -92,6 +92,20 @@ namespace Trace {
         inline tTraceShape fTraceShape = nullptr;
         inline volatile LONG g_calls   = 0;   // debug
 
+        // The bullet's own filter tweaks (FireBullet, client+0x888224 / +0x88823F on build
+        // 2000951, read by Autowall::Resolve): right after InitFilter it does
+        //   or byte [filter+39h], 2            ; a query flag
+        //   or qword [filter+10h], 4000000000h ; +0x10 = the "interacts exclude" contents
+        // so a bullet ignores contents bit 38. The line traces with kMaskShot (visibility,
+        // ragebot points) did not, and stopped on world geometry a bullet passes: online on
+        // dm_nixware_mirage_d every one of 41393 visibility traces ended on the world (index
+        // 0) 35-650 units out, none on a target (log of 2026-12-05 14:38). Now a kMaskShot
+        // trace gets them too (g_shotPlain: a debug trace without them, for the comparison).
+        inline uint32_t g_shotByteOff = 0, g_shotQOff = 0;
+        inline uint8_t  g_shotByte = 0;
+        inline uint64_t g_shotQ = 0;
+        inline bool     g_shotPlain = false;   // game thread: this trace without the tweaks
+
         inline int32_t Disp(uintptr_t a) { return Read<int32_t>(a); }
         inline uintptr_t RelAt(uintptr_t a, int off, int len) { return a + len + Disp(a + off); }
 
@@ -121,6 +135,10 @@ namespace Trace {
                 filter[0x39] = 0x49;
                 filter[0x40] = 0;
                 fInitFilter(filter, reinterpret_cast<void*>(skip), mask, layer, 0x0F);
+                if (mask == kMaskShot && g_shotQ && !g_shotPlain) {
+                    filter[g_shotByteOff] |= g_shotByte;
+                    *reinterpret_cast<uint64_t*>(filter + g_shotQOff) |= g_shotQ;
+                }
 
                 fTraceShape(mgr, ray, start, end, filter, trace);
                 InterlockedIncrement(&g_calls);
@@ -250,6 +268,15 @@ namespace Trace {
     }
 
     // True when the trace result's hit entity offset was found (Ray fills `hit`).
+    // From Autowall::Resolve (the offsets are validated there: byte < 0x50, qword <= 0x48, aligned).
+    inline void SetShotFilter(uint32_t byteOff, uint8_t byteVal, uint32_t qOff, uint64_t qVal) {
+        if (byteOff >= 0x50 || qOff > 0x48 || (qOff & 7)) return;
+        detail::g_shotByteOff = byteOff; detail::g_shotByte = byteVal;
+        detail::g_shotQOff = qOff; detail::g_shotQ = qVal;
+        Log::Ok("[trace] bullet filter tweaks for kMaskShot traces: +0x%X |= 0x%02X, +0x%X |= 0x%llX",
+                byteOff, byteVal, qOff, (unsigned long long)qVal);
+    }
+    inline bool HasShotFilter() { return detail::g_shotQ != 0; }
     inline bool HasHitEntity() { return detail::g_ok && detail::o_hitEntity != 0; }   // (resolution only)
 
     // Like Fraction, and `hit` = the entity the trace stopped on: the pawn for a player,
