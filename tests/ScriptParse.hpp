@@ -156,6 +156,10 @@ namespace Tests { namespace Script {
         "late_hits", "seed_match", "seed_n", "inacc_err_max", "spread_err_max", "lc_checked", "lc_head_max", "lc_head_p95",
         "lc_pos", "lc_pos_max", "lc_pos_p95", "lc_ang", "lc_ang_max", "lc_ang_p95", "shootpos_err_n", "lc_fallback_n",
         "tp_held", "tp_presses", "seed_held", "self_tp_waits",
+        // ragebot cost per decision, autowall calls / skips, 2D vs 3D hit chance (dbg.hc_verify 1),
+        // presses kept on an off tick, landing holds; rage_gun.<def> (1 = the ragebot uses that gun)
+        "decisions", "dec_us_avg", "dec_us_max", "rage_aw_calls", "rage_aw_per_dec", "rage_aw_skip_dmg", "rage_aw_skip_hc",
+        "hc_eq_max", "hc_eq_n", "kept_presses", "land_held",
         "misses.nofire", "misses.seed", "misses.accuracy", "misses.eye", "misses.lagcomp_time", "misses.pose_angle",
         "misses.pose_position", "misses.pose_anim", "misses.predicted", "misses.hitbox",
         // bug-fix checks (tests/Tests.hpp FixChecks; tests/scripts/fixes.txt)
@@ -166,6 +170,7 @@ namespace Tests { namespace Script {
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>
+        if (m.size() > 9 && m.compare(0, 9, "rage_gun.") == 0) return true;   // rage_gun.<def>
         for (auto* k : kMetrics) if (m == k) return true;
         return false;
     }

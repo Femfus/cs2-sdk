@@ -5,6 +5,7 @@
 #include <imgui.h>
 #include "../Config.hpp"
 #include "../debug/Log.hpp"
+#include "../debug/Profile.hpp"
 #include "../memory/Memory.hpp"
 #include "../memory/Pattern.hpp"
 #include "../interfaces/CUserCMD.hpp"
@@ -35,24 +36,29 @@
 //   2. Scan: one pass goes over the points of every candidate in two phases. Phase 0:
 //      the capsule centres of the selected hitboxes, candidate by candidate, in hitbox
 //      priority order (head, neck, chest, stomach, pelvis, arms, legs). Phase 1 (multipoint
-//      only): the surface points (radius x scale, to the sides as seen from the eye, plus
+//      only): the surface points (radius x scale, pulled in by the spread cone: BuildPoints;
+//      to the sides as seen from the eye, plus
 //      the top of the head), again candidate by candidate. Each point is one bullet-mask
 //      trace eye -> point, visible when it stops on the target pawn (trace + hit entity).
 //      The first visible point wins. See "cost" below for the budget and the shortcuts.
 //   3. Shoot: when the weapon can fire this tick (next primary attack tick <= tick base,
 //      clip > 0, not reloading) and the hit chance is met, the command presses IN_ATTACK
-//      (UserCmd::Cmd::Press: button value, changed mask, a press step at when = 0) and is
+//      (UserCmd::Cmd::Press: button value, changed mask, a press step at when = 0; on the
+//      weapon's ready tick at its m_flNextPrimaryAttackTickRatio instead, PressWhen) and is
 //      aimed through the silent path (base + input history angles, movement fix,
 //      SaveFake; the CRC once at the end of hkCreateMove). The tick after a press
-//      releases (with a release step), so semi-automatic weapons fire again.
-//      Snipers press IN_ATTACK2 first when unscoped.
+//      releases (with a release step), so semi-automatic weapons fire again. Turned off
+//      on the press tick itself (a later CreateMove call of that command), the press and
+//      its aim stay and the release comes on the next tick (ReleaseAndReset).
+//      Snipers press IN_ATTACK2 first when unscoped. The R8 revolver is skipped (RageGunDef).
 //   Recoil compensation (rage_rcs): the bullet leaves along eye angles + the aim punch
 //      (features/AimPunch.hpp, read through the game's own function), so the command is
 //      aimed at the point's angle minus the punch, and the hit chance is simulated along
 //      the direction the bullet will really take (sent angles + punch) either way.
 //
 // Cost (ROADMAP Phase 5: 100 us per tick for all of our own work; a trace is ~10 us):
-//   - At most kTraceBudget traces per tick for the pass. When the budget runs out, the
+//   - At most kTraceBudget traces per tick for the pass (kReadyBudget on a tick the weapon
+//     can fire when the last scan had one candidate). When the budget runs out, the
 //     next tick carries on from the same place (phase, candidate, point), so a long pass
 //     is spread over a few ticks instead of costing ~280 us on one. A point is only used
 //     on the tick it was traced (or from a recent visibility result, below), never carried
@@ -61,23 +67,32 @@
 //     until it wraps around, which only delays a find by a tick or two.
 //   - Centres of every candidate come before any surface point: a centre is the surest
 //     hit, and a player with no visible centre rarely shows a usable edge either.
+//     Candidates: the player shot last (if seen visible) first, then those the visibility
+//     check saw visible, unknown, hidden; by the selection mode within each.
+//   - Capsules are read once per (pawn, tick) (Skeleton::HitboxPointsAt) for every user
+//     of them in the decision (points, hit chance, seed, BetterPoint, the autowall skips).
 //   - The visibility check (engine/Visibility.hpp) already traces one centre per body part
 //     (the thickest capsule: head_0, spine_1, pelvis, leg_upper, arm_upper), in the order
 //     head, chest, stomach, legs, arms, stopping at the first visible one. Those exact
-//     centres are not traced again when its result is fresh: a part it saw visible at most
-//     kVisAcceptMs ago counts as visible (one or two ticks: the clock moves in ~16 ms
-//     steps), and parts it saw hidden at most kVisSkipMs ago are skipped (the player's
-//     other capsules are still traced). Trade-off: the player may have
-//     moved since (~8 units in 32 ms at full run speed): a just-uncovered centre waits up
-//     to kVisSkipMs, a just-covered one can draw one shot into the cover. Other capsules
-//     and the surface points are always traced on the spot.
+//     centres are not traced again when its result is fresh: a part it saw visible on a
+//     command at most kVisAcceptTicks ticks back counts as visible (the check runs after
+//     the ragebot in a CreateMove call, so that is the previous tick's), and parts it saw
+//     hidden at most kVisSkipTicks back are skipped (the player's other capsules are still
+//     traced). Trade-off: the player may have moved since (~4 units a tick at full run
+//     speed): a just-uncovered centre waits up to kVisSkipTicks, a just-covered one can
+//     draw one shot into the cover. Other capsules and the surface points are always
+//     traced on the spot.
 //   - The point that was used last (sticky) is re-traced once when the pass has not found
 //     anything this tick (budget out mid-pass), so a target that stays in view is shot
 //     every tick for 1 trace while the pass keeps looking for better points.
 //   Typical: enemy in the open, 0-1 trace; one hidden enemy plus one partly visible,
-//   2-7 (budget + sticky); worst case kTraceBudget + 1 = 7 traces (~70 us) per tick.
-//   Hit chance adds no traces: up to kHcSamples ray-capsule tests against the capsules
-//   near the aim line, only on ticks the weapon can fire (estimated 5-30 us).
+//   2-7 (budget + sticky); worst case kTraceBudget + 1 = 7 traces (~70 us) per tick,
+//   kReadyBudget + 1 = 11 on a ready tick with one candidate.
+//   Hit chance adds no traces: up to kHcSamples tests against the capsules near the aim
+//   line, only on ticks the weapon can fire; beyond kHc2dMin units in 2D (the capsules
+//   projected once onto the aim plane), closer the exact 3D ray-capsule test.
+//   g_decQpc / g_decN / g_decMaxQpc: the time of each tick's decision (tests read them);
+//   the profile line shows "rage decide" and its parts per decision.
 //
 //   4. Auto-stop (rage_autostop, "auto-stop" below): when a shot is held back by the hit
 //      chance only because running makes the gun inaccurate, the command stops the player
@@ -100,11 +115,18 @@
 //      sticky point is re-checked first, with one more autowall call if it is hidden).
 //      Worst case per tick: kTraceBudget trace units (e.g. 2 traces + 2 autowall calls)
 //      + the sticky point (1 trace + 1 autowall call).
+//      No call (and no budget) for a hidden point that can't make it anyway (WallSkip):
+//      even open air at the best hitgroup it can land on is under the damage wanted (limbs:
+//      their own factor, so legs / arms are skipped when the minimum damage is over what
+//      a limb can take), or the hit chance can't reach rage_hitchance there even standing
+//      still (HcPossible). Not done: ordering the hidden points by damage (the hitbox
+//      priority is already head, neck, chest, stomach, pelvis, arms, legs).
 //
 //   6. Shot-tick accuracy, jump shots, slow walk (PredictAcc, PlanMove; details there). The
 //      hit chance uses the inaccuracy the server will see on the shot tick (after this
 //      command's move: speed, vz, in-air penalty floor), not GetInaccuracy's last-tick value.
-//      A tick that presses jump or lands never fires. In the air the auto-stop counter-
+//      A tick that presses jump or lands never fires, nor one that lands within kLandTicks
+//      ticks (LandingSoon). In the air the auto-stop counter-
 //      strafes before the apex window when a shot there can pass (scoped SSG 08). Slow walk
 //      (rage_slowwalk) keeps the player under 0.30 x max speed while a target is in sight.
 //      A point failing the hit chance falls back to the best other hitbox (BetterPoint).
@@ -143,16 +165,26 @@ namespace Ragebot {
     inline const char* kKeyNames   = "Always\0Mouse 4\0Mouse 5\0Shift\0Alt\0Mouse 1\0";
     constexpr int kKeyCount = sizeof(kKeyCodes) / sizeof(kKeyCodes[0]);
     inline int KeyIndex(int vk) { for (int i = 0; i < kKeyCount; ++i) if (kKeyCodes[i] == vk) return i; return 0; }
+
+    // Profile zone of one tick's decision: "rage scan" / "rage hc" / "rage better" print
+    // their time per decision against it (Profile::Zone::per), not per call.
+    inline Profile::Zone* DecideZone() {
+        PROFILE_ZONE_PTR(z, "rage decide", "game");
+        return z;
+    }
     inline bool IsKeyCode(int vk) { for (int i = 0; i < kKeyCount; ++i) if (kKeyCodes[i] == vk) return true; return false; }
 
     constexpr int       kTraceBudget = 6;     // scan traces per tick (+1 for the sticky point)
+    constexpr int       kReadyBudget = 10;    // ... on a tick the weapon can fire with one candidate
     constexpr int       kMaxPoints   = 64;
-    constexpr ULONGLONG kVisAcceptMs = 20;    // reuse a "visible" visibility result up to this old
-    constexpr ULONGLONG kVisSkipMs   = 100;   // skip centres a visibility result this recent saw hidden
+    constexpr int       kVisAcceptTicks = 1;  // reuse a "visible" visibility result up to this many ticks old
+    constexpr int       kVisSkipTicks   = 6;  // skip centres a visibility result this recent saw hidden (~94 ms)
     constexpr int       kSurface     = 10;    // Point::index of the first surface point (centres: 0..9)
 
     // ---- schema fields (resolved by Resolve(); 0 = not found, that check is skipped) ----
     inline uintptr_t m_nNextPrimaryAttackTick = 0;   // C_BasePlayerWeapon, GameTick_t (int32)
+    // optional: where inside the ready tick the weapon is ready (0..1). Missing: presses at 0.
+    inline uintptr_t m_flNextPrimaryAttackTickRatio = 0;   // C_BasePlayerWeapon, float
     inline uintptr_t m_iClip1                 = 0;   // C_BasePlayerWeapon, int32
     inline uintptr_t m_bInReload              = 0;   // C_CSWeaponBase, bool
     inline uintptr_t m_nTickBase              = 0;   // CBasePlayerController, uint32
@@ -210,6 +242,16 @@ namespace Ragebot {
         static const char* ctrl[] = { "CBasePlayerController" };
         static const char* pawn[] = { "C_CSPlayerPawn", "C_CSPlayerPawnBase" };
         m_nNextPrimaryAttackTick = FindField(wpn, 1, "m_nNextPrimaryAttackTick");
+        m_flNextPrimaryAttackTickRatio = FindField(wpn, 1, "m_flNextPrimaryAttackTickRatio");
+        // R8 revolver: it fires only after the hammer is pulled back with attack held (the
+        // "postpone fire" fields). The ragebot's one-tick press / release can't do that, so it
+        // skips the revolver (RageGunDef). Logged so a later auto-revolver knows what exists.
+        {
+            int32_t t = Schema::Offset("C_CSWeaponBase", "m_nPostponeFireReadyTicks");
+            int32_t f = Schema::Offset("C_CSWeaponBase", "m_flPostponeFireReadyFrac");
+            Log::Info("[ragebot] revolver skipped (no auto-revolver); schema postpone fire: ticks 0x%X frac 0x%X",
+                      t > 0 ? t : 0, f > 0 ? f : 0);
+        }
         m_iClip1                 = FindField(wpn, 1, "m_iClip1");
         m_bInReload              = FindField(cswb, 2, "m_bInReload");
         m_nTickBase              = FindField(ctrl, 1, "m_nTickBase");
@@ -327,6 +369,13 @@ namespace Ragebot {
         bool      fallback;  // the first point failed the hit chance: another hitbox's point (BetterPoint)
         int32_t   seed;      // spread seed of the press (engine/Seed.hpp), set with seedHc
         bool      seedHc;    // the exact seed decided this press (rage_seedhc)
+        // weapon state at the press (why a press may not fire; -1 / -1000 = unreadable)
+        int       ready;     // next primary attack tick - tick base (<= 0: ready)
+        float     ratio;     // m_flNextPrimaryAttackTickRatio (-1 unreadable)
+        float     when;      // the press step's time in the tick (0, or the ratio on the ready tick)
+        int       clip;      // m_iClip1
+        int       reload;    // m_bInReload (0 / 1, -1 unreadable)
+        int       found;     // tick the target was first found in this engagement (-1 unknown)
     };
     inline ShotInfo      g_shot{};
     inline volatile LONG g_shotSeq = 0;
@@ -376,7 +425,32 @@ namespace Ragebot {
                 return false;   // knives, grenades, C4, zeus, healthshot, nothing
         }
     }
+    // The guns the ragebot uses: every gun but the R8 revolver (def 64), which only fires
+    // after attack was held through its hammer pull (m_nPostponeFireReadyTicks); a one-tick
+    // press of it never fires (every press was a "nofire"). IsGunDef stays "is a gun" for the
+    // other features (penetration crosshair, the tests' weapon swap).
+    constexpr int kRevolverDef = 64;
+    inline bool RageGunDef(int d) { return d != kRevolverDef && IsGunDef(d); }
     inline bool IsSniperDef(int d) { return d == 9 || d == 40 || d == 11 || d == 38; }  // AWP SSG G3SG1 SCAR-20
+
+    // Ticks until the weapon is ready (next primary attack tick - tick base; <= 0 ready),
+    // -1000 when unreadable.
+    inline int ReadyIn(uintptr_t ctrl, uintptr_t weapon) {
+        if (!weapon || !ctrl || !m_nNextPrimaryAttackTick || !m_nTickBase) return -1000;
+        return Read<int32_t>(weapon + m_nNextPrimaryAttackTick) - (int)Read<uint32_t>(ctrl + m_nTickBase);
+    }
+    // When inside this tick to press: on the weapon's ready tick, its ready ratio (a press
+    // earlier in that tick is before the weapon is ready), else 0. Field missing / odd: 0.
+    inline float PressWhen(uintptr_t ctrl, uintptr_t weapon, float* ratioOut = nullptr) {
+        if (ratioOut) *ratioOut = -1.f;
+        if (!m_flNextPrimaryAttackTickRatio || !weapon) return 0.f;
+        float r = Read<float>(weapon + m_flNextPrimaryAttackTickRatio);
+        if (!std::isfinite(r) || r < 0.f || r >= 1.f) return 0.f;
+        if (ratioOut) *ratioOut = r;
+        if (ReadyIn(ctrl, weapon) != 0 || !(r > 0.f)) return 0.f;
+        float w = r + 0.005f;   // just after the ready time, not on it
+        return w < 0.995f ? w : 0.995f;
+    }
 
     // Can the weapon fire on this tick? Unknown fields count as "yes".
     // ctrl: the local player controller (its tick base).
@@ -416,12 +490,24 @@ namespace Ragebot {
 
     inline bool CentreOk(const Vector3& c) { return !c.IsZero() && std::isfinite(c.x) && std::isfinite(c.z); }
 
+    inline int     g_tick       = -1;      // the tick being decided (also keys the capsule cache)
+    // This tick's spread cone (spread + inaccuracy, tangent) for spread-aware multipoint,
+    // read once before the scan; 0 = unknown (the plain scale).
+    inline float   g_scanCone   = 0.f;
+    constexpr float kReachK     = 0.5f;    // multipoint: the cone's width at the target x this comes off the reach
+    constexpr float kReachMin   = 0.3f;    // ... but at least this x the radius stays (a partly covered capsule's edge)
+
     // Points of the selected hitboxes in priority order (hitbox order, then capsule order).
     // surface = false: the capsule centres (index 0..9 per hitbox); true: the surface
     // points (index kSurface..). Limbs only get centres.
-    inline int BuildPoints(uintptr_t pawn, const Vector3& eye, bool surface, Point* out, int cap) {
+    // Surface reach: r x scale, but no farther out than r - dist x cone x kReachK, so a
+    // point keeps part of the spread cone on the capsule (a wide cone pulls the points in,
+    // down to kReachMin x r: the edge of a capsule that is partly behind cover is the only
+    // part that can be shot at all). Under 0.5 units: centre only for that capsule.
+    // tick: the capsule cache key (Skeleton::HitboxPointsAt; -1 = read now).
+    inline int BuildPoints(uintptr_t pawn, const Vector3& eye, bool surface, Point* out, int cap, int tick = -1) {
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = Skeleton::HitboxPoints(pawn, caps, Skeleton::kMaxBoxes);
+        int n = Skeleton::HitboxPointsAt(pawn, tick, caps, Skeleton::kMaxBoxes);
         // the capsule Visibility::PartPoints traces per part (same rule: thickest, first on ties)
         int visCap[Visibility::PartCount];
         float best[Visibility::PartCount] = {};
@@ -451,6 +537,11 @@ namespace Ragebot {
                 }
                 float scale = (hb == HbHead ? g_cfg.rage_head_scale : g_cfg.rage_body_scale) / 100.f;
                 float r = c.radius * scale;
+                if (g_scanCone > 0.f) {
+                    float keep = c.radius - (centre - eye).Length() * g_scanCone * kReachK;
+                    if (keep < c.radius * kReachMin) keep = c.radius * kReachMin;
+                    if (keep < r) r = keep;
+                }
                 if (!(r > 0.5f) || !std::isfinite(r)) continue;
                 // sideways as seen from the eye: across the line of sight and the capsule axis
                 Vector3 view = (centre - eye).Normalized();
@@ -592,13 +683,39 @@ namespace Ragebot {
 
     inline bool g_hcFailLogged = false;
 
+    // 2D hit test (far targets): every capsule is projected once onto the aim plane, in the
+    // sample's own coordinates (the bullet goes along fwd + x right + y up, so a world point
+    // P is hit by the sample (x, y) = (P.right, P.up) / P.fwd). A capsule becomes a 2D segment
+    // with a radius of r / depth at each end; a sample hits when its (x, y) is within the
+    // radius (interpolated along the segment) of it. Exact enough beyond kHc2dMin units
+    // (the capsule's depth range is small against its distance); the 3D ray-capsule test is
+    // kept for anything closer. Equivalence: g_hcVerify (tests) runs both on every call
+    // and keeps the largest difference in g_hcEqMax (points of hit chance).
+    constexpr float kHc2dMin = 200.f;
+    struct Cap2 { float ax, ay, bx, by, ra, rb; };
+    inline bool          g_hcVerify = false;      // tests: compare the 2D test with the 3D one on every call
+    inline float         g_hcEqMax  = 0.f;        // largest |2D - 3D| hit chance seen (points), since reset
+    inline volatile LONG g_hcEqN    = 0;          // comparisons made
+    inline volatile LONG g_hc2d = 0, g_hc3d = 0;  // calls that used the 2D / the 3D test
+
+    inline bool Hit2D(const Cap2& c, float x, float y) {
+        float dx = c.bx - c.ax, dy = c.by - c.ay;
+        float l2 = dx * dx + dy * dy;
+        float t = l2 > 1e-12f ? ((x - c.ax) * dx + (y - c.ay) * dy) / l2 : 0.f;
+        t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+        float px = c.ax + dx * t - x, py = c.ay + dy * t - y;
+        float r = c.ra + (c.rb - c.ra) * t;
+        return px * px + py * py <= r * r;
+    }
+
     // The simulation of HitChanceOk for a given spread and inaccuracy (0..1): true when at
     // least `want` % of the samples hit the target's capsules; sets g_hc.
     inline bool HitChanceWith(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles,
                               float spread, float inacc, float want, bool full) {
+        PROFILE_ZONE_PER("rage hc", "game", DecideZone());
         if (!g_hcTableReady) BuildHcTable();
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = Skeleton::HitboxPoints(target, caps, Skeleton::kMaxBoxes);
+        int n = Skeleton::HitboxPointsAt(target, g_tick, caps, Skeleton::kMaxBoxes);
         if (n <= 0) { g_hc = -1; return true; }   // nothing to test against: the scan point was enough
 
         // aim basis
@@ -633,22 +750,49 @@ namespace Ragebot {
         float recoil = m_flRecoilIndex ? Read<float>(weapon + m_flRecoilIndex) : 99.f;
         int def = GetWeaponDefIndex(weapon);
         int need = (int)ceilf(want * kHcSamples / 100.f);
-        int hits = 0, tested = 0;
+
+        // 2D when every kept capsule end is at least kHc2dMin in front
+        Cap2 c2[Skeleton::kMaxBoxes];
+        bool flat = nk > 0;
+        for (int j = 0; j < nk && flat; ++j) {
+            const Skeleton::Capsule& c = caps[keep[j]];
+            Vector3 pa = c.a - eye, pb = c.b - eye;
+            float za = pa.Dot(fwd), zb = pb.Dot(fwd);
+            if (!(za >= kHc2dMin) || !(zb >= kHc2dMin)) { flat = false; break; }
+            c2[j] = { pa.Dot(right) / za, pa.Dot(up) / za, pb.Dot(right) / zb, pb.Dot(up) / zb, c.radius / za, c.radius / zb };
+        }
+        auto hit3d = [&](float x, float y) {
+            Vector3 dir = (fwd + right * x + up * y).Normalized();
+            Vector3 end = eye + dir * range;
+            for (int j = 0; j < nk; ++j) {
+                const Skeleton::Capsule& c = caps[keep[j]];
+                if (SegSegDist2(eye, end, c.a, c.b) <= c.radius * c.radius) return true;
+            }
+            return false;
+        };
+        auto hit2d = [&](float x, float y) {
+            for (int j = 0; j < nk; ++j) if (Hit2D(c2[j], x, y)) return true;
+            return false;
+        };
+        InterlockedIncrement(flat ? &g_hc2d : &g_hc3d);
+        bool verify = g_hcVerify && flat;
+        int hits = 0, tested = 0, hits3 = 0;
         for (int k = 0; k < kHcSamples; ++k) {
             ++tested;
             const HcSample& s = g_hcTable[k];
             float r1 = ShapeR(s.r1, def, mode, recoil) * inacc;
             float r2 = ShapeR(s.r2, def, mode, recoil) * spread;
             float x = s.c1 * r1 + s.c2 * r2, y = s.s1 * r1 + s.s2 * r2;
-            Vector3 dir = (fwd + right * x + up * y).Normalized();
-            Vector3 end = eye + dir * range;
-            for (int j = 0; j < nk; ++j) {
-                const Skeleton::Capsule& c = caps[keep[j]];
-                if (SegSegDist2(eye, end, c.a, c.b) <= c.radius * c.radius) { ++hits; break; }
-            }
+            if (flat ? hit2d(x, y) : hit3d(x, y)) ++hits;
+            if (verify) { if (hit3d(x, y)) ++hits3; continue; }   // every sample, both ways
             if (full) continue;
             if (hits >= need) break;                          // enough already
             if (hits + (kHcSamples - 1 - k) < need) break;    // can't get there any more
+        }
+        if (verify) {
+            float d = fabsf((float)(hits - hits3)) * 100.f / (float)kHcSamples;
+            if (d > g_hcEqMax) g_hcEqMax = d;
+            InterlockedIncrement(&g_hcEqN);
         }
         // debug: hits among the samples tested (the loop stops once the answer is known)
         g_hc = hits * 100 / tested;
@@ -688,7 +832,7 @@ namespace Ragebot {
         int32_t seed = Seed::Compute(sent.x, sent.y, tick);
         if (seedOut) *seedOut = seed;
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = target ? Skeleton::HitboxPoints(target, caps, Skeleton::kMaxBoxes) : 0;
+        int n = target ? Skeleton::HitboxPointsAt(target, g_tick, caps, Skeleton::kMaxBoxes) : 0;
         if (n <= 0) return false;
         int mode = weapon && m_weaponMode ? Read<int32_t>(weapon + m_weaponMode) : 0;
         float recoil = weapon && m_flRecoilIndex ? Read<float>(weapon + m_flRecoilIndex) : 99.f;
@@ -1101,6 +1245,7 @@ namespace Ragebot {
         float    fric;         // surface friction (scales the air acceleration)
         uint64_t keys;         // the player's movement keys in this command
         int      landing;      // -1 not tested yet, 0 no, 1 lands inside this tick
+        int      landing2;     // -1 not tested yet, 0 no, 1 lands within the next kLandTicks ticks
     };
     inline Motion g_mo{};
 
@@ -1154,6 +1299,7 @@ namespace Ragebot {
         Motion& m = g_mo;
         m = {};
         m.landing = -1;
+        m.landing2 = -1;
         m.vel = Read<Vector3>(ctx.pawn + Movement::m_vecAbsVelocity);
         if (!std::isfinite(m.vel.x) || !std::isfinite(m.vel.y) || !std::isfinite(m.vel.z)) m.vel = {};
         m.speed  = sqrtf(m.vel.x * m.vel.x + m.vel.y * m.vel.y);
@@ -1182,6 +1328,30 @@ namespace Ragebot {
         if (g_mo.landing < 0)
             g_mo.landing = (!g_mo.ground && g_mo.vel.z - kGravTick * 0.5f < 0.f && Movement::PredictLandFrac(pawn) >= 0.f) ? 1 : 0;
         return g_mo.landing == 1;
+    }
+
+    // Lands within the next kLandTicks ticks (one hull trace of that much fall, only asked
+    // when airborne and falling): the press is held then. One tick (Landing) let presses
+    // through whose shot tick still landed (the client's pawn is a tick behind the shot);
+    // landing adds Land x the fall speed to the inaccuracy.
+    constexpr int kLandTicks = 2;
+    inline volatile LONG g_landHeld = 0;   // presses held by LandingSoon that Landing alone let through
+    inline bool LandingSoon(uintptr_t pawn) {
+        if (g_mo.landing2 < 0) {
+            g_mo.landing2 = 0;
+            if (!g_mo.ground && Trace::Ok()) {
+                const float T = kLandTicks * kDt, half = 15.9f;
+                float dz = g_mo.vel.z * T - 0.5f * 800.f * T * T;   // fall over kLandTicks ticks
+                if (dz < 0.f) {
+                    Vector3 o = GetAbsOrigin(pawn);
+                    Vector3 a{ o.x, o.y, o.z + half + 0.1f };
+                    Vector3 b{ a.x + g_mo.vel.x * T, a.y + g_mo.vel.y * T, a.z + dz };
+                    float f = Trace::Fraction(pawn, a, b, Movement::kMaskMove, 4, half);
+                    g_mo.landing2 = f < 1.f ? 1 : 0;
+                }
+            }
+        }
+        return g_mo.landing2 == 1;
     }
 
     // World direction of relative keys for the view yaw (false: no keys / they cancel).
@@ -1518,7 +1688,8 @@ namespace Ragebot {
     }
 
     // ---- candidates ----
-    struct Cand { int slot; uintptr_t pawn; float score; bool hidden; };
+    // vis: 0 seen visible (recent visibility result), 1 unknown, 2 seen hidden
+    struct Cand { int slot; uintptr_t pawn; float score; int vis; };
     inline int g_lastShotSlot = 0;   // cycle mode: the next slot after this one comes first
 
     inline int Candidates(uintptr_t local, const Vector3& eye, const Vector3& view, Cand* out) {
@@ -1539,7 +1710,12 @@ namespace Ragebot {
             if (!(fov <= g_cfg.rage_fov)) continue;
             Cand& c = out[n++];
             c.slot = i; c.pawn = pawn;
-            c.hidden = Visibility::Get(i, pawn) == Visibility::State::Hidden;
+            Visibility::State vs = Visibility::Get(i, pawn);
+            c.vis = vs == Visibility::State::Visible ? 0 : vs == Visibility::State::Hidden ? 2 : 1;
+            // the player shot last, still in sight, first (FOV / distance / health modes):
+            // its points are the likeliest to be visible again and it keeps the aim on one
+            // target instead of flicking between two close scores
+            if (c.vis == 0 && i == g_lastShotSlot && g_cfg.rage_target != SelCycle) c.vis = -1;
             switch (g_cfg.rage_target) {
                 case SelDistance: c.score = (head - eye).Length(); break;
                 case SelHealth:   c.score = (float)Read<int32_t>(pawn + EO::m_iHealth); break;
@@ -1547,11 +1723,12 @@ namespace Ragebot {
                 default:          c.score = fov; break;
             }
         }
-        // hidden ones last, then by score (insertion sort, n <= 64)
+        // the last target in sight, then seen visible, unknown, hidden; then by score
+        // (insertion sort, n <= 64)
         for (int i = 1; i < n; ++i) {
             Cand k = out[i]; int j = i - 1;
             auto before = [](const Cand& a, const Cand& b) {
-                if (a.hidden != b.hidden) return !a.hidden;
+                if (a.vis != b.vis) return a.vis < b.vis;
                 return a.score < b.score;
             };
             while (j >= 0 && before(k, out[j])) { out[j + 1] = out[j]; --j; }
@@ -1607,6 +1784,85 @@ namespace Ragebot {
         return dmg >= NeedDamage(pawn);
     }
 
+    // ---- before an autowall call ----
+    // The best accuracy this tick can still reach (standing still: GetInaccuracy minus its
+    // move and air terms), read once before the scan (FloorBegin). A hidden point whose
+    // hit chance can't reach rage_hitchance even then gets no autowall call.
+    struct Floor { bool ok; float spread, inacc, margin; int def, mode; float recoil; };
+    inline Floor         g_floor{};
+    inline volatile LONG g_awSkipDmg = 0;   // autowall calls skipped: even open air is under the damage wanted
+    inline volatile LONG g_awSkipHc  = 0;   // ... the hit chance can't pass at that point
+
+    // Sets g_floor and g_scanCone (spread-aware multipoint) and the autowall's pellet cone.
+    // Unscoped sniper with auto-scope: unknown (the scope changes the spread), no floor.
+    inline void FloorBegin(uintptr_t local, uintptr_t weapon, int def) {
+        g_floor = {}; g_scanCone = 0.f;
+        uintptr_t fS = 0, fI = 0;
+        float spread = 0.f, inacc = 0.f, move = 0.f, air = 0.f;
+        if (!weapon || !HcGetters(weapon, fS, fI) || !CallGettersSeh(fS, fI, weapon, spread, inacc, &move, &air)) return;
+        if (!std::isfinite(spread) || !std::isfinite(inacc) || !std::isfinite(move) || !std::isfinite(air) ||
+            spread < 0.f || spread > 1.f || inacc < 0.f || move < 0.f || air < 0.f)
+            return;
+        if (IsSniperDef(def) && g_cfg.rage_autoscope && m_bIsScoped && !Read<bool>(local + m_bIsScoped)) return;
+        float still = inacc - move - air;
+        if (still < 0.f) still = 0.f;
+        if (still > 1.f) still = 1.f;
+        g_floor.spread = spread; g_floor.inacc = still;
+        g_floor.def = def;
+        g_floor.mode = m_weaponMode ? Read<int32_t>(weapon + m_weaponMode) : 0;
+        g_floor.recoil = m_flRecoilIndex ? Read<float>(weapon + m_flRecoilIndex) : 99.f;
+        // without recoil compensation the bullet leaves off the aim line by the punch
+        Vector3 punch{};
+        if (!g_cfg.rage_rcs && AimPunch::Get(local, punch))
+            g_floor.margin = tanf(sqrtf(punch.x * punch.x + punch.y * punch.y) * 0.017453292f);
+        g_floor.ok = true;
+        g_scanCone = spread + still;
+        if (g_awTick) Autowall::SetCone(spread + still);
+    }
+
+    // Can rage_hitchance % of the samples hit the target at all, aimed at `point`, at the
+    // floor accuracy? A sample hits nothing when its offset (tangent) is wider than every
+    // capsule end's angle off the aim line + its angular radius: count the samples inside.
+    inline bool HcPossible(uintptr_t pawn, const Vector3& eye, const Vector3& point) {
+        float want = g_cfg.rage_hitchance;
+        if (!g_floor.ok || !(want > 0.f)) return true;
+        if (!g_hcTableReady) BuildHcTable();
+        Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+        int n = Skeleton::HitboxPointsAt(pawn, g_tick, caps, Skeleton::kMaxBoxes);
+        Vector3 fwd = (point - eye).Normalized();
+        if (n <= 0 || fwd.IsZero()) return true;
+        float widest = 0.f;
+        for (int i = 0; i < n; ++i) {
+            for (const Vector3* e : { &caps[i].a, &caps[i].b }) {
+                Vector3 to = *e - eye;
+                float z = to.Dot(fwd);
+                if (z < 16.f) return true;                      // right in front / behind: no bound
+                float o2 = to.Dot(to) - z * z;
+                float off = (o2 > 0.f ? sqrtf(o2) : 0.f) / z + caps[i].radius / z;
+                if (off > widest) widest = off;
+            }
+        }
+        widest = widest * 1.05f + g_floor.margin + 1e-4f;
+        int need = (int)ceilf(want * kHcSamples / 100.f), in = 0;
+        for (int k = 0; k < kHcSamples; ++k) {
+            const HcSample& s = g_hcTable[k];
+            float r1 = ShapeR(s.r1, g_floor.def, g_floor.mode, g_floor.recoil) * g_floor.inacc;
+            float r2 = ShapeR(s.r2, g_floor.def, g_floor.mode, g_floor.recoil) * g_floor.spread;
+            float x = s.c1 * r1 + s.c2 * r2, y = s.s1 * r1 + s.s2 * r2;
+            if (x * x + y * y <= widest * widest && ++in >= need) return true;
+        }
+        return false;
+    }
+
+    // Would an autowall call at this hidden point be wasted? (no call, no budget then)
+    // Even open air at the best hitgroup the point can land on is under the damage wanted
+    // (limbs: their own factor; Autowall::MaxDamage), or the hit chance can't pass there.
+    inline bool WallSkip(uintptr_t pawn, const Vector3& eye, const Point& p) {
+        if (Autowall::MaxDamage(eye, p.pos, pawn, p.group) < NeedDamage(pawn)) { InterlockedIncrement(&g_awSkipDmg); return true; }
+        if (!HcPossible(pawn, eye, p.pos)) { InterlockedIncrement(&g_awSkipHc); return true; }
+        return false;
+    }
+
     // A hidden point: one autowall call (the caller counts kAwCost traces). Enough damage?
     inline bool WallDamageOk(uintptr_t pawn, const Vector3& eye, const Point& p, float& dmg, int& walls) {
         int hg = 0;
@@ -1616,11 +1872,15 @@ namespace Ragebot {
         return dmg > 0.f && dmg >= NeedDamage(pawn);
     }
 
-    inline Result Scan(uintptr_t local, const Vector3& eye, const Vector3& view, int& traces, int& reused) {
+    // budget: trace units for the pass (kTraceBudget, or kReadyBudget, see OnCreateMove).
+    inline Result Scan(uintptr_t local, const Vector3& eye, const Vector3& view, int& traces, int& reused,
+                       int budget = kTraceBudget, int* candOut = nullptr) {
+        PROFILE_ZONE_PER("rage scan", "game", DecideZone());
         Result r{};
         g_awCalls = 0;
         Cand cands[64];
         int nc = Candidates(local, eye, view, cands);
+        if (candOut) *candOut = nc;
         if (!nc) { g_cur = {}; g_sticky = {}; return r; }
         Point pts[kMaxPoints];
         int phases = g_cfg.rage_multipoint ? 2 : 1;
@@ -1634,14 +1894,14 @@ namespace Ragebot {
         bool budgetOut = false;
         for (;;) {
             const Cand& cd = cands[c.cand];
-            int np = BuildPoints(cd.pawn, eye, c.phase == 1, pts, kMaxPoints);
-            int visAccept = Visibility::MaskAged(cd.slot, cd.pawn, kVisAcceptMs);
-            int visSkip   = Visibility::MaskAged(cd.slot, cd.pawn, kVisSkipMs);
+            int np = BuildPoints(cd.pawn, eye, c.phase == 1, pts, kMaxPoints, g_tick);
+            int visAccept = Visibility::MaskTicks(cd.slot, cd.pawn, g_tick, kVisAcceptTicks);
+            int visSkip   = Visibility::MaskTicks(cd.slot, cd.pawn, g_tick, kVisSkipTicks);
             for (int k = c.point; k < np; ++k) {
                 const Point& p = pts[k];
                 int vis = VisReuse(p, visAccept, visSkip);
                 if (vis >= 0) ++reused;
-                else if (traces >= kTraceBudget) { c.point = k; budgetOut = true; break; }
+                else if (traces >= budget) { c.point = k; budgetOut = true; break; }
                 else {
                     vis = TracePoint(local, eye, p, cd.pawn, traces) ? 1 : 0;
                     if (!Trace::Ok()) { g_cur = {}; return r; }
@@ -1655,7 +1915,8 @@ namespace Ragebot {
                     return r;
                 }
                 if (!g_awTick || wallBest.found) continue;
-                if (g_awCalls >= kAwPerTick || traces + kAwCost > kTraceBudget) {
+                if (WallSkip(cd.pawn, eye, p)) continue;
+                if (g_awCalls >= kAwPerTick || traces + kAwCost > budget) {
                     c.point = k; budgetOut = true; break;   // this point again next tick
                 }
                 traces += kAwCost;
@@ -1684,7 +1945,7 @@ namespace Ragebot {
                         s.hitbox == wallBest.hitbox && s.index == wallBest.index;
             for (int ci = 0; ci < nc && !same; ++ci) {
                 if (cands[ci].slot != s.slot || cands[ci].pawn != s.pawn) continue;
-                int np = BuildPoints(s.pawn, eye, s.index >= kSurface, pts, kMaxPoints);
+                int np = BuildPoints(s.pawn, eye, s.index >= kSurface, pts, kMaxPoints, g_tick);
                 for (int k = 0; k < np; ++k) {
                     if (pts[k].hitbox != s.hitbox || pts[k].index != s.index) continue;
                     bool vis = TracePoint(local, eye, pts[k], s.pawn, traces);
@@ -1695,7 +1956,7 @@ namespace Ragebot {
                         g_sticky = s;
                         return r;
                     }
-                    if (!vis && g_awTick) {
+                    if (!vis && g_awTick && !WallSkip(s.pawn, eye, pts[k])) {
                         traces += kAwCost;
                         if (WallDamageOk(s.pawn, eye, pts[k], dmg, walls)) {
                             r = { true, s.slot, s.pawn, pts[k].pos, pts[k].hitbox, pts[k].index, true, dmg, walls };
@@ -1716,8 +1977,12 @@ namespace Ragebot {
     }
 
     // ---- per tick state ----
-    inline int     g_tick       = -1;
     inline bool    g_pressNow   = false;   // this tick presses attack
+    inline float   g_pressWhen  = 0.f;     // ... with its step at this time in the tick (PressWhen)
+    inline int     g_engageTick = -1;      // tick a point on g_engageSlot was first found (found -> press, diagnostics)
+    inline int     g_engageSlot = 0;
+    inline int     g_lastCands  = 0;       // candidates of the last scan (the ready budget: one candidate)
+    inline bool    g_pressAtRatio = true;  // tests: false = always at 0 (the old press)
     inline bool    g_pressPrev  = false;   // the last tick did
     inline bool    g_scopeNow   = false;   // this tick presses attack2
     inline bool    g_scopePrev  = false;
@@ -1731,6 +1996,7 @@ namespace Ragebot {
 
     inline void Reset() {
         g_tick = -1; g_pressNow = g_pressPrev = g_scopeNow = g_scopePrev = false;
+        g_pressWhen = 0.f; g_engageTick = -1; g_engageSlot = 0;
         g_aimNow = false; g_target = 0; g_scopeWait = 0;
         g_cur = {}; g_sticky = {}; g_awTick = false;
         g_acc.ok = false; g_mo.ok = false;
@@ -1747,6 +2013,7 @@ namespace Ragebot {
     constexpr int kFbEval = 6, kFbTraces = 3;
     inline bool BetterPoint(uintptr_t local, uintptr_t weapon, const Vector3& eye, const Vector3& punch, bool rcs,
                             Result& r, Vector3& ang, Vector3& bullet) {
+        PROFILE_ZONE_PER("rage better", "game", DecideZone());
         float want = g_cfg.rage_hitchance;
         if (!(want > 0.f) || r.wall) return false;
         // moving or outside the apex window every point fails alike: the stop / the window decides
@@ -1759,7 +2026,7 @@ namespace Ragebot {
         if (inacc > 1.f) inacc = 1.f;
         if (g_acc.ok && g_acc.weapon == weapon) inacc = g_acc.pred;
         Point pts[kMaxPoints];
-        int np = BuildPoints(r.pawn, eye, false, pts, kMaxPoints);
+        int np = BuildPoints(r.pawn, eye, false, pts, kMaxPoints, g_tick);
         struct Cnd { int k; int hc; Vector3 ang; };
         Cnd c[kFbEval]; int nc = 0;
         int hcSave = g_hc;
@@ -1788,17 +2055,73 @@ namespace Ragebot {
         return false;
     }
 
+    // IN_ATTACK pressed with its step at `when` (PressWhen): the step goes in first (sorted by
+    // time), then Press adds the value / changed bits and the shot's history entry and finds
+    // that step (deduplicated). when = 0: just Press.
+    inline void PressAttack(UserCmd::Cmd& cmd, float when) {
+        if (when > 0.f) cmd.AddStep(UserCmd::IN_ATTACK, true, when, UserCmd::StepDedupe | UserCmd::StepOntoFree);
+        cmd.Press(UserCmd::IN_ATTACK);
+    }
+
+    // What an off ragebot still has to let go, on every call of one tick.
+    struct OffRel { int tick; bool attack, attack2; };
+    inline OffRel        g_offRel{ -1, false, false };
+    inline int           g_keptTick = -1;
+    inline volatile LONG g_keptPresses = 0;   // presses kept on their command though the ragebot went off on that tick
+
+    // The command aimed at g_aimAng through the silent path (base + input history angles,
+    // mouse deltas stripped, movement rotated back). True if it was written.
+    inline bool AimCmd(TickContext& ctx) {
+        Vector3 real;
+        if (!ctx.cmd.SetViewAngles(g_aimAng.x, g_aimAng.y, UserCmd::ViewHistory | UserCmd::ViewStrip, &real)) return false;
+        ctx.cmd.FixMovement(real.y, g_aimAng.y);
+        AntiAim::SaveFake(ctx.view.x, ctx.view.y, g_aimAng.x, g_aimAng.y);
+        g_aimNow = true;
+        return true;
+    }
+
     // Off, dead or no pawn: let go of what we hold, then Reset.
-    inline void ReleaseAndReset(UserCmd::Cmd& cmd) {
+    // A press made on this very tick (an earlier CreateMove call of this command) is kept
+    // and let go on the next tick, like the on path does (g_pressPrev). Releasing it here
+    // took the press back: press and release on the one command, the shot never fired
+    // (tests: turned off right after the last press, ~half of those presses were "nofire").
+    // The release then goes onto every call of the next tick (g_offRel). Returns true when
+    // the command was aimed (a kept press keeps its aim too).
+    inline bool ReleaseAndReset(TickContext& ctx) {
+        UserCmd::Cmd& cmd = ctx.cmd;
+        int tick = ctx.tick;
+        bool keepPress = g_pressNow && tick >= 0 && g_tick == tick;
+        bool keepScope = g_scopeNow && tick >= 0 && g_tick == tick;
+        if (keepPress || keepScope) {
+            bool aimed = false;
+            if (cmd.cmd) {
+                if (keepPress) PressAttack(cmd, g_pressWhen);
+                if (keepScope) cmd.Press(UserCmd::IN_ATTACK2);
+                if (keepPress && g_target && ctx.pawn && ctx.alive) aimed = AimCmd(ctx);
+            }
+            if (g_keptTick != tick) { g_keptTick = tick; InterlockedIncrement(&g_keptPresses); }
+            return aimed;   // no Reset yet: the next tick lets go
+        }
         // a press of ours must still be let go, or the server keeps "holding" attack
-        if ((g_pressNow || g_scopeNow) && cmd.cmd) {
+        if ((g_pressNow || g_scopeNow) && tick >= 0) g_offRel = { tick, g_pressNow, g_scopeNow };
+        if (g_offRel.tick != tick) g_offRel = { -1, false, false };
+        if (g_offRel.tick >= 0 && cmd.cmd) {
+            if (g_offRel.attack)  cmd.Release(UserCmd::IN_ATTACK);
+            if (g_offRel.attack2) cmd.Release(UserCmd::IN_ATTACK2);
+        } else if ((g_pressNow || g_scopeNow) && cmd.cmd) {   // tick unreadable: as before
             if (g_pressNow) cmd.Release(UserCmd::IN_ATTACK);
             if (g_scopeNow) cmd.Release(UserCmd::IN_ATTACK2);
         }
         // walk (IN_SPEED) of ours too, unless the player holds it
         if (g_walkNow && cmd.cmd && !(cmd.Buttons() & UserCmd::IN_SPEED)) SetWalk(cmd, false);
         Reset();
+        return false;
     }
+
+    // ---- decision cost (tests and the profile line) ----
+    // QPC time of each tick's decision (the new-tick branch), summed since the tests' reset.
+    inline int64_t       g_decQpc = 0, g_decMaxQpc = 0;
+    inline volatile LONG g_decN = 0;
 
     // Called from hkCreateMove after the original, before anti-aim. Returns true if the
     // command was aimed (silently): the caller then skips the key sync like for silent aim.
@@ -1806,17 +2129,23 @@ namespace Ragebot {
         UserCmd::Cmd& cmd = ctx.cmd;
         SelfTpTrack(ctx);   // the local player teleported: wait for the movement to settle
         TpTrack(ctx.tick);  // a target teleported / appeared: per-target hold
-        if (!g_cfg.rage_enabled || !ctx.active || AntiAim::g_stop || !cmd.Ok()) { ReleaseAndReset(cmd); return false; }
+        if (!g_cfg.rage_enabled || !ctx.active || AntiAim::g_stop || !cmd.Ok()) return ReleaseAndReset(ctx);
         uintptr_t local = ctx.pawn;
-        if (!local || !ctx.alive) { ReleaseAndReset(cmd); return false; }
+        if (!local || !ctx.alive) return ReleaseAndReset(ctx);
 
         int tick = ctx.tick;
         bool userAttack = false;
         if (tick != g_tick) {
             // ---- new tick: decide ----
+            Profile::Scope zDecide(DecideZone());
+            int64_t q0 = Profile::Now();
             g_tick = tick;
             g_pressPrev = g_pressNow; g_scopePrev = g_scopeNow;
+            // turned off with a press held and back on within its release tick: let go here
+            if (g_offRel.tick == tick) { g_pressPrev |= g_offRel.attack; g_scopePrev |= g_offRel.attack2; }
+            g_offRel = { -1, false, false };
             g_pressNow = g_scopeNow = g_aimNow = false;
+            g_pressWhen = 0.f;
             if (g_scopeWait > 0) --g_scopeWait;
             g_target = 0;
             g_acc.ok = false;
@@ -1827,7 +2156,7 @@ namespace Ragebot {
             int def = ctx.weaponDef;
             bool stopOn = g_cfg.rage_autostop != StopOff && !g_stopFail;
             bool eligible = false, stopWanted = false, shot = false;
-            if (KeyActive() && IsGunDef(def) && Trace::Ok()) {
+            if (KeyActive() && RageGunDef(def) && Trace::Ok()) {
                 eligible = true;
                 if (stopOn) StopPre(ctx);
                 MotionPre(ctx);
@@ -1836,7 +2165,14 @@ namespace Ragebot {
                 int traces = 0, reused = 0;
                 // autowall + minimum damage this tick (off, broken or weapon unreadable: visible-only)
                 g_awTick = g_cfg.rage_autowall && Autowall::Ok() && Autowall::Begin(local, weapon);
-                Result r = Scan(local, eye, view, traces, reused);
+                FloorBegin(local, weapon, def);
+                // a tick the weapon can fire with one candidate gets a bigger budget: the shot
+                // is now or never for this tick, and there's nobody else to spend it on
+                bool readyNow = g_cfg.rage_autofire && CanFire(ctx.controller, weapon);
+                int budget = (readyNow && g_lastCands == 1) ? kReadyBudget : kTraceBudget;
+                int nCands = 0;
+                Result r = Scan(local, eye, view, traces, reused, budget, &nCands);
+                g_lastCands = nCands;
                 InterlockedIncrement(&g_scans);
                 g_traces = traces; g_reused = reused;
                 if (traces > g_maxTraces) g_maxTraces = traces;
@@ -1867,6 +2203,8 @@ namespace Ragebot {
                 float pspeed = PlanMove(ctx, found, airWanted, stopRun, haveV ? vmax : 0.f);
                 g_predSpeed = pspeed; g_predTick = haveV && g_mo.ok ? tick : -1;
                 if (found) PredictAcc(ctx, weapon, pspeed, g_walkNow);
+                if (!found) g_engageTick = -1;
+                else if (g_engageTick < 0 || g_engageSlot != r.slot) { g_engageTick = tick; g_engageSlot = r.slot; }
                 if (found) {
                     g_target = r.slot; g_hitbox = r.hitbox; g_point = r.index;
                     g_dmg = r.dmg; g_wall = r.wall;
@@ -1884,8 +2222,9 @@ namespace Ragebot {
                         }
                     } else if (g_cfg.rage_autofire && !g_pressPrev && canFire) {
                         Vector3 bullet = ang + punch;   // where the bullet really goes (before spread)
-                        if (g_mo.jump || (!g_mo.ground && Landing(local))) {
+                        if (g_mo.jump || (!g_mo.ground && (Landing(local) || LandingSoon(local)))) {
                             // takeoff (vz ~296 on the shot tick) or landing (+ Land x fall speed): never
+                            if (!g_mo.jump && !Landing(local)) InterlockedIncrement(&g_landHeld);
                             InterlockedIncrement(&g_tickHeld);
                         } else if (!selfSettled) {
                             // we just teleported, the movement not yet as predicted: wait
@@ -1921,6 +2260,9 @@ namespace Ragebot {
                                 stopWanted = true;
                             } else if (hcOk) {
                                 g_pressNow = true;
+                                float ratio = -1.f;
+                                g_pressWhen = PressWhen(ctx.controller, weapon, &ratio);
+                                if (!g_pressAtRatio) g_pressWhen = 0.f;
                                 shot = true;
                                 g_lastShotSlot = r.slot;
                                 InterlockedIncrement(&g_shots);
@@ -1929,7 +2271,11 @@ namespace Ragebot {
                                            rcs, g_hc, g_hcSpread, g_hcInacc, r.wall, r.dmg, r.walls,
                                            pred, pred && g_acc.airNext, g_mo.vel.z, pred ? g_acc.pvz : 0.f,
                                            pred ? g_acc.pmove : 0.f, pred ? g_acc.pair : 0.f, pspeed, fallback,
-                                           seedRes >= 0 ? g_seedLast : 0, seedRes >= 0 };
+                                           seedRes >= 0 ? g_seedLast : 0, seedRes >= 0,
+                                           ReadyIn(ctx.controller, weapon), ratio, g_pressWhen,
+                                           m_iClip1 ? Read<int32_t>(weapon + m_iClip1) : -1,
+                                           m_bInReload ? (int)Read<bool>(weapon + m_bInReload) : -1,
+                                           g_engageTick };
                                 InterlockedIncrement(&g_shotSeq);
                             } else {
                                 InterlockedIncrement(&g_hcHeld);
@@ -1948,6 +2294,9 @@ namespace Ragebot {
             if (stopOn || g_stopNow) StopDecide(ctx, eligible, stopWanted, shot);
             if (g_stopNow) g_walkNow = false;   // walk would slow the counter-strafe
             g_walkRelease = g_walkPrev && !g_walkNow && !userWalk;
+            int64_t dq = Profile::Now() - q0;
+            g_decQpc += dq; InterlockedIncrement(&g_decN);
+            if (dq > g_decMaxQpc) g_decMaxQpc = dq;
         }
 
         // ---- every call on this command: apply the decision ----
@@ -1960,7 +2309,7 @@ namespace Ragebot {
         // button-less step when no spare object is left: UserCmd::Cmd::Button)
         if (g_scopeNow)                   cmd.Press(UserCmd::IN_ATTACK2);
         else if (g_scopePrev)             cmd.Release(UserCmd::IN_ATTACK2);
-        if (g_pressNow)                   cmd.Press(UserCmd::IN_ATTACK);
+        if (g_pressNow)                   PressAttack(cmd, g_pressWhen);
         else if (g_pressPrev) {
             // let go, unless the player holds attack themselves
             if (!Input::Down(VK_LBUTTON)) cmd.Release(UserCmd::IN_ATTACK);
@@ -1968,15 +2317,7 @@ namespace Ragebot {
         // aim every shot: ours, or the player's own click while a target is found
         userAttack = cmd.Presses(UserCmd::IN_ATTACK);
         bool aim = g_target != 0 && (g_pressNow || userAttack);
-        if (aim) {
-            // base + input history angles, mouse deltas stripped, movement rotated back
-            Vector3 real;
-            if (cmd.SetViewAngles(g_aimAng.x, g_aimAng.y, UserCmd::ViewHistory | UserCmd::ViewStrip, &real)) {
-                cmd.FixMovement(real.y, g_aimAng.y);
-                AntiAim::SaveFake(ctx.view.x, ctx.view.y, g_aimAng.x, g_aimAng.y);
-                g_aimNow = true;
-            }
-        }
+        if (aim) AimCmd(ctx);
         return aim && g_aimNow;
     }
 

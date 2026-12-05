@@ -52,6 +52,7 @@ namespace Visibility {
         std::atomic<uintptr_t> pawn{ 0 };
         std::atomic<uint8_t>   mask{ 0 };    // Bit(part) of the first visible part, 0 = hidden
         std::atomic<ULONGLONG> when{ 0 };
+        std::atomic<int>       tick{ -1 };   // client_tick of the command the traces ran on
     };
     inline Slot g_slots[65];
 
@@ -88,9 +89,10 @@ namespace Visibility {
     // (head_0, spine_1, pelvis, leg_upper, arm_upper on the current agent models).
     // Returns a mask of the parts filled in. Without hitboxes: the eye and 55% of the
     // height, as head and chest.
-    inline uint8_t PartPoints(uintptr_t pawn, Vector3 out[PartCount]) {
+    // tick: the command's client_tick, for the per-tick capsule cache (-1: none).
+    inline uint8_t PartPoints(uintptr_t pawn, Vector3 out[PartCount], int tick = -1) {
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = Skeleton::HitboxPoints(pawn, caps, Skeleton::kMaxBoxes);
+        int n = Skeleton::HitboxPointsAt(pawn, tick, caps, Skeleton::kMaxBoxes);
         float best[PartCount] = {};
         uint8_t have = 0;
         for (int i = 0; i < n; ++i) {
@@ -124,9 +126,9 @@ namespace Visibility {
     }
 
     // Visible parts of one player (traces as described at the top).
-    inline uint8_t TracePlayer(uintptr_t local, const Vector3& eye, uintptr_t pawn, int& traces) {
+    inline uint8_t TracePlayer(uintptr_t local, const Vector3& eye, uintptr_t pawn, int& traces, int tick = -1) {
         Vector3 pts[PartCount];
-        uint8_t have = PartPoints(pawn, pts);
+        uint8_t have = PartPoints(pawn, pts, tick);
         uint8_t mask = 0;
         for (int k = 0; k < PartCount; ++k) {
             if (!(have & Bit(k))) continue;
@@ -163,10 +165,11 @@ namespace Visibility {
             ULONGLONG age = now - s.when.load(std::memory_order_relaxed);
             if (!same || age >= kRefreshMs) {
                 if (traces < kTraceBudget) {
-                    uint8_t mask = TracePlayer(local, eye, pawn, traces);
+                    uint8_t mask = TracePlayer(local, eye, pawn, traces, ctx.tick);
                     if (!Trace::Ok()) return;   // tracing faulted and switched itself off
                     s.mask.store(mask, std::memory_order_relaxed);
                     s.when.store(now, std::memory_order_relaxed);
+                    s.tick.store(ctx.tick, std::memory_order_relaxed);
                     s.pawn.store(pawn, std::memory_order_release);
                     same = true; age = 0;
                 } else if (!resume) {
@@ -189,6 +192,19 @@ namespace Visibility {
         const Slot& s = g_slots[slot];
         if (s.pawn.load(std::memory_order_acquire) != pawn) return -1;
         if (GetTickCount64() - s.when.load(std::memory_order_relaxed) > maxAgeMs) return -1;
+        return s.mask.load(std::memory_order_relaxed);
+    }
+
+    // Like MaskAged, by game ticks: a result traced on a command at most maxTicks before
+    // `tick` (and not after it). The ragebot decides on a tick's first CreateMove call and
+    // Update runs after it, so the newest result it can see is the previous tick's (age 1).
+    // GetTickCount64 moves in ~16 ms steps, which let a 20 ms limit take ~32 ms old results.
+    inline int MaskTicks(int slot, uintptr_t pawn, int tick, int maxTicks) {
+        if (slot < 1 || slot > 64 || tick < 0 || !Trace::Ok()) return -1;
+        const Slot& s = g_slots[slot];
+        if (s.pawn.load(std::memory_order_acquire) != pawn) return -1;
+        int t = s.tick.load(std::memory_order_relaxed);
+        if (t < 0 || t > tick || tick - t > maxTicks) return -1;
         return s.mask.load(std::memory_order_relaxed);
     }
 

@@ -15,8 +15,9 @@ weapon $weapon
 place bot $dist
 fire $shots
 expect shots >= $shots
-expect nofire_rate <= 25
+expect nofire_rate <= 3
 expect latency_max <= 8
+expect dec_us_avg <= 75
 expect hitrate >= $floor
 expect misses.recoil == 0
 expect misses.resolver == 0

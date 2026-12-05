@@ -78,6 +78,9 @@ namespace Tests { namespace Script {
         int dirN = 0; float dirMax = 0.f; double dirSum = 0.0, alongSum = 0.0;
         LONG tpHeld0 = 0, seedHeld0 = 0;    // Ragebot counters at the case start
         long selfTp0 = 0;                   // Ragebot::g_selfTpWaits at the case start
+        // ragebot cost / reliability counters at the case start (rage_cost metrics)
+        long dec0 = 0, aw0 = 0, awSkipDmg0 = 0, awSkipHc0 = 0, hcEqN0 = 0, kept0 = 0, landHeld0 = 0;
+        int64_t decQpc0 = 0;
         // bug-fix checks (Tests::FixChecks, tests/scripts/fixes.txt): counters at the case start
         long spCalls0 = 0, spObjs0 = 0, spStale0 = 0, spStaleCalls0 = 0;
         long simTicks0 = 0, simDead0 = 0, simDeadAtk0 = 0, simDeadSpd0 = 0, simDeaths0 = 0, simDeathsHeld0 = 0, simRespAtk0 = 0;
@@ -162,6 +165,10 @@ namespace Tests { namespace Script {
         c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load(); c.chO0 = Chams::g_ovDraws.load(); c.chOX0 = Chams::g_ovXqzDraws.load(); c.chOr0 = Chams::g_origDraws.load(); c.chOC0 = Chams::g_ovColChanges.load(); c.chTM0 = Chams::g_texMissing.load();
         c.chRL0 = Chams::g_remakeLive.load(); c.chPM0 = Chams::g_pairsMade.load();
         c.selfTp0 = Ragebot::g_selfTpWaits;
+        c.dec0 = Ragebot::g_decN; c.decQpc0 = Ragebot::g_decQpc; Ragebot::g_decMaxQpc = 0;
+        c.aw0 = Autowall::Calls(); c.awSkipDmg0 = Ragebot::g_awSkipDmg; c.awSkipHc0 = Ragebot::g_awSkipHc;
+        c.hcEqN0 = Ragebot::g_hcEqN; Ragebot::g_hcEqMax = 0.f;
+        c.kept0 = Ragebot::g_keptPresses; c.landHeld0 = Ragebot::g_landHeld;
         c.spCalls0 = Tests::g_spareCalls; c.spObjs0 = Tests::g_spareObjs; c.spStale0 = Tests::g_spareStale;
         c.spStaleCalls0 = Tests::g_spareStaleCalls;
         c.simTicks0 = Tests::g_simTicks; c.simDead0 = Tests::g_simDeadTicks; c.simDeadAtk0 = Tests::g_simDeadAttack;
@@ -787,6 +794,26 @@ namespace Tests { namespace Script {
         else if (m == "tp_presses") v = x.tpPresses;
         else if (m == "seed_held") v = (double)(Ragebot::g_seedHeld - S.cur.seedHeld0);
         else if (m == "self_tp_waits") v = (double)(Ragebot::g_selfTpWaits - S.cur.selfTp0);
+        // ragebot cost per decision (one per tick it ran; us), autowall calls / skips, the 2D
+        // hit chance vs 3D (dbg.hc_verify 1), presses kept on an off tick, landing holds
+        else if (m == "decisions") v = (double)(Ragebot::g_decN - S.cur.dec0);
+        else if (m == "dec_us_avg") {
+            long n = Ragebot::g_decN - S.cur.dec0;
+            v = n > 0 ? (double)(Ragebot::g_decQpc - S.cur.decQpc0) * Profile::UsPerTick() / n : 0.0;
+        }
+        else if (m == "dec_us_max") v = (double)Ragebot::g_decMaxQpc * Profile::UsPerTick();
+        else if (m == "rage_aw_calls") v = (double)(Autowall::Calls() - S.cur.aw0);
+        else if (m == "rage_aw_per_dec") {
+            long n = Ragebot::g_decN - S.cur.dec0;
+            v = n > 0 ? (double)(Autowall::Calls() - S.cur.aw0) / n : 0.0;
+        }
+        else if (m == "rage_aw_skip_dmg") v = (double)(Ragebot::g_awSkipDmg - S.cur.awSkipDmg0);
+        else if (m == "rage_aw_skip_hc") v = (double)(Ragebot::g_awSkipHc - S.cur.awSkipHc0);
+        else if (m == "hc_eq_max") v = Ragebot::g_hcEqMax;
+        else if (m == "hc_eq_n") v = (double)(Ragebot::g_hcEqN - S.cur.hcEqN0);
+        else if (m == "kept_presses") v = (double)(Ragebot::g_keptPresses - S.cur.kept0);
+        else if (m == "land_held") v = (double)(Ragebot::g_landHeld - S.cur.landHeld0);
+        else if (m.compare(0, 9, "rage_gun.") == 0) v = Ragebot::RageGunDef(atoi(m.c_str() + 9)) ? 1.0 : 0.0;   // rage_gun.64: 0
         // bug-fix checks (Tests::FixChecks; respawns: Sample)
         else if (m == "spare_calls") v = (double)(Tests::g_spareCalls - S.cur.spCalls0);
         else if (m == "spare_objs") v = (double)(Tests::g_spareObjs - S.cur.spObjs0);

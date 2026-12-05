@@ -204,7 +204,25 @@ namespace Tests {
 
     // c.<name> = value (then Sanitize). False with err on an unknown name or a bad value
     // (c unchanged then).
+    // Test-only switches that are not config fields, as "dbg.<name>" (set / cfg.dbg.<name>=):
+    //   dbg.hc_verify 0|1    Ragebot::g_hcVerify: the 2D hit chance against the 3D one on every call
+    //   dbg.press_ratio 0|1  Ragebot::g_pressAtRatio: the press step at the ready ratio (1) or at 0
+    // Only g_cfg itself sets them (a validating copy doesn't); Finish puts them back.
+    inline bool DbgSet(bool apply, const char* name, const char* value, std::string& err) {
+        bool* knob = !strcmp(name, "dbg.hc_verify") ? &Ragebot::g_hcVerify
+                   : !strcmp(name, "dbg.press_ratio") ? &Ragebot::g_pressAtRatio : nullptr;
+        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio)"; return false; }
+        if (strcmp(value, "0") && strcmp(value, "1")) { err = std::string("bad value \"") + value + "\" for " + name + " (0 / 1)"; return false; }
+        if (apply) {
+            *knob = value[0] == '1';
+            if (knob == &Ragebot::g_hcVerify) { Ragebot::g_hcEqMax = 0.f; }
+        }
+        return true;
+    }
+    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; }
+
     inline bool CfgSet(Config& c, const char* name, const char* value, std::string& err) {
+        if (!strncmp(name, "dbg.", 4)) return DbgSet(&c == &g_cfg, name, value, err);
         Config t = c;
 #define CFG_SET(f) if (!strcmp(name, #f)) {                                                              \
             if (!CfgText::Parse(t.f, value)) {                                                        \
@@ -427,6 +445,7 @@ namespace Tests {
     inline void Finish(bool aborted, const char* why, bool canSendCmds) {
         Run& r = *g_run;
         g_cfg = g_savedCfg;                      // the player's config back
+        DbgReset();                              // test-only switches (DbgSet) back
         g_weaponSelect = 0;
         Hold(0);
         g_strafe = 0; g_strafeT0 = -1;

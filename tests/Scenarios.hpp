@@ -160,9 +160,13 @@ namespace Tests {
         Vector3    target{};
         int        logStart = 0;       // ShotLog index at the start of the case
         int64_t    costQpc0 = 0; int costCalls0 = 0; int64_t costMax = 0;
+        // per decision (Ragebot::g_dec*), autowall calls, kept presses at the case start
+        int64_t    decQpc0 = 0; long dec0 = 0, aw0 = 0, kept0 = 0, hcEqN0 = 0;
         struct Result { int presses, fired, nofire, hits, misses, head, killed, reasons[ShotLog::RCount];
                         float hcSum; int hcN; float punchSum; int latMin, latMax, latSum;
-                        float costAvg, costMax; float camMove; };
+                        float costAvg, costMax; float camMove;
+                        float decAvg, decMax; long decN, awCalls, kept; float hcEq; long hcEqN;
+                        int f2pMin, f2pMax, f2pN; double f2pSum; };   // found -> press ticks (ShotInfo::found)
         Vector3    cam0{};             // camera at the start of the case (silent aim: must not move)
         std::vector<Result> results;
         void (*onCase)(const Run&, const RageState&) = nullptr;   // overlay case text (default OverlayCase)
@@ -390,6 +394,9 @@ namespace Tests {
                 ShotLog::g_tag = (int)st->ci;
                 st->logStart = ShotLog::g_count;
                 st->costQpc0 = g_rageQpc; st->costCalls0 = g_rageCalls; g_rageMaxQpc = 0;
+                st->decQpc0 = Ragebot::g_decQpc; st->dec0 = Ragebot::g_decN; Ragebot::g_decMaxQpc = 0;
+                st->aw0 = Autowall::Calls(); st->kept0 = Ragebot::g_keptPresses;
+                st->hcEqN0 = Ragebot::g_hcEqN; Ragebot::g_hcEqMax = 0.f;
                 st->cam0 = ViewAngles(r.client);
                 g_cfg.rage_hitchance = r.Param("hc", nullptr) ? r.ParamF("hc", 0.f) : c.hc;
                 g_cfg.rage_enabled = true;
@@ -418,7 +425,14 @@ namespace Tests {
                 g_cfg.rage_enabled = false;
                 return Wait;
             }
-            g_cfg.rage_enabled = fired + pending < want;
+            // Off once enough presses are out, but never on a press tick: this step runs after
+            // the tick's first CreateMove call, the game's later calls build the same command,
+            // and the ragebot turned off there lets go of attack (it used to do that on the
+            // press's own command: "nofire"). offpress=1 turns it off on every press tick on
+            // purpose (and back on the next): the ragebot must keep those presses itself.
+            bool offPress = r.ParamI("offpress", 0) != 0;
+            g_cfg.rage_enabled = fired + pending < want || (Ragebot::g_pressNow && !offPress);
+            if (offPress && Ragebot::g_pressNow) g_cfg.rage_enabled = false;
             if (fired < want || pending) return Wait;
             g_cfg.rage_enabled = false;
             int calls = g_rageCalls - st->costCalls0;
@@ -426,13 +440,31 @@ namespace Tests {
             RageState::Result res{};
             res.costAvg = calls ? (float)((g_rageQpc - st->costQpc0) * us / calls) : 0.f;
             res.costMax = (float)(g_rageMaxQpc * us);
+            res.decN   = Ragebot::g_decN - st->dec0;
+            res.decAvg = res.decN ? (float)((Ragebot::g_decQpc - st->decQpc0) * us / res.decN) : 0.f;
+            res.decMax = (float)(Ragebot::g_decMaxQpc * us);
+            res.awCalls = Autowall::Calls() - st->aw0;
+            res.kept = Ragebot::g_keptPresses - st->kept0;
+            res.hcEq = Ragebot::g_hcEqMax; res.hcEqN = Ragebot::g_hcEqN - st->hcEqN0;
+            res.f2pMin = 1 << 30;
             Vector3 cam = ViewAngles(r.client);
             res.camMove = fmaxf(fabsf(cam.x - st->cam0.x), fabsf(Aimbot::AngleDiff(cam.y, st->cam0.y)));
             res.latMin = 1 << 30;
             for (int i = st->logStart; i < ShotLog::g_count; ++i) {
                 const ShotLog::Shot& s = ShotLog::g_shots[i];
                 ++res.presses;
-                if (s.state == ShotLog::NoFire) { ++res.nofire; continue; }
+                if (s.in.found >= 0 && s.in.tick >= s.in.found) {
+                    int d = s.in.tick - s.in.found;
+                    res.f2pMin = d < res.f2pMin ? d : res.f2pMin; res.f2pMax = d > res.f2pMax ? d : res.f2pMax;
+                    res.f2pSum += d; ++res.f2pN;
+                }
+                if (s.state == ShotLog::NoFire) {
+                    ++res.nofire;
+                    // why a press may not fire: the weapon's state at the press
+                    r.Out("  nofire: tick %d ready %d (next attack - tick base) ratio %.3f when %.3f clip %d reload %d",
+                          s.in.tick, s.in.ready, s.in.ratio, s.in.when, s.in.clip, s.in.reload);
+                    continue;
+                }
                 ++res.fired;
                 if (s.hc >= 0) { res.hcSum += (float)s.hc; ++res.hcN; }
                 res.punchSum += s.punchLen;
@@ -446,15 +478,17 @@ namespace Tests {
                 } else { ++res.misses; ++res.reasons[s.reason]; }
             }
             if (!res.hits) res.latMin = 0;
+            if (!res.f2pN) res.f2pMin = 0;
             st->results.push_back(res);
             if (r.ParamI("verbose", 0)) {
                 static const char* kState[] = { "pending", "HIT", "miss", "nofire" };
                 for (int i = st->logStart; i < ShotLog::g_count; ++i) {
                     const ShotLog::Shot& s = ShotLog::g_shots[i];
-                    r.Out("  shot %3d tick %d %-6s dmg %3d%s lat %d reason %-13s dist %5.0f punch (%5.2f %5.2f) centre eff/aim %d/%d spread+inacc %.4f hc %d",
+                    r.Out("  shot %3d tick %d %-6s dmg %3d%s lat %d reason %-13s dist %5.0f punch (%5.2f %5.2f) centre eff/aim %d/%d spread+inacc %.4f hc %d ready %d ratio %.3f when %.3f found %d",
                           i - st->logStart, s.in.tick, kState[s.state], s.dmg, s.head ? " head" : "     ", s.latency,
                           s.state == ShotLog::Miss ? ShotLog::kReasonNames[s.reason] : "-", s.dist, s.in.punch.x, s.in.punch.y,
-                          s.centreEff, s.centreAim, s.spread + s.inacc, s.hc);
+                          s.centreEff, s.centreAim, s.spread + s.inacc, s.hc, s.in.ready, s.in.ratio, s.in.when,
+                          s.in.found >= 0 ? s.in.tick - s.in.found : -1);
                 }
             }
             r.Out("%s: %d/%d hits", c.name, res.hits, res.fired);
@@ -474,9 +508,10 @@ namespace Tests {
         }, 0 });
 
         // 7 report
-        r.steps.push_back({ "report", [st, nospread](Run& r) -> Res {
-            r.Out("%-10s %5s %5s %6s %6s %6s | %5s %5s %6s %6s %6s %5s | %5s %6s %8s %9s", "case", "shots", "hits", "hit%",
-                  "head%", "nofire", "occl", "moved", "recoil", "spread", "resolv", "unkn", "hc%", "punch", "lat t", "cost us");
+        r.steps.push_back({ "report", [st, nospread, quick](Run& r) -> Res {
+            r.Out("%-10s %5s %5s %6s %6s %6s | %5s %5s %6s %6s %6s %5s | %5s %6s %8s %9s | %9s %5s %7s %4s", "case", "shots", "hits", "hit%",
+                  "head%", "nofire", "occl", "moved", "recoil", "spread", "resolv", "unkn", "hc%", "punch", "lat t", "cost us",
+                  "dec us", "aw", "f>p", "kept");
             for (size_t k = 0; k < st->results.size(); ++k) {
                 const auto& x = st->results[k];
                 const RageCase& c = *st->cases[k];
@@ -485,22 +520,37 @@ namespace Tests {
                 char hc[16]; if (x.hcN) snprintf(hc, sizeof(hc), "%.0f", x.hcSum / x.hcN); else snprintf(hc, sizeof(hc), "off");
                 char lat[24]; snprintf(lat, sizeof(lat), "%d-%d", x.latMin, x.latMax);
                 char cost[24]; snprintf(cost, sizeof(cost), "%.0f/%.0f", x.costAvg, x.costMax);
-                r.Out("%-10s %5d %5d %5.0f%% %5.0f%% %6d | %5d %5d %6d %6d %6d %5d | %5s %6.2f %8s %9s", c.name, x.fired, x.hits,
+                char dec[24]; snprintf(dec, sizeof(dec), "%.0f/%.0f", x.decAvg, x.decMax);
+                char f2p[24]; snprintf(f2p, sizeof(f2p), "%.1f/%d", x.f2pN ? x.f2pSum / x.f2pN : 0.0, x.f2pMax);
+                r.Out("%-10s %5d %5d %5.0f%% %5.0f%% %6d | %5d %5d %6d %6d %6d %5d | %5s %6.2f %8s %9s | %9s %5ld %7s %4ld", c.name, x.fired, x.hits,
                       hit, head, x.nofire, x.reasons[ShotLog::ROcclusion], x.reasons[ShotLog::RMoved],
                       x.reasons[ShotLog::RRecoil], x.reasons[ShotLog::RSpread], x.reasons[ShotLog::RResolver],
-                      x.reasons[ShotLog::RUnknown], hc, x.fired ? x.punchSum / x.fired : 0.f, lat, cost);
+                      x.reasons[ShotLog::RUnknown], hc, x.fired ? x.punchSum / x.fired : 0.f, lat, cost, dec, x.awCalls, f2p, x.kept);
             }
             r.Out("(hit signal: server hit counter %d, health fallback %d; head%% = health drop >= %d with the test damage scales, "
                   "killing hits left out; "
-                  "lat t = ticks from press to hit; cost = ragebot us per CreateMove call avg/max)",
+                  "lat t = ticks from press to hit; cost = ragebot us per CreateMove call avg/max; dec us = per decision "
+                  "(one a tick) avg/max; aw = autowall calls; f>p = ticks from the target found to the press avg/max; "
+                  "kept = presses the ragebot kept on a tick it was turned off)",
                   ShotLog::g_hitsBySignal[0], ShotLog::g_hitsBySignal[1], ShotLog::kHeadDrop);
+            // nofire ceiling 3 % (measured 0 after the press-tick release fix; before: 1 a case = 5-14 %); nofire_max=X
+            float nofireMax = r.ParamF("nofire_max", 3.f);
+            float decCap = r.ParamF("dec_cap", 75.f);    // us per decision, average over the case (measured 24-32)
             for (size_t k = 0; k < st->results.size(); ++k) {
                 const auto& x = st->results[k];
                 const RageCase& c = *st->cases[k];
                 int want = st->shots > 0 ? st->shots : c.shots;
                 float hit = x.fired ? 100.f * x.hits / x.fired : 0.f;
                 r.AddCheck(x.fired >= want, "%s: %d/%d shots fired and resolved", c.name, x.fired, want);
-                r.AddCheck(x.nofire * 4 <= x.presses, "%s: presses that did not fire %d/%d (<= 25%%)", c.name, x.nofire, x.presses);
+                r.AddCheck(x.nofire * 100.f <= nofireMax * x.presses, "%s: presses that did not fire %d/%d (<= %.0f%%)",
+                           c.name, x.nofire, x.presses, nofireMax);
+                if (!Ragebot::g_hcVerify)   // the 2D-vs-3D check runs both tests: not the real cost
+                    r.AddCheck(x.decAvg <= decCap, "%s: ragebot cost per decision %.0f us avg (<= %.0f), worst %.0f, %ld decisions",
+                               c.name, x.decAvg, decCap, x.decMax, x.decN);
+                if (r.ParamI("offpress", 0)) r.AddCheck(x.kept >= 1, "%s: offpress: presses kept by the ragebot %ld (>= 1)", c.name, x.kept);
+                if (Ragebot::g_hcVerify && x.hcEqN)
+                    r.AddCheck(x.hcEq <= 2.f, "%s: hit chance 2D vs 3D: largest difference %.1f points over %ld calls (<= 2)",
+                               c.name, x.hcEq, x.hcEqN);
                 if (x.hits) r.AddCheck(x.latMax <= 8, "%s: hit pairing latency %d-%d ticks (<= 8)", c.name, x.latMin, x.latMax);
                 r.AddCheck(x.camMove < 0.05f, "%s: camera moved %.3f deg while firing (silent aim: < 0.05)", c.name, x.camMove);
                 if (r.ParamI("rcs", 1)) {
@@ -554,6 +604,9 @@ namespace Tests {
             int h = ShotLog::HitCounter(r.local);
             r.AddCheck(h >= 0, "hit counter (m_totalHitsOnServer): %d", h);
             r.AddCheck(Trace::Ok(), "engine trace: %s", Trace::Ok() ? "ok" : "off");
+            // the R8 revolver can't fire with a one-tick press (hammer pull): not a ragebot gun
+            r.AddCheck(!Ragebot::RageGunDef(Ragebot::kRevolverDef) && Ragebot::RageGunDef(1) && Ragebot::IsGunDef(Ragebot::kRevolverDef),
+                       "ragebot guns: revolver (64) skipped, Deagle (1) used, revolver still a gun for the other features");
             return Next;
         }, 1000 });
     }
