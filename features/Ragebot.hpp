@@ -50,7 +50,8 @@
 //      releases (with a release step), so semi-automatic weapons fire again. Turned off
 //      on the press tick itself (a later CreateMove call of that command), the press and
 //      its aim stay and the release comes on the next tick (ReleaseAndReset).
-//      Snipers press IN_ATTACK2 first when unscoped. The R8 revolver is skipped (RageGunDef).
+//      Snipers press IN_ATTACK2 first when unscoped. The R8 revolver holds attack instead
+//      (auto-revolver, section 10).
 //   Recoil compensation (rage_rcs): the bullet leaves along eye angles + the aim punch
 //      (features/AimPunch.hpp, read through the game's own function), so the command is
 //      aimed at the point's angle minus the punch, and the hit chance is simulated along
@@ -145,6 +146,16 @@
 //      and the client may still be interpolating it. Counted in g_tpHeld. Separate from
 //      the local player's own teleport wait (SelfTpTrack, g_selfTpWaits), checked first.
 //
+//   9. Shoot position (interfaces/ShootPos.hpp, TickContext::shootPos): the server fires from
+//      the weapon services' shoot-position history at the shot's player time minus the interp
+//      amount (about a tick behind the eye while moving), so every geometric test of the
+//      decision (scan traces, hit chance, seed, autowall, BetterPoint) starts there. Off /
+//      outside the history: ctx.eye as before. g_useShootPos (tests: dbg.shoot_pos) switches it.
+//
+//  10. Auto-revolver (R8ReadyIn and the R8 notes there): with the postpone-fire fields resolved
+//      the R8 is a ragebot gun: attack is held through the 13-tick hammer pull while a target is
+//      likely, and on the tick the pull is done only when the shot passes like a normal press.
+//
 // Hook points: VisibleDamageOk / WallDamageOk (minimum damage, autowall) and
 // HitChanceOk (spread simulation against the target's hitbox capsules, below).
 namespace Ragebot {
@@ -186,6 +197,11 @@ namespace Ragebot {
     // optional: where inside the ready tick the weapon is ready (0..1). Missing: presses at 0.
     inline uintptr_t m_flNextPrimaryAttackTickRatio = 0;   // C_BasePlayerWeapon, float
     inline uintptr_t m_iClip1                 = 0;   // C_BasePlayerWeapon, int32
+    // R8 hammer pull (C_CSWeaponBase; all three or no auto-revolver: g_r8Ok)
+    inline uintptr_t m_nPostponeFireReadyTicks = 0;  // GameTick_t: fires once attack is held up to here
+    inline uintptr_t m_flPostponeFireReadyFrac = 0;  // float: ... and this fraction of that tick
+    inline uintptr_t m_bIsHauledBack           = 0;  // bool: the hammer pull is running
+    inline bool      g_r8Ok                    = false;
     inline uintptr_t m_bInReload              = 0;   // C_CSWeaponBase, bool
     inline uintptr_t m_nTickBase              = 0;   // CBasePlayerController, uint32
     inline uintptr_t m_bIsScoped              = 0;   // C_CSPlayerPawn, bool
@@ -243,14 +259,18 @@ namespace Ragebot {
         static const char* pawn[] = { "C_CSPlayerPawn", "C_CSPlayerPawnBase" };
         m_nNextPrimaryAttackTick = FindField(wpn, 1, "m_nNextPrimaryAttackTick");
         m_flNextPrimaryAttackTickRatio = FindField(wpn, 1, "m_flNextPrimaryAttackTickRatio");
-        // R8 revolver: it fires only after the hammer is pulled back with attack held (the
-        // "postpone fire" fields). The ragebot's one-tick press / release can't do that, so it
-        // skips the revolver (RageGunDef). Logged so a later auto-revolver knows what exists.
+        // R8 revolver (auto-revolver, R8 below): the hammer pull fields. All three or the
+        // revolver stays skipped (RageGunDef), one line either way.
         {
-            int32_t t = Schema::Offset("C_CSWeaponBase", "m_nPostponeFireReadyTicks");
-            int32_t f = Schema::Offset("C_CSWeaponBase", "m_flPostponeFireReadyFrac");
-            Log::Info("[ragebot] revolver skipped (no auto-revolver); schema postpone fire: ticks 0x%X frac 0x%X",
-                      t > 0 ? t : 0, f > 0 ? f : 0);
+            static const char* cwb[] = { "C_CSWeaponBase" };
+            m_nPostponeFireReadyTicks = FindField(cwb, 1, "m_nPostponeFireReadyTicks");
+            m_flPostponeFireReadyFrac = FindField(cwb, 1, "m_flPostponeFireReadyFrac");
+            m_bIsHauledBack           = FindField(cwb, 1, "m_bIsHauledBack");
+            g_r8Ok = m_nPostponeFireReadyTicks && m_flPostponeFireReadyFrac && m_bIsHauledBack;
+            if (g_r8Ok) Log::Ok("[ragebot] auto-revolver: postpone ticks 0x%X frac 0x%X hauled back 0x%X",
+                                (unsigned)m_nPostponeFireReadyTicks, (unsigned)m_flPostponeFireReadyFrac,
+                                (unsigned)m_bIsHauledBack);
+            else        Log::Warn("[ragebot] auto-revolver off (revolver skipped): a postpone-fire field is missing");
         }
         m_iClip1                 = FindField(wpn, 1, "m_iClip1");
         m_bInReload              = FindField(cswb, 2, "m_bInReload");
@@ -321,6 +341,7 @@ namespace Ragebot {
                           (unsigned)vd_jumpInit, (unsigned)vd_jumpApex);
 
         Autowall::Resolve();   // fails closed: the ragebot stays visible-only
+        ShootPos::Resolve();   // fails closed: shots are planned from the eye (ctx.eye)
     }
 
     // ---- debug (read by Debug::Tick / the debug draw) ----
@@ -376,6 +397,10 @@ namespace Ragebot {
         int       clip;      // m_iClip1
         int       reload;    // m_bInReload (0 / 1, -1 unreadable)
         int       found;     // tick the target was first found in this engagement (-1 unknown)
+        // set after the aggregate init above
+        Vector3   eyeRaw;    // ctx.eye (origin + view offset); eye is the shoot position when shootOk
+        bool      shootOk;   // eye came from the shoot-position history (interfaces/ShootPos.hpp)
+        int       r8In;      // revolver: R8ReadyIn at the press (1000 = not a revolver / not hauled)
     };
     inline ShotInfo      g_shot{};
     inline volatile LONG g_shotSeq = 0;
@@ -425,12 +450,12 @@ namespace Ragebot {
                 return false;   // knives, grenades, C4, zeus, healthshot, nothing
         }
     }
-    // The guns the ragebot uses: every gun but the R8 revolver (def 64), which only fires
-    // after attack was held through its hammer pull (m_nPostponeFireReadyTicks); a one-tick
-    // press of it never fires (every press was a "nofire"). IsGunDef stays "is a gun" for the
-    // other features (penetration crosshair, the tests' weapon swap).
+    // The guns the ragebot uses: every gun; the R8 revolver (def 64) only with the auto-revolver
+    // (g_r8Ok: it fires only after attack was held through its hammer pull, a one-tick press
+    // never fires). IsGunDef stays "is a gun" for the other features (penetration crosshair,
+    // the tests' weapon swap).
     constexpr int kRevolverDef = 64;
-    inline bool RageGunDef(int d) { return d != kRevolverDef && IsGunDef(d); }
+    inline bool RageGunDef(int d) { return (d != kRevolverDef || g_r8Ok) && IsGunDef(d); }
     inline bool IsSniperDef(int d) { return d == 9 || d == 40 || d == 11 || d == 38; }  // AWP SSG G3SG1 SCAR-20
 
     // Ticks until the weapon is ready (next primary attack tick - tick base; <= 0 ready),
@@ -467,6 +492,41 @@ namespace Ragebot {
         }
         return true;
     }
+
+    // ---- auto-revolver (R8; needs g_r8Ok) ----
+    // The hammer pull, static (client 0x817D90 -> 0x818520, build 2000951; the server runs the
+    // same code), every time the weapon thinks:
+    //   attack held, weapon ready (next primary attack reached), m_bIsHauledBack 0: ready time =
+    //     now + 13 ticks (same fraction) -> m_nPostponeFireReadyTicks / Frac, hauled = 1, no shot
+    //   attack held, hauled: no shot before the ready time; from it on: next primary attack =
+    //     ready time, hauled = 0, the shot leaves (one bullet, primary mode)
+    //   no attack button held (IN_ATTACK / IN_ATTACK2 / bit 34) or reload: ready = INT_MAX, 0,
+    //     hauled = 0 (the pull starts over)
+    // So: hold attack while a target is likely (found with the R8 in the last kR8KeepTicks
+    // ticks) and the weapon is ready; on a tick the pull is done (R8ReadyIn <= 0, the shot
+    // can leave this tick) keep holding only when the shot passes everything a normal press
+    // needs (aimed, hit chance, stop, holds), else let go: a new 13-tick pull, never a blind
+    // shot. One tick before (R8ReadyIn == 1) with no target this tick, or one the hit chance
+    // fails from there: let go as well.
+    constexpr int kR8KeepTicks = 32;
+    // Hauled: ready tick - tick base (<= 0: the shot can leave this tick). Not hauled /
+    // unreadable: 1000.
+    inline int R8ReadyIn(uintptr_t ctrl, uintptr_t weapon) {
+        if (!g_r8Ok || !weapon || !ctrl || !m_nTickBase) return 1000;
+        if (!Read<bool>(weapon + m_bIsHauledBack)) return 1000;
+        int r = Read<int32_t>(weapon + m_nPostponeFireReadyTicks);
+        if (r == 0x7FFFFFFF) return 1000;
+        int d = r - (int)Read<uint32_t>(ctrl + m_nTickBase);
+        return d < 1000 ? d : 1000;
+    }
+    inline bool          g_r8Mode = false;        // this tick: R8 in hand, the ragebot owns its attack button
+    inline bool          g_r8Hold = false;        // this tick holds attack for it
+    inline bool          g_r8Prev = false;        // the last tick did
+    inline int           g_r8Seen = -100000;      // last tick a target was found with it
+    inline int           g_r8In   = 1000;         // R8ReadyIn at this tick's decision
+    inline volatile LONG g_r8Cock = 0;            // ticks held for the pull (no shot possible)
+    inline volatile LONG g_r8Fire = 0;            // ticks held in the fire window (a shot decided)
+    inline volatile LONG g_r8Drop = 0;            // pulls let go (no target / shot not ok when done)
 
     // ---- points ----
     inline int HitboxOf(const Skeleton::Capsule& c) {
@@ -1988,6 +2048,8 @@ namespace Ragebot {
     inline int     g_engageSlot = 0;
     inline int     g_lastCands  = 0;       // candidates of the last scan (the ready budget: one candidate)
     inline bool    g_pressAtRatio = true;  // tests: false = always at 0 (the old press)
+    inline bool    g_useShootPos = true;   // tests: false = plan shots from ctx.eye (before ShootPos)
+    inline volatile LONG g_shootUsed = 0, g_shootEye = 0;   // decisions planned from ShootPos / from the eye
     inline bool    g_pressPrev  = false;   // the last tick did
     inline bool    g_scopeNow   = false;   // this tick presses attack2
     inline bool    g_scopePrev  = false;
@@ -2008,6 +2070,7 @@ namespace Ragebot {
         g_acc.ok = false; g_mo.ok = false;
         g_walkPrev = g_walkRelease = false;
         g_predTick = -1;
+        g_r8Mode = g_r8Hold = g_r8Prev = false; g_r8In = 1000;
         PlanEnd();
         StopEnd();
     }
@@ -2064,6 +2127,14 @@ namespace Ragebot {
     // IN_ATTACK pressed with its step at `when` (PressWhen): the step goes in first (sorted by
     // time), then Press adds the value / changed bits and the shot's history entry and finds
     // that step (deduplicated). when = 0: just Press.
+    // Revolver fire tick: attack is held (no press), so the game set no shot history entry;
+    // the server then falls back to an older time. Mark entry 0 like a press does.
+    inline void R8ShotEntry(UserCmd::Cmd& cmd) {
+        if (!cmd.cmd) return;
+        cmd.Touch();
+        __try { UserCmd::Cmd::SetAttack1StartRaw(cmd.C()); }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
     inline void PressAttack(UserCmd::Cmd& cmd, float when) {
         if (when > 0.f) cmd.AddStep(UserCmd::IN_ATTACK, true, when, UserCmd::StepDedupe | UserCmd::StepOntoFree);
         cmd.Press(UserCmd::IN_ATTACK);
@@ -2096,12 +2167,16 @@ namespace Ragebot {
     inline bool ReleaseAndReset(TickContext& ctx) {
         UserCmd::Cmd& cmd = ctx.cmd;
         int tick = ctx.tick;
-        bool keepPress = g_pressNow && tick >= 0 && g_tick == tick;
+        bool held = g_pressNow || g_r8Hold;   // the revolver's hold counts as a press here
+        bool keepPress = held && tick >= 0 && g_tick == tick;
         bool keepScope = g_scopeNow && tick >= 0 && g_tick == tick;
         if (keepPress || keepScope) {
             bool aimed = false;
             if (cmd.cmd) {
-                if (keepPress) PressAttack(cmd, g_pressWhen);
+                if (keepPress) {
+                    if (g_r8Mode) cmd.SetHeld(UserCmd::IN_ATTACK, true);
+                    else          PressAttack(cmd, g_pressWhen);
+                }
                 if (keepScope) cmd.Press(UserCmd::IN_ATTACK2);
                 if (keepPress && g_target && ctx.pawn && ctx.alive) aimed = AimCmd(ctx);
             }
@@ -2109,13 +2184,13 @@ namespace Ragebot {
             return aimed;   // no Reset yet: the next tick lets go
         }
         // a press of ours must still be let go, or the server keeps "holding" attack
-        if ((g_pressNow || g_scopeNow) && tick >= 0) g_offRel = { tick, g_pressNow, g_scopeNow };
+        if ((held || g_scopeNow) && tick >= 0) g_offRel = { tick, held, g_scopeNow };
         if (g_offRel.tick != tick) g_offRel = { -1, false, false };
         if (g_offRel.tick >= 0 && cmd.cmd) {
             if (g_offRel.attack)  cmd.Release(UserCmd::IN_ATTACK);
             if (g_offRel.attack2) cmd.Release(UserCmd::IN_ATTACK2);
-        } else if ((g_pressNow || g_scopeNow) && cmd.cmd) {   // tick unreadable: as before
-            if (g_pressNow) cmd.Release(UserCmd::IN_ATTACK);
+        } else if ((held || g_scopeNow) && cmd.cmd) {   // tick unreadable: as before
+            if (held) cmd.Release(UserCmd::IN_ATTACK);
             if (g_scopeNow) cmd.Release(UserCmd::IN_ATTACK2);
         }
         // walk (IN_SPEED) of ours too, unless the player holds it
@@ -2152,6 +2227,7 @@ namespace Ragebot {
             g_offRel = { -1, false, false };
             g_pressNow = g_scopeNow = g_aimNow = false;
             g_pressWhen = 0.f;
+            g_r8Prev = g_r8Hold; g_r8Hold = g_r8Mode = false; g_r8In = 1000;
             if (g_scopeWait > 0) --g_scopeWait;
             g_target = 0;
             g_acc.ok = false;
@@ -2166,7 +2242,14 @@ namespace Ragebot {
                 eligible = true;
                 if (stopOn) StopPre(ctx);
                 MotionPre(ctx);
-                const Vector3& eye  = ctx.eye;
+                // the server fires from the shoot-position history (ShootPos), not the eye now:
+                // scan traces, hit chance, seed and autowall all start there
+                bool fromShoot = g_useShootPos && ctx.shootOk;
+                InterlockedIncrement(fromShoot ? &g_shootUsed : &g_shootEye);
+                const Vector3& eye  = fromShoot ? ctx.shootPos : ctx.eye;
+                bool isR8 = def == kRevolverDef && g_r8Ok;
+                g_r8Mode = isR8;
+                if (isR8) g_r8In = R8ReadyIn(ctx.controller, weapon);
                 const Vector3& view = ctx.view;
                 int traces = 0, reused = 0;
                 // autowall + minimum damage this tick (off, broken or weapon unreadable: visible-only)
@@ -2209,6 +2292,9 @@ namespace Ragebot {
                 float pspeed = PlanMove(ctx, found, airWanted, stopRun, haveV ? vmax : 0.f);
                 g_predSpeed = pspeed; g_predTick = haveV && g_mo.ok ? tick : -1;
                 if (found) PredictAcc(ctx, weapon, pspeed, g_walkNow);
+                if (isR8 && found) g_r8Seen = tick;
+                // revolver: the pull is done, the shot can leave this tick
+                bool r8Window = isR8 && g_r8In <= 0;
                 if (!found) g_engageTick = -1;
                 else if (g_engageTick < 0 || g_engageSlot != r.slot) { g_engageTick = tick; g_engageSlot = r.slot; }
                 if (found) {
@@ -2226,7 +2312,17 @@ namespace Ragebot {
                             g_scopeNow = true; g_scopeWait = 24;
                             InterlockedIncrement(&g_scopes);
                         }
-                    } else if (g_cfg.rage_autofire && !g_pressPrev && canFire) {
+                    } else if (isR8 && g_cfg.rage_autofire && canFire && !r8Window) {
+                        // revolver: pull the hammer / keep it pulled (no shot can leave this tick).
+                        // Done next tick (a pull started at when 0 is ready at that tick's start,
+                        // before a release step there could act): keep it only if the shot would
+                        // pass the hit chance from here
+                        g_r8Hold = g_r8In != 1 || !(g_cfg.rage_hitchance > 0.f) ||
+                                   HitChanceOk(weapon, r.pawn, eye, ang + punch);
+                        if (g_r8Hold) InterlockedIncrement(&g_r8Cock);
+                        if (stopOn && g_r8In <= kStopEarly)
+                            stopWanted = StopWanted(weapon, r.pawn, eye, ang + punch, false, true);
+                    } else if (g_cfg.rage_autofire && (isR8 ? r8Window : !g_pressPrev) && canFire) {
                         Vector3 bullet = ang + punch;   // where the bullet really goes (before spread)
                         if (g_mo.jump || (!g_mo.ground && (Landing(local) || LandingSoon(local)))) {
                             // takeoff (vz ~296 on the shot tick) or landing (+ Land x fall speed): never
@@ -2266,6 +2362,7 @@ namespace Ragebot {
                                 stopWanted = true;
                             } else if (hcOk) {
                                 g_pressNow = true;
+                                if (isR8) { g_r8Hold = true; InterlockedIncrement(&g_r8Fire); }
                                 float ratio = -1.f;
                                 g_pressWhen = PressWhen(ctx.controller, weapon, &ratio);
                                 if (!g_pressAtRatio) g_pressWhen = 0.f;
@@ -2282,6 +2379,7 @@ namespace Ragebot {
                                            m_iClip1 ? Read<int32_t>(weapon + m_iClip1) : -1,
                                            m_bInReload ? (int)Read<bool>(weapon + m_bInReload) : -1,
                                            g_engageTick };
+                                g_shot.eyeRaw = ctx.eye; g_shot.shootOk = fromShoot; g_shot.r8In = g_r8In;
                                 InterlockedIncrement(&g_shotSeq);
                             } else {
                                 InterlockedIncrement(&g_hcHeld);
@@ -2294,6 +2392,14 @@ namespace Ragebot {
                         stopWanted = StopWanted(weapon, r.pawn, eye, ang + punch, false, true);
                     }
                 }
+                // revolver, no target this tick but one a moment ago: keep the pull going, unless
+                // it is done next tick (let go: no blind shot)
+                if (isR8 && !found && g_cfg.rage_autofire && g_r8In > 1 && tick - g_r8Seen <= kR8KeepTicks &&
+                    CanFire(ctx.controller, weapon)) {
+                    g_r8Hold = true;
+                    InterlockedIncrement(&g_r8Cock);
+                }
+                if (isR8 && g_r8Prev && !g_r8Hold && g_r8In < 1000) InterlockedIncrement(&g_r8Drop);
             } else {
                 PlanEnd();
             }
@@ -2315,14 +2421,26 @@ namespace Ragebot {
         // button-less step when no spare object is left: UserCmd::Cmd::Button)
         if (g_scopeNow)                   cmd.Press(UserCmd::IN_ATTACK2);
         else if (g_scopePrev)             cmd.Release(UserCmd::IN_ATTACK2);
-        if (g_pressNow)                   PressAttack(cmd, g_pressWhen);
-        else if (g_pressPrev) {
+        if (g_r8Mode) {
+            // revolver: attack held through the pull and the shot (SetHeld: a press step on the
+            // first tick only); the shot's history entry on a fire tick; let go otherwise
+            if (g_r8Hold) {
+                cmd.SetHeld(UserCmd::IN_ATTACK, true);
+                if (g_pressNow) R8ShotEntry(cmd);
+            } else if ((g_r8Prev || g_pressPrev) && !Input::Down(VK_LBUTTON)) {
+                cmd.Release(UserCmd::IN_ATTACK);
+            }
+        }
+        else if (g_pressNow)              PressAttack(cmd, g_pressWhen);
+        else if (g_pressPrev || g_r8Prev) {
             // let go, unless the player holds attack themselves
             if (!Input::Down(VK_LBUTTON)) cmd.Release(UserCmd::IN_ATTACK);
         }
         // aim every shot: ours, or the player's own click while a target is found
         userAttack = cmd.Presses(UserCmd::IN_ATTACK);
-        bool aim = g_target != 0 && (g_pressNow || userAttack);
+        // (the revolver's fire tick is aimed even when it lets go: the release step and the
+        // shot could share the tick's start)
+        bool aim = g_target != 0 && (g_pressNow || userAttack || (g_r8Mode && g_r8In <= 0));
         if (aim) AimCmd(ctx);
         return aim && g_aimNow;
     }

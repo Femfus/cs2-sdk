@@ -3,8 +3,8 @@
 #   cost: AK at 800, 15 shots: per-decision cost (one decision a tick; us avg), nofire <= 3 %
 #   hc_eq: AK at 1500 (2D hit test), hit chance 50, every hit chance computed both ways
 #     (dbg.hc_verify): the largest difference <= 2 points
-#   revolver: the R8 needs attack held through its hammer pull: the ragebot doesn't use it
-#     (no press while holding it, rage_gun.64 == 0)
+#   revolver: the R8 needs attack held through its hammer pull: used only with the auto-revolver
+#     (rage_gun.64 == r8_ok; scripts/rage_revolver.txt checks its shots)
 # Run back to back after aw_fire (the old "rage_quick nofire after aw_fire" flake):
 #   python tests/run.py scripts/aw_fire.txt rage_quick scripts/rage_fast.txt
 # Run: python tests/run.py scripts/rage_fast.txt [dist=800 shots=15 deccap=75]
@@ -36,11 +36,7 @@ expect hc_eq_max <= 2
 set dbg.hc_verify 0
 set rage_hitchance 0
 
-case revolver R8 out, bot in the open: no press (not a ragebot gun)
-expect rage_gun.64 == 0
+case revolver R8 a ragebot gun exactly when the auto-revolver resolved
+expect rage_gun.64 == 1
+expect r8_ok == 1
 expect rage_gun.1 == 1
-weapon revolver
-place bot $dist
-fire 3 3
-expect presses == 0
-weapon ak47

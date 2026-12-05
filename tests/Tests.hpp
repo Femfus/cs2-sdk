@@ -207,11 +207,13 @@ namespace Tests {
     // Test-only switches that are not config fields, as "dbg.<name>" (set / cfg.dbg.<name>=):
     //   dbg.hc_verify 0|1    Ragebot::g_hcVerify: the 2D hit chance against the 3D one on every call
     //   dbg.press_ratio 0|1  Ragebot::g_pressAtRatio: the press step at the ready ratio (1) or at 0
+    //   dbg.shoot_pos 0|1    Ragebot::g_useShootPos: plan shots from the shoot-position history (1) or ctx.eye
     // Only g_cfg itself sets them (a validating copy doesn't); Finish puts them back.
     inline bool DbgSet(bool apply, const char* name, const char* value, std::string& err) {
         bool* knob = !strcmp(name, "dbg.hc_verify") ? &Ragebot::g_hcVerify
-                   : !strcmp(name, "dbg.press_ratio") ? &Ragebot::g_pressAtRatio : nullptr;
-        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio)"; return false; }
+                   : !strcmp(name, "dbg.press_ratio") ? &Ragebot::g_pressAtRatio
+                   : !strcmp(name, "dbg.shoot_pos") ? &Ragebot::g_useShootPos : nullptr;
+        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio, dbg.shoot_pos)"; return false; }
         if (strcmp(value, "0") && strcmp(value, "1")) { err = std::string("bad value \"") + value + "\" for " + name + " (0 / 1)"; return false; }
         if (apply) {
             *knob = value[0] == '1';
@@ -219,7 +221,7 @@ namespace Tests {
         }
         return true;
     }
-    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; }
+    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; Ragebot::g_useShootPos = true; }
 
     inline bool CfgSet(Config& c, const char* name, const char* value, std::string& err) {
         if (!strncmp(name, "dbg.", 4)) return DbgSet(&c == &g_cfg, name, value, err);

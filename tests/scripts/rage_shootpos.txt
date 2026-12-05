@@ -1,0 +1,130 @@
+# Shoot position (interfaces/ShootPos.hpp, TickContext::shootPos): the server fires from the
+# weapon services' shoot-position history at the shot's player time - interp, not the eye now.
+#   sp_stand:  standing, every entry is the eye: shoot position == eye (<= 0.1), never outside the
+#              ring, the time from the input history entry, interp >= 1 tick, the ring's newest entry
+#              == the eye (checks the layout: ws+0xE8, 32 x 0x14, head +0x368, count +0x36C)
+#   sp_run:    running (D held, no ragebot): differs by about one tick of movement (avg >= 1, <= 16)
+#   sp_jump:   jumping in place: differs (vertical), never outside the ring
+#   sp_bhop:   bhop + Subtick strafe at strafe_steps $steps: never outside the ring (the server
+#              keeps 32 steps; more than ~11 steps a tick and it falls back to the eye)
+#   then before / after pairs (dbg.shoot_pos 0 = shots planned from the eye, 1 = from ShootPos):
+#   AK running Quick stop, AK strafing, SSG 08 jumping, Deagle running. Floors only (no rate
+#   comparison inside one run): the table at the end gives hits / misses by reason per pair.
+# Run: python tests/run.py scripts/rage_shootpos.txt [dist=800 shots=15 wait=40 steps=8]
+param dist 800
+param shots 15
+param wait 40
+param steps 8
+param arena 300
+param reach 864
+spot nuke
+setup
+bots 1
+leash 250
+truth on
+weapon ak47
+
+case sp_stand standing: shoot position == eye
+place bot $dist
+mark
+wait 1
+expect shootpos_ready == 1
+expect shootpos_ticks >= 50
+expect shootpos_ok_frac >= 0.95
+expect shootpos_entry_frac >= 0.95
+expect shootpos_stand_n >= 50
+expect shootpos_stand_diff_max <= 0.1
+expect shootpos_newest_err_max <= 0.1
+expect shootpos_miss == 0
+expect shootpos_interp >= 0.99
+expect shootpos_age_min >= 0
+expect shootpos_entry_dt_min >= -1
+expect shootpos_entry_dt_max <= 1
+
+case sp_run running (D), no ragebot: about one tick of movement behind the eye
+arena $arena $reach
+move d
+wait 0.4
+mark
+wait 1.5
+move off
+expect shootpos_ok_frac >= 0.95
+expect shootpos_move_n >= 50
+expect shootpos_move_diff_avg >= 1
+expect shootpos_move_diff_max <= 16
+expect shootpos_miss == 0
+
+case sp_jump jumping in place
+arena $arena $reach
+jump on 48
+mark
+wait 2
+jump off
+expect takeoffs >= 2
+expect shootpos_ok_frac >= 0.95
+expect shootpos_miss == 0
+
+case sp_bhop bhop + W, Subtick strafe ($steps segments): the ring still covers the query
+arena $arena $reach
+weapon knife
+set strafe_mode 2
+set strafe_steps $steps
+move w
+bhop on
+mark
+wait 3
+bhop off
+move off
+set strafe_mode 0
+expect takeoffs >= 3
+expect shootpos_ok_frac >= 0.9
+expect shootpos_miss == 0
+weapon ak47
+set rage_hitchance 50
+set rage_autostop 1
+
+for sp 0 1
+  case run_ak_sp$sp AK, D held, Quick stop, dbg.shoot_pos $sp
+  set dbg.shoot_pos $sp
+  arena $arena $reach
+  weapon ak47
+  place bot $dist
+  move d
+  wait 0.4
+  fire $shots $wait
+  move off
+  expect shots >= 5
+  expect air_presses == 0
+
+  case strafe_ak_sp$sp AK, A/D every 16 ticks, Quick stop, dbg.shoot_pos $sp
+  arena $arena $reach
+  place bot $dist
+  strafe on 16
+  wait 0.4
+  fire $shots $wait
+  strafe off
+  expect shots >= 5
+
+  case jump_ssg_sp$sp scoped SSG 08, running jumps, dbg.shoot_pos $sp
+  arena $arena $reach
+  weapon ssg08
+  place bot $dist
+  move d
+  jump on 64
+  fire 6 20
+  jump off
+  move off
+  expect takeoff_presses == 0
+  expect landing_presses == 0
+
+  case run_deagle_sp$sp Deagle, D held, Quick stop, dbg.shoot_pos $sp
+  arena $arena $reach
+  weapon deagle
+  place bot $dist
+  move d
+  wait 0.4
+  fire $shots $wait
+  move off
+  expect shots >= 5
+end
+set dbg.shoot_pos 1

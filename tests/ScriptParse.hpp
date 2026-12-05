@@ -133,6 +133,11 @@ namespace Tests { namespace Script {
         // ragebot counters (since the case started) and per-press details
         "slow_speed_max", "slow_speed_ticks", "walk_held_after", "tick_held", "air_held", "fallbacks", "air_stop_ticks", "slow_ticks", "model_err_max", "model_err_avg",
         "model_err_n", "takeoff_presses", "landing_presses", "window_presses", "airnext_presses", "air_nowindow", "pspeed_max", "pspeed_ratio_max", "pspeed_err_max",
+        // shoot position (interfaces/ShootPos.hpp) and the auto-revolver
+        "shootpos_ready", "shootpos_ticks", "shootpos_ok_frac", "shootpos_miss", "shootpos_entry_frac", "shootpos_entry_dt_min",
+        "shootpos_entry_dt_max", "shootpos_interp", "shootpos_age_avg", "shootpos_age_min", "shootpos_age_max",
+        "shootpos_newest_err_max", "shootpos_move_n", "shootpos_move_diff_max", "shootpos_move_diff_avg", "shootpos_stand_n",
+        "shootpos_stand_diff_max", "shootpos_used", "shootpos_eye", "r8_ok", "r8_cock", "r8_fire", "r8_drop",
         "fallback_presses", "wall_presses", "open_presses", "air_shots", "air_hits", "wall_shots", "wall_hits", "wall_misses",
         "pred_dmg_min", "pred_dmg_max", "aw_err_max", "aw_err_avg", "aw_err_n", "aw_err_le1", "aw_signed_avg",
         // autowall right now, at the first enemy bot (Autowall::Damage / OpenDamage)

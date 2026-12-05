@@ -1,0 +1,36 @@
+# Auto-revolver (features/Ragebot.hpp R8): the R8 fires only after attack was held through its
+# 13-tick hammer pull (m_nPostponeFireReadyTicks / m_bIsHauledBack). The ragebot holds attack
+# while a target is likely, keeps holding on the tick the pull is done only when the shot is ok
+# (aimed, hit chance), else lets go (r8_drop: a new pull, no blind shot).
+#   r8_open:  R8 at $dist, bot in the open, hc 0: presses, shots, hits; held ticks for the pull
+#   r8_hc:    the same at hc 60: still shots (the pull restarts when the hit chance fails)
+# Run: python tests/run.py scripts/rage_revolver.txt [dist=600 shots=6 wait=30]
+param dist 600
+param shots 6
+param wait 30
+spot nuke
+setup
+bots 1
+truth on
+
+case r8_open R8 at $dist, hc 0
+expect r8_ok == 1
+expect rage_gun.64 == 1
+weapon revolver
+place bot $dist
+fire $shots $wait
+expect presses >= 1
+expect shots >= 1
+expect hits >= 1
+expect r8_cock >= 10
+expect r8_fire >= 1
+expect nofire_rate <= 50
+
+case r8_hc R8 at $dist, hc 60
+set rage_hitchance 60
+place bot $dist
+fire $shots $wait
+expect shots >= 1
+expect r8_fire >= 1
+set rage_hitchance 0
+weapon ak47

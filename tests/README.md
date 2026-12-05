@@ -473,6 +473,14 @@ written into every command by `Tests::ApplyMove`, before Movement and the ragebo
 them as the player's keys, auto-stop included), and they combine: `bhop on` + `strafe on` =
 strafe-jumping. They end with `off` or at the end of the run.
 
+Shoot position / auto-revolver metrics (`MetricShootPos`): `shootpos_ready`, `shootpos_ticks`, `shootpos_ok_frac`,
+`shootpos_miss` (ticks the query fell outside the ring), `shootpos_entry_frac` / `shootpos_entry_dt_min` / `_max`
+(the shot's player tick from the input history entry, minus the tick base), `shootpos_interp` (ticks),
+`shootpos_age_avg` / `_min` / `_max` (query behind the ring's newest entry, ticks), `shootpos_newest_err_max`
+(newest entry vs the eye), `shootpos_move_n` / `shootpos_move_diff_max` / `_avg` (>= 100 u/s), `shootpos_stand_n` /
+`shootpos_stand_diff_max`, `shootpos_used` / `shootpos_eye` (decisions planned from each); `r8_ok`, `r8_cock`,
+`r8_fire`, `r8_drop`. Switch: `set dbg.shoot_pos 0|1`.
+
 Metrics (per case): `presses` (ragebot presses), `shots` (fired and resolved), `hits`,
 `misses`, `misses.<occlusion|moved|recoil|spread|resolver|unknown>`, `nofire`, `nofire_rate`
 (%), `pending`, `head`, `killed`, `hitrate` (% of shots), `headrate`, `latency_max`,
@@ -712,7 +720,9 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 |---|---|---|
 | `aw_static.txt` | open air 300 / 800 / 1500: chain == formula within 0.5 %, hitgroup 1 / 2, no walls; the client reads the replicated `mp_damage_scale_*`; thin wall 0 < pred < open; thick wall 0; 500 random rays | ratio 1.0002-1.0023; scales x0.05 -> 6.78 = 135.6 x 0.05; thin: 23 % of open (head 32.4, chest 8.1); 22-39 us per call |
 | `aw_fire.txt` | through the thin wall, nospread, one hitbox: every hit's prediction vs the health lost (scales head x0.1 / body x0.25); wallbang AK / AWP (spread on, min damage 10): presses, hits, misses `wall` not `occlusion`; thick wall: 0 presses and AK fire held on the bot does no damage; thin: held fire does; min damage = pred + 5: 0 presses, pred - 5: presses; legs only with min damage 50: no autowall call at all (`rage_aw_skip_dmg`), no press | chest pred 2.06 -> 2/3, head 3.29 -> 3/4 (max error 0.94, mean 0.40-0.43); wallbang AK 9/15, AWP 4/5 |
-| `rage_fast.txt` | ragebot speed / reliability: AK at 800, per-decision cost <= 150 us and nofire <= 5 %; AK at 1500, hc 50: the 2D hit chance within 2 points of the 3D one on every call; the R8 revolver: no press (not a ragebot gun). Run after `aw_fire.txt` + `rage_quick` | |
+| `rage_fast.txt` | ragebot speed / reliability: AK at 800, per-decision cost <= 150 us and nofire <= 5 %; AK at 1500, hc 50: the 2D hit chance within 2 points of the 3D one on every call; the R8 revolver is a ragebot gun exactly when the auto-revolver resolved (`rage_gun.64`, `r8_ok`). Run after `aw_fire.txt` + `rage_quick` | |
+| `rage_shootpos.txt` | shoot position (`interfaces/ShootPos.hpp`): standing == eye (<= 0.1) and the ring's newest entry == eye; running ~1 tick of movement behind (avg >= 1, max <= 16); jumping / bhop + Subtick strafe: never outside the 32-entry ring (`shootpos_miss` 0); then before / after pairs (`dbg.shoot_pos 0` / `1`): AK running and strafing, SSG 08 jumping, Deagle running (compare hits / misses by reason in the table) | |
+| `rage_revolver.txt` | auto-revolver: R8 at 600, hc 0 and 60: presses, shots, hits, held pull ticks (`r8_cock`), fire-window holds (`r8_fire`) | |
 | `rage_jump.txt` | shot-tick model error standing / running / jumping; AK / Deagle / AWP jumping: no air shot, no press on takeoff / landing (held: `tick_held`); scoped SSG jumping / bhop / hc 0: air shots in the apex window, predicted and real speed under 0.34 x max; slow walk; BetterPoint fallback at 1500 | model error 0 (8e-8 jumping); AK / Deagle / AWP 0 presses in 20 s, ~50 takeoff / landing holds |
 | `rage_runshoot.txt` | running / strafing / walking AK (Quick, Full) and Deagle: every press judged and every shot under 0.34 x max, binomial floors | |
 | `rage_targets.txt` | standing / crouching / walking bot (bots can't jump from the console) | |

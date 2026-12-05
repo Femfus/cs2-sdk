@@ -604,9 +604,12 @@ namespace Tests {
             int h = ShotLog::HitCounter(r.local);
             r.AddCheck(h >= 0, "hit counter (m_totalHitsOnServer): %d", h);
             r.AddCheck(Trace::Ok(), "engine trace: %s", Trace::Ok() ? "ok" : "off");
-            // the R8 revolver can't fire with a one-tick press (hammer pull): not a ragebot gun
-            r.AddCheck(!Ragebot::RageGunDef(Ragebot::kRevolverDef) && Ragebot::RageGunDef(1) && Ragebot::IsGunDef(Ragebot::kRevolverDef),
-                       "ragebot guns: revolver (64) skipped, Deagle (1) used, revolver still a gun for the other features");
+            // the R8 revolver needs attack held through its hammer pull: a ragebot gun only with the
+            // auto-revolver (its postpone-fire fields resolved)
+            r.AddCheck(Ragebot::RageGunDef(Ragebot::kRevolverDef) == Ragebot::g_r8Ok && Ragebot::RageGunDef(1) &&
+                       Ragebot::IsGunDef(Ragebot::kRevolverDef),
+                       "ragebot guns: revolver (64) %s (auto-revolver %s), Deagle (1) used, revolver still a gun for the other features",
+                       Ragebot::RageGunDef(Ragebot::kRevolverDef) ? "used" : "skipped", Ragebot::g_r8Ok ? "on" : "off");
             return Next;
         }, 1000 });
     }

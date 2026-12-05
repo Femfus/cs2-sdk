@@ -74,6 +74,15 @@ namespace Tests { namespace Script {
         long chRL0 = 0, chPM0 = 0;           // chams remade pairs gone live, material pairs made
         // slow walk: speed on ticks with the plan on for 10+ ticks in a row
         int slowStreak = 0, slowSpTicks = 0; float slowSpMax = 0.f;
+        // shoot position (interfaces/ShootPos.hpp, TickContext::shootPos), sampled once per tick:
+        // ok ticks, |shootPos - eye| moving (>= 100 u/s) / standing (< 1 u/s on the ground), the
+        // ring's newest entry vs the eye, the query's age behind the newest entry (ticks),
+        // entry tick - tick base, ticks the query fell outside the ring
+        int spTicks = 0, spOk = 0, spMoveN = 0, spStandN = 0, spEntry = 0, spMiss = 0, spAgeN = 0;
+        float spMoveMax = 0.f, spStandMax = 0.f, spNewestMax = 0.f, spAgeMax = -1e9f, spAgeMin = 1e9f, spInterp = -1.f;
+        int spDtMin = 1 << 30, spDtMax = -(1 << 30);
+        double spMoveSum = 0.0, spAgeSum = 0.0;
+        long shootUsed0 = 0, shootEye0 = 0, r8Cock0 = 0, r8Fire0 = 0, r8Drop0 = 0;   // Ragebot counters at the case start
         // movement direction vs the held keys (anti-aim sweep): ticks >= 50 u/s on the ground
         int dirN = 0; float dirMax = 0.f; double dirSum = 0.0, alongSum = 0.0;
         LONG tpHeld0 = 0, seedHeld0 = 0;    // Ragebot counters at the case start
@@ -158,6 +167,8 @@ namespace Tests { namespace Script {
     inline void Baseline(CaseRun& c) {
         StrafeBaseline(c);
         c.held0 = Ragebot::g_tickHeld; c.airHeld0 = Ragebot::g_airHeld; c.fb0 = Ragebot::g_fallbacks;
+        c.shootUsed0 = Ragebot::g_shootUsed; c.shootEye0 = Ragebot::g_shootEye;
+        c.r8Cock0 = Ragebot::g_r8Cock; c.r8Fire0 = Ragebot::g_r8Fire; c.r8Drop0 = Ragebot::g_r8Drop;
         c.airStop0 = Ragebot::g_airStopTicks; c.slow0 = Ragebot::g_slowTicks;
         c.hfx0 = HitFx::g_spawned.load(); c.hfxMerged0 = HitFx::g_merged.load(); c.hfxLast = c.hfx0;
         c.penRuns0 = PenCrosshair::g_runs.load();
@@ -559,8 +570,41 @@ namespace Tests { namespace Script {
         return true;
     }
 
+    // Shoot position (interfaces/ShootPos.hpp) and auto-revolver metrics.
+    inline bool MetricShootPos(const State& S, const std::string& m, double& v) {
+        const CaseRun& c = S.cur;
+        // shoot position (interfaces/ShootPos.hpp; -1 = no sample)
+        if (m == "shootpos_ready") v = ShootPos::Ready() ? 1.0 : 0.0;
+        else if (m == "shootpos_ticks") v = c.spTicks;
+        else if (m == "shootpos_ok_frac") v = c.spTicks ? (double)c.spOk / c.spTicks : 0.0;
+        else if (m == "shootpos_miss") v = c.spMiss;
+        else if (m == "shootpos_entry_frac") v = c.spTicks ? (double)c.spEntry / c.spTicks : 0.0;
+        else if (m == "shootpos_entry_dt_min") v = c.spEntry ? c.spDtMin : -9999.0;
+        else if (m == "shootpos_entry_dt_max") v = c.spEntry ? c.spDtMax : -9999.0;
+        else if (m == "shootpos_interp") v = c.spInterp;
+        else if (m == "shootpos_age_avg") v = c.spAgeN ? c.spAgeSum / c.spAgeN : -1.0;
+        else if (m == "shootpos_age_min") v = c.spAgeN ? c.spAgeMin : -1.0;
+        else if (m == "shootpos_age_max") v = c.spAgeN ? c.spAgeMax : -1.0;
+        else if (m == "shootpos_newest_err_max") v = c.spNewestMax;
+        else if (m == "shootpos_move_n") v = c.spMoveN;
+        else if (m == "shootpos_move_diff_max") v = c.spMoveN ? c.spMoveMax : -1.0;
+        else if (m == "shootpos_move_diff_avg") v = c.spMoveN ? c.spMoveSum / c.spMoveN : -1.0;
+        else if (m == "shootpos_stand_n") v = c.spStandN;
+        else if (m == "shootpos_stand_diff_max") v = c.spStandN ? c.spStandMax : -1.0;
+        else if (m == "shootpos_used") v = Ragebot::g_shootUsed - c.shootUsed0;
+        else if (m == "shootpos_eye") v = Ragebot::g_shootEye - c.shootEye0;
+        // auto-revolver (features/Ragebot.hpp R8)
+        else if (m == "r8_ok") v = Ragebot::g_r8Ok ? 1.0 : 0.0;
+        else if (m == "r8_cock") v = Ragebot::g_r8Cock - c.r8Cock0;
+        else if (m == "r8_fire") v = Ragebot::g_r8Fire - c.r8Fire0;
+        else if (m == "r8_drop") v = Ragebot::g_r8Drop - c.r8Drop0;
+        else return false;
+        return true;
+    }
+
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
         if (MetricArenaPool(S, m, v)) return true;
+        if (MetricShootPos(S, m, v)) return true;
         if (MetricChams(S, m, v)) return true;
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
@@ -1107,6 +1151,37 @@ namespace Tests { namespace Script {
         }
     }
 
+    // Shoot position per tick (ShootPos::g_last is this tick's TickContext::Build).
+    inline void ResetShootPos(CaseRun& c) {
+        c.spTicks = c.spOk = c.spMoveN = c.spStandN = c.spEntry = c.spMiss = c.spAgeN = 0;
+        c.spMoveMax = c.spStandMax = c.spNewestMax = 0.f; c.spAgeMax = -1e9f; c.spAgeMin = 1e9f; c.spInterp = -1.f;
+        c.spDtMin = 1 << 30; c.spDtMax = -(1 << 30);
+        c.spMoveSum = c.spAgeSum = 0.0;
+    }
+    inline void SampleShootPos(Run& r, CaseRun& c, float sp, bool gr) {
+        if (!r.ctx || !ShootPos::Ready()) return;
+        const ShootPos::Info& in = ShootPos::g_last;
+        ++c.spTicks;
+        if (in.reason == ShootPos::RBefore || in.reason == ShootPos::RAfter) ++c.spMiss;
+        if (in.count >= 2 && in.newestErr >= 0.f) c.spNewestMax = fmaxf(c.spNewestMax, in.newestErr);
+        if (in.reason == ShootPos::ROff || in.reason == ShootPos::RNoRing || in.reason == ShootPos::RHeader) return;
+        if (in.fromEntry) {
+            ++c.spEntry;
+            int dt = in.tick - in.tickBase;
+            if (dt < c.spDtMin) c.spDtMin = dt;
+            if (dt > c.spDtMax) c.spDtMax = dt;
+        }
+        if (in.interp > 0.f) c.spInterp = in.interp;
+        if (in.reason != ShootPos::ROk || !r.ctx->shootOk) return;
+        ++c.spOk;
+        float age = (float)((double)(in.newTick - in.qTick) + ((double)in.newFrac - (double)in.qFrac));
+        c.spAgeSum += age; ++c.spAgeN;
+        c.spAgeMax = fmaxf(c.spAgeMax, age); c.spAgeMin = fminf(c.spAgeMin, age);
+        float d = (r.ctx->shootPos - r.ctx->eye).Length();
+        if (sp >= 100.f) { c.spMoveMax = fmaxf(c.spMoveMax, d); c.spMoveSum += d; ++c.spMoveN; }
+        else if (sp < 1.f && gr) { c.spStandMax = fmaxf(c.spStandMax, d); ++c.spStandN; }
+    }
+
     // The case's per-tick samples of the player, the bot, the ragebot's model and the visuals.
     inline void SampleConditions(Run& r, State& S, float sp, bool gr) {
         CaseRun& c = S.cur;
@@ -1125,6 +1200,7 @@ namespace Tests { namespace Script {
         if (c.vmax > 1.f) c.spRatioMax = fmaxf(c.spRatioMax, sp / c.vmax);
         if (g_cfg.rage_enabled && Ragebot::g_plan == Ragebot::PlanSlow) ++c.slowStreak; else c.slowStreak = 0;
         if (c.slowStreak >= 10) { c.slowSpMax = fmaxf(c.slowSpMax, sp); ++c.slowSpTicks; }
+        SampleShootPos(r, c, sp, gr);
         // direction: velocity heading vs the intended one (the held move keys relative to the
         // real view yaw; not while strafe / circle turn it), ground ticks >= 50 u/s
         if (gr && sp >= 50.f && (g_condKeys & UserCmd::kMoveKeys) && !g_condStrafe && !g_condCircle &&
@@ -2314,6 +2390,7 @@ namespace Tests { namespace Script {
             c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load(); c.chO0 = Chams::g_ovDraws.load(); c.chOX0 = Chams::g_ovXqzDraws.load(); c.chOr0 = Chams::g_origDraws.load(); c.chOC0 = Chams::g_ovColChanges.load(); c.chTM0 = Chams::g_texMissing.load();
             c.chRL0 = Chams::g_remakeLive.load(); c.chPM0 = Chams::g_pairsMade.load();
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
+            ResetShootPos(c);
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);
             c.marked = true;

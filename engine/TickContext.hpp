@@ -6,6 +6,7 @@
 #include "../offsets/offsets.hpp"
 #include "../features/EntityList.hpp"
 #include "UserCmd.hpp"
+#include "../interfaces/ShootPos.hpp"
 
 // Per-tick context (ROADMAP O3): what every per-tick feature needs, read once per
 // CreateMove call right after the original has built the command, instead of each
@@ -22,6 +23,11 @@ struct TickContext {
     uintptr_t    pawn       = 0;      // local pawn (0 = none)
     bool         alive      = false;  // pawn alive
     Vector3      eye{};               // pawn origin + view offset
+    // Where the server fires this command's shot from (interfaces/ShootPos.hpp: the weapon
+    // services' shoot-position history at the shot's player time - interp). shootOk false:
+    // unavailable / outside the history, shootPos = eye then.
+    Vector3      shootPos{};
+    bool         shootOk    = false;
     Vector3      view{};              // camera angles (dwViewAngles): the real view
     uintptr_t    weapon     = 0;      // active weapon
     int          weaponDef  = -1;     // its item definition index, -1 none
@@ -49,6 +55,8 @@ struct TickContext {
             weapon    = GetActiveWeapon(client, pawn);
             weaponDef = GetWeaponDefIndex(weapon);
         }
+        shootPos = eye;
+        shootOk  = alive && controller && ShootPos::Compute(pawn, controller, usercmd, eye, shootPos);
         view    = client ? Read<Vector3>(client + offsets::client::dwViewAngles) : Vector3{};
         tick    = cmd.Tick();
         newTick = tick != lastTick;
