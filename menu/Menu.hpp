@@ -578,6 +578,10 @@ namespace Menu {
         ImGui::SetNextItemWidth(200.f);
         ImGui::SliderInt("Strafe steps", &g_cfg.strafe_steps, 2, 11, "%d", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
+        ImGui::BeginDisabled(g_cfg.strafe_mode == 0);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::Combo("Strafe direction", &g_cfg.strafe_follow, "View + WASD\0View only\0");
+        ImGui::EndDisabled();
         ImGui::TextDisabled("In the air with bhop / jump: speeds up toward WASD (none: the view).");
         ImGui::Checkbox("Velocity graph", &g_cfg.velgraph_enabled);
         ImGui::BeginDisabled(!g_cfg.velgraph_enabled);
