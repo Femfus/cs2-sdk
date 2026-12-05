@@ -93,6 +93,19 @@ namespace UserCmd {
             st->pitch_delta = st->yaw_delta = 0.f;
         }
 
+        // A step object put behind current_size: emptied, because protobuf's Add() hands it
+        // out again as it is (no Clear), and the game's next call on the same command would
+        // get our stale button / when / deltas (a phantom jump or key step).
+        inline void ClearStep(CSubtickMoveStep* st) {
+            if (!st) return;
+            st->has_bits = 0;
+            st->button   = 0;
+            st->pressed  = false;
+            st->when     = 0.f;
+            st->analog_forward_delta = st->analog_left_delta = 0.f;
+            st->pitch_delta = st->yaw_delta = 0.f;
+        }
+
         // A button step (press or release) at `when` (fraction of the tick), from a spare
         // step object.
         //
@@ -157,7 +170,7 @@ namespace UserCmd {
                 else rep->elements[w++] = st;
             }
             if (!nr) return;
-            for (int i = 0; i < nr; ++i) rep->elements[w + i] = removed[i];
+            for (int i = 0; i < nr; ++i) { ClearStep(removed[i]); rep->elements[w + i] = removed[i]; }
             f.current_size = w;
         }
 
@@ -339,7 +352,7 @@ namespace UserCmd {
                     }
                 }
                 int live = no;
-                for (int i = use; i < np && no < kMaxSteps; ++i) out[no++] = pool[i];
+                for (int i = use; i < np && no < kMaxSteps; ++i) { ClearStep(pool[i]); out[no++] = pool[i]; }
                 for (int i = 0; i < no; ++i) rep->elements[i] = out[i];
                 f.current_size = live;
             }
@@ -397,8 +410,9 @@ namespace UserCmd {
                 if (!st) continue;
                 if (st->has_bits & (CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA)) {
                     float df, dl; Rotate(r, st->analog_forward_delta, st->analog_left_delta, df, dl);
-                    st->analog_forward_delta = df;
-                    st->analog_left_delta    = dl;
+                    // each component within +-2, or the server drops all of the command's steps
+                    st->analog_forward_delta = (df > 2.f) ? 2.f : (df < -2.f ? -2.f : df);
+                    st->analog_left_delta    = (dl > 2.f) ? 2.f : (dl < -2.f ? -2.f : dl);
                     st->has_bits |= CSUBTICKMOVESTEP_BITS_ANALOG_FORWARD_DELTA | CSUBTICKMOVESTEP_BITS_ANALOG_LEFT_DELTA;
                 }
             }

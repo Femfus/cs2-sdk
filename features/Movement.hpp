@@ -180,7 +180,10 @@ namespace Movement {
             g_tick = -1; g_press = false; g_airPressed = false; g_groundPresses = 0;   // the game's own command goes out untouched
             return;
         }
-        if (!ctx.pawn || !ctx.alive) return;
+        if (!ctx.pawn || !ctx.alive) {
+            g_tick = -1; g_press = false; g_airPressed = false; g_groundPresses = 0;   // nothing carries over to the respawn
+            return;
+        }
         Apply(ctx);
     }
 }
