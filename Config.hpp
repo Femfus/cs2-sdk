@@ -28,6 +28,14 @@ struct Config {
     float glow_col_team[4]  = { 0.20f, 0.60f, 1.f,  0.80f };
     int   glow_range        = 300;
 
+    // ---- Chams (features/Chams.hpp) ----
+    bool  chams_enabled     = false;
+    bool  chams_xqz         = false;  // also draw through walls, in chams_col_xqz
+    int   chams_material    = 0;      // Chams::Style (0 flat, 1 shaded, 2 glow)
+    float chams_col_vis[4]  = { 0.60f, 0.25f, 1.f, 1.f };
+    float chams_col_xqz[4]  = { 1.f, 0.75f, 0.20f, 1.f };
+    bool  chams_team        = false;  // teammates too
+
     // ---- Aimbot ----
     bool  aimbot_enabled    = false;
     bool  aimbot_team_check = true;

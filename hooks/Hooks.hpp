@@ -12,6 +12,7 @@
 #include "../menu/Menu.hpp"
 #include "../features/ESP.hpp"
 #include "../features/Glow.hpp"
+#include "../features/Chams.hpp"
 #include "../features/Aimbot.hpp"
 #include "../features/Visuals.hpp"
 #include "../features/Movement.hpp"
@@ -208,6 +209,7 @@ namespace Hooks {
         Menu::g_open = false;
         ApplyMenuMouseState(false);
         if (g_client_base) Glow::ClearAll(g_client_base);
+        Chams::Stop();                               // the scene draw hook passes everything through
         if (g_ImGuiInit) {
             if (g_oWndProc) {
                 // only unhook if we are still the window's WndProc; if something subclassed on
@@ -376,6 +378,8 @@ namespace Hooks {
         s_prevGlowTeam = g_cfg.glow_team;
         glowScope.End();
 
+        Chams::Frame(g_client_base, local_pawn);    // player snapshot + settings for the scene draw hook
+
         ClanTag::Tick();
         Tests::OnFrame();                            // test keys (F6 / F7) and tests/run.txt
 
@@ -533,6 +537,7 @@ namespace Hooks {
         }
         if (!ThirdPerson::Install()) Log::Warn("third person unavailable");
         CreateMove::Install();
+        if (!Chams::Install()) Log::Warn("chams unavailable");
         st = MH_EnableHook(MH_ALL_HOOKS);
         cleanupTmp();
         if (st != MH_OK) {

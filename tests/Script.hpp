@@ -30,6 +30,7 @@
 #include "../features/PenCrosshair.hpp"
 #include "../features/ThirdPerson.hpp"
 #include "../features/VelocityGraph.hpp"
+#include "../features/Chams.hpp"
 
 namespace Tests { namespace Script {
 
@@ -67,6 +68,7 @@ namespace Tests { namespace Script {
         int hfxDmg = 0, hfxMulti = 0;
         int penTicks[4] = {};
         float tpMin = 1e9f, tpMax = -1.f; int tpLeaving = 0;
+        long chE0 = 0, chT0 = 0, chX0 = 0;   // chams draw counters at the case start / mark
         // slow walk: speed on ticks with the plan on for 10+ ticks in a row
         int slowStreak = 0, slowSpTicks = 0; float slowSpMax = 0.f;
         // movement direction vs the held keys (anti-aim sweep): ticks >= 50 u/s on the ground
@@ -136,6 +138,7 @@ namespace Tests { namespace Script {
         c.airStop0 = Ragebot::g_airStopTicks; c.slow0 = Ragebot::g_slowTicks;
         c.hfx0 = HitFx::g_spawned.load(); c.hfxMerged0 = HitFx::g_merged.load(); c.hfxLast = c.hfx0;
         c.penRuns0 = PenCrosshair::g_runs.load();
+        c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
         c.selfTp0 = Ragebot::g_selfTpWaits;
         c.spCalls0 = Tests::g_spareCalls; c.spObjs0 = Tests::g_spareObjs; c.spStale0 = Tests::g_spareStale;
         c.spStaleCalls0 = Tests::g_spareStaleCalls;
@@ -156,6 +159,7 @@ namespace Tests { namespace Script {
         int  settleFrom = -1;               // tick the placed bot was first seen at settlePos (-1 = not)
         Vector3 settlePos{};
         ULONGLONG mapAt = 0, joinAt = 0;
+        int mateSlot = 0, mateTries = 0; ULONGLONG mateAdd = 0, matePlace = 0; Vector3 mateTarget{};   // "mate"
         float leash = 300.f;
         ULONGLONG lastLeash = 0;
         int leashTick = -1000;              // tick the leash last put the player back (setpos)
@@ -533,6 +537,18 @@ namespace Tests { namespace Script {
         else if (m == "tp_zoom_max") v = c.tpMax;
         else if (m == "tp_leaving") v = ThirdPerson::detail::g_leaving.load() ? 1.0 : 0.0;
         else if (m == "tp_leaving_ticks") v = c.tpLeaving;
+        // chams (features/Chams.hpp): draws since the case start / mark, state now
+        else if (m == "chams_enemy_draws") v = Chams::g_enemyDraws.load() - c.chE0;
+        else if (m == "chams_team_draws") v = Chams::g_teamDraws.load() - c.chT0;
+        else if (m == "chams_xqz_draws") v = Chams::g_xqzDraws.load() - c.chX0;
+        else if (m == "chams_draws_frame") v = Chams::g_drawsFrame.load();
+        else if (m == "chams_hooked") v = Chams::g_installed ? 1.0 : 0.0;
+        else if (m == "chams_material_ok") v = Chams::g_matOk.load();
+        else if (m == "chams_owner_ok") v = Chams::g_ownerOk.load() ? 1.0 : 0.0;
+        else if (m == "chams_active") v = Chams::g_active.load() ? 1.0 : 0.0;
+        else if (m == "chams_entities") v = Chams::g_entities.load();
+        else if (m == "chams_enemies") v = Chams::g_enemies.load();
+        else if (m == "chams_mates") v = Chams::g_mates.load();
         else goto base;
         return true;
     base:
@@ -1681,6 +1697,49 @@ namespace Tests { namespace Script {
             return Next;
         }
 
+        case VMate: {
+            // a bot on our team (added once if there is none), dist units in front of the spot
+            if (!r.local) return r.Failf("no local player");
+            int team = Read<uint8_t>(r.local + EO::m_iTeamNum);
+            int slot = 0; uintptr_t mp = 0;
+            for (int i = 1; i <= 64 && !slot; ++i) {
+                uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
+                if (p && p != r.local && Read<uint8_t>(p + EO::m_iTeamNum) == team && IsAlive(p)) { slot = i; mp = p; }
+            }
+            RageState& st = S.rs;
+            if (r.First()) {
+                if (!S.haveSpot) {
+                    Vector3 o = GetAbsOrigin(r.local);
+                    st.spot = { o.x, o.y, o.z, ViewAngles(r.client).y };
+                    S.haveSpot = true;
+                }
+                double dist = 0.0, side = 0.0;
+                Num(a[1], dist); if (n >= 2) Num(a[2], side);
+                const float kDeg = 0.017453292f;
+                float c = cosf(st.spot.yaw * kDeg), s = sinf(st.spot.yaw * kDeg);
+                S.mateTarget = Vector3(st.spot.x + c * (float)dist + s * (float)side, st.spot.y + s * (float)dist - c * (float)side, 0.f);
+                S.mateTries = 0; S.matePlace = 0;
+                if (!slot) { r.Cmd(team == 2 ? "bot_add_t" : "bot_add_ct"); S.mateAdd = now; }
+                return Wait;
+            }
+            if (!slot) {
+                if (now - S.mateAdd > 3000) { r.Cmd(team == 2 ? "bot_add_t" : "bot_add_ct"); S.mateAdd = now; }
+                return Wait;
+            }
+            S.mateSlot = slot;
+            if (Dist2D(GetAbsOrigin(mp), S.mateTarget) > 32.f) {
+                if (now - S.matePlace > 700) {
+                    int mode = st.idxMode < 0 ? 0 : st.idxMode;
+                    if (S.mateTries >= 2 && S.mateTries % 2 == 0) mode ^= 1;
+                    r.Cmd("setpos_player %d %.1f %.1f %.1f 256", mode == 1 ? slot - 1 : slot, S.mateTarget.x, S.mateTarget.y, st.spot.z + 16.f);
+                    S.matePlace = now; ++S.mateTries;
+                }
+                return Wait;
+            }
+            r.Out("team mate in slot %d at its place", slot);
+            return Next;
+        }
+
         case VBotMove:
             S.botMoves = OnOff(a[1]);
             // bot_stop 0 alone: the bot stands aiming at us; ignoring players it walks its route
@@ -1974,6 +2033,7 @@ namespace Tests { namespace Script {
             c.errMax = 0.f; c.errSum = 0.0; c.errN = 0;
             for (int& t : c.penTicks) t = 0;
             c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0;
+            c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);
@@ -2075,6 +2135,7 @@ namespace Tests { namespace Script {
         case VTruth:  return 5000;      // the probe: 64 ticks + console latency
         case VBots:   Int(in.a[1], iv, 1, 10); return 10000 + 3000 * iv;
         case VPlace:  return 8000;
+        case VMate:   return 15000;
         case VWallSpot: return 5000;
         case VArena:  return 60000;     // a search: ~1 spot per tick, up to 2,500
         case VWeapon: return 5000;

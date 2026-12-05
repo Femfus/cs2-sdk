@@ -1,0 +1,100 @@
+# Chams (features/Chams.hpp): the scene draw hook paints player models with our own material.
+# Checked from its counters (draw entries it drew per kind since the case start / mark):
+#   load:    hook verified + installed, the 6 materials made (material_ok 1), active once on
+#   visible: enemy bot in front: its draws go through our material, no team draws, no XQZ pass
+#   mate:    a team-mate bot in view: not drawn with chams_team 0, drawn with chams_team 1
+#   styles:  flat / shaded / glow each draw
+#   wall:    the bot behind the thin wall (no hitbox point visible), through walls on: XQZ pass draws
+#   respawn: the bot killed and respawned: still drawn (new pawn handle picked up)
+#   off:     chams off: nothing drawn, hook passes everything through
+# Survival (map change / disconnect / eject while chams draw) is driven from run.py, see
+# tests/README.md "Feature scripts" (chams).
+# Run: python tests/run.py scripts/chams.txt [dist=800 min=150 max=1200 thinyaw=-90.7]
+param dist 800
+param min 150
+param max 1200
+param thinyaw -90.7
+map de_nuke                        # waits until the player is alive (after a disconnect the harness only loads it)
+spot nuke
+setup
+bots 1
+weapon ak47
+
+case load hook and materials, chams on
+set chams_enabled 1
+set chams_xqz 0
+set chams_team 0
+set chams_material 0
+wait 0.5
+expect chams_hooked == 1
+expect chams_material_ok == 1
+expect chams_active == 1
+
+case visible enemy bot $dist units in front: drawn with our material, no team / XQZ draws
+place bot $dist
+mark
+wait 1
+expect chams_owner_ok == 1
+expect chams_enemies >= 1
+expect chams_enemy_draws > 0
+expect chams_draws_frame > 0
+expect chams_team_draws == 0
+expect chams_xqz_draws == 0
+
+case mate a team mate in view: not drawn with chams_team 0, drawn with chams_team 1
+mate 300 -96
+mark
+wait 1
+expect chams_mates == 0
+expect chams_team_draws == 0
+expect chams_enemy_draws > 0
+set chams_team 1
+wait 0.3
+mark
+wait 1
+expect chams_mates >= 1
+expect chams_team_draws > 0
+expect chams_enemy_draws > 0
+set chams_team 0
+
+case styles flat, shaded, glow: each draws
+for m 0 1 2
+  set chams_material $m
+  wait 0.3
+  mark
+  wait 0.5
+  expect chams_material_ok == 1
+  expect chams_enemy_draws > 0
+end
+set chams_material 0
+
+case wall the bot behind the thin wall, through walls on: the XQZ pass draws it
+set chams_xqz 1
+wallspot thin $min $max $thinyaw
+place bot wall
+aim bot chest
+wait 0.4
+mark
+wait 1
+expect bot_visible == 0
+expect chams_enemy_draws > 0
+expect chams_xqz_draws > 0
+
+case respawn the bot killed and respawned: still drawn
+cmd bot_kill
+wait 2
+place bot $dist
+mark
+wait 1
+expect chams_enemy_draws > 0
+expect chams_xqz_draws > 0
+
+case off chams off: nothing drawn
+set chams_enabled 0
+wait 0.3
+mark
+wait 1
+expect chams_active == 0
+expect chams_enemy_draws == 0
+expect chams_team_draws == 0
+expect chams_xqz_draws == 0
