@@ -7,8 +7,8 @@
 # case would show as env=1 in the DONE line).
 #   place: arena_on / arena_ok 1, arena_clear >= $radius, standing on the ground
 #   move:  >= 2 jumps, strafed >= 100 ticks, at most $maxresets re-centres, no retry
-# Run: python tests/run.py scripts/arena.txt [radius=600 secs=3 maxresets=4 verbose=1 (every candidate)]
-param radius 600
+# Run: python tests/run.py scripts/arena.txt [radius=360 secs=3 maxresets=4 verbose=1 (every candidate)]
+param radius 360                # de_nuke inside its overview, without rails: 381 at most (measured 2026-12-05)
 param secs 3
 param maxresets 4
 leash 0

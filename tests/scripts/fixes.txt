@@ -16,7 +16,7 @@ param wreps 4
 param armed 1.5
 param respawn 5                # s dead before the respawn (measured ~3.1 s)
 param secs 4
-param arena 600                # spares_*: the open arena (tests/Arena.hpp)
+param arena 360                # spares_*: the open arena (tests/Arena.hpp; de_nuke inside its overview, without rails: 381 at most, measured 2026-12-05)
 spot nuke
 setup
 bots 1

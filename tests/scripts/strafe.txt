@@ -12,13 +12,14 @@
 #            game) keeps the pool at 1-4 objects, so a plan with fewer segments than wanted is an
 #            environment limit there ("pool-capped", features/Movement.hpp g_strafePoolCapped).
 #            Checked: no tick that was NOT pool-capped planned fewer than $steps segments
-#            (strafe_uncapped_short == 0), >= 2 segments on average; the case end prints the
+#            (strafe_uncapped_short == 0), and the pool used whole: on average the segments
+#            planned are min(spare objects, wanted) (strafe_pool_gap <= 0.05); the case end prints the
 #            segments and the spare objects per tick (min / avg / max and a histogram)
 #   dir_aa:  Directional with anti-aim Backward +22.5 / pitch down: the same gain (the step
 #            angles carry the movement, the base angles stay anti-aim's)
 #   turn:    Directional, then A held (wish = view + 90) after $turnwait: the heading follows
 #            it (air_dir_err_avg <= $turn_err once settled)
-# Run: python tests/run.py scripts/strafe.txt [secs=3 steps=8 dir_dv2=400 sub_dv2=480 arena=900 reach=1600]
+# Run: python tests/run.py scripts/strafe.txt [secs=3 steps=8 dir_dv2=400 sub_dv2=480 arena=360 reach=1000]
 # Every case starts in the open arena ("arena": $arena units clear around, $reach along the view),
 # re-centred when the player nears its edge or a wall (those ticks left out); a wall / fall / stuck is
 # ENV and the case is retried (tests/README.md "Open arena"). The old pinned de_nuke spot had only
@@ -31,8 +32,8 @@ param sub_dv2 480
 param dir_err 5
 param turn_err 8
 param turnwait 1
-param arena 900                # open arena: 900 units clear all around (tests/Arena.hpp)
-param reach 1600               # and 1,600 along its open direction (the view: W runs along it)
+param arena 360                # open arena: 360 units clear all around (tests/Arena.hpp; de_nuke inside its overview, without rails: 381 at most, measured 2026-12-05)
+param reach 1000               # and 1,000 along its open direction (the view: W runs along it; de_nuke: 1,121)
 spot nuke
 setup
 leash 0
@@ -92,7 +93,7 @@ set strafe_mode 0
 expect jumps >= 2
 expect strafe_ticks >= 100
 expect strafe_uncapped_short == 0   # fewer segments than wanted only where the step pool capped it
-expect strafe_segs_avg >= 1.5        # the pool's 2-4 objects used (measured pools: 1 on 5 % of ticks, 2+ on the rest)
+expect strafe_pool_gap <= 0.05       # every spare object used: segments planned = min(spare objects, wanted) on average (was segs_avg >= 1.5: 100 % of ticks are pool-capped in a test run, so uncapped_short alone tests nothing)
 print sub: segments / spare objects per tick: the "strafe:" line at the case end; pool-capped ticks are an unfocused-run limit
 expect dv2_air_min > 0
 expect dv2_air_avg >= $sub_dv2
@@ -132,7 +133,7 @@ wait $turnwait
 move a
 wait 24t
 mark
-wait 1.5
+wait 2.5                            # was 1.5: a 450-unit arena re-centres once in it, and the jump chain is cut there
 bhop off
 move off
 set strafe_mode 0

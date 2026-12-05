@@ -119,12 +119,12 @@ namespace Tests { namespace Script {
         "bot_armor", "bot_visible", "air_frac", "duck_frac", "walking_frac", "bot_duck_frac", "bot_air_frac",
         // auto-strafe (features/Movement.hpp Strafe; tests/scripts/strafe.txt)
         "strafe_ticks", "strafe_segs_avg", "strafe_segs_min", "steps_max", "strafe_pool_capped", "strafe_free_ticks", "strafe_segs_min_free", "strafe_uncapped_short", "strafe_pool_unused",
-        "strafe_pool_min", "strafe_pool_max", "strafe_pool_avg", "dv2_air_avg", "dv2_air_min", "dv2_air_n",
-        "air_dir_err_avg", "air_dir_err_max", "strafe_model_err_max", "jumps", "jump_gain_avg", "jump_gain_min",
+        "strafe_pool_min", "strafe_pool_max", "strafe_pool_avg", "strafe_pool_gap", "dv2_air_avg", "dv2_air_min", "dv2_air_n",
+        "air_dir_err_avg", "air_dir_err_max", "strafe_model_err_max", "jumps", "jump_gain_avg", "jump_gain_min", "jump_capped",
         "takeoff_speed_last", "ground_ticks_max", "ground_ticks_avg", "gate_fail", "strafe_starved", "strafe_yields",
         // velocity graph (features/VelocityGraph.hpp; tests/scripts/velgraph.txt)
         "vg_samples", "vg_matched", "vg_speed_err_max", "vg_jumps", "vg_jumps_diff", "vg_lost_bhops", "vg_strafed",
-        "vg_landed", "vg_gain_avg", "vg_gain_min", "vg_vmax",
+        "vg_landed", "vg_gain_avg", "vg_gain_min", "vg_cut", "vg_vmax",
         // ragebot counters (since the case started) and per-press details
         "slow_speed_max", "slow_speed_ticks", "walk_held_after", "tick_held", "air_held", "fallbacks", "air_stop_ticks", "slow_ticks", "model_err_max", "model_err_avg",
         "model_err_n", "takeoff_presses", "landing_presses", "window_presses", "airnext_presses", "air_nowindow", "pspeed_max", "pspeed_ratio_max", "pspeed_err_max",

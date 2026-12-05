@@ -9,12 +9,12 @@
 #   dir:   Directional: the graph shows the strafer acting (vg_strafed), every landed jump
 #          gained speed (vg_gain_min > 0), no lost bhop (ground_ticks_max <= 1 in strafe.txt)
 #   sub:   Subtick $steps steps: the same
-# Run: python tests/run.py scripts/velgraph.txt [secs=3 steps=8 arena=900 reach=1600]
+# Run: python tests/run.py scripts/velgraph.txt [secs=3 steps=8 arena=360 reach=1000]
 param secs 3
 param skip 60t
 param steps 8
-param arena 900                # open arena: 900 units clear all around (tests/Arena.hpp)
-param reach 1600               # and 1,600 along its open direction (the view: W runs along it)
+param arena 360                # open arena: 360 units clear all around (tests/Arena.hpp; de_nuke inside its overview, without rails: 381 at most, measured 2026-12-05)
+param reach 1000               # and 1,000 along its open direction (the view: W runs along it; de_nuke: 1,121)
 spot nuke
 setup
 leash 0

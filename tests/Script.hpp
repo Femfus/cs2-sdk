@@ -80,6 +80,7 @@ namespace Tests { namespace Script {
         // open arena: re-centres in this case; env = given up for environment reasons (ENV, not FAIL)
         int arenaResets = 0;
         bool env = false;
+        int speedDrops = 0;                 // verbose: one-tick speed losses logged (SampleStrafe)
         // auto-strafe (Movement::Strafe): sampled on the tick after a strafed tick, and per
         // jump (a takeoff: ground -> air, or straight out of the air when the bhop jumped at
         // a mid-tick landing: vz up by > 150 u/s in one tick)
@@ -91,6 +92,7 @@ namespace Tests { namespace Script {
             int poolHist[6] = {};           // 0, 1, 2, 3, 4, 5+ spare objects
             int uncappedShort = 0;          // not pool-capped, yet fewer segments than wanted: a planning failure
             int poolUnused = 0;             // fewer segments than min(spare objects, wanted)
+            int usableSum = 0;              // min(spare objects, wanted) summed per strafed tick
             int dv2N = 0; double dv2Sum = 0.0; float dv2Min = 1e9f;
             int adirN = 0; double adirSum = 0.0; float adirMax = 0.f;
             float modelErrMax = 0.f;
@@ -98,12 +100,26 @@ namespace Tests { namespace Script {
             int groundRun = 0, groundN = 0, groundSum = 0, groundMax = 0;
             float prevSp = 0.f, prevVz = 0.f; bool havePrev = false;
             bool chainBroken = false;       // an arena re-centre since the last takeoff: no gain / ground run across it
+            // each measured jump (takeoff -> next takeoff): printed for the worst 3 with verbose=1
+            struct Jump { int n, tick, sinceReset, ground; float from, to, peak; bool capped; float x, y; };
+            std::vector<Jump> jumpLog;
+            int takeoffTick = -1;
+            // the game's takeoff cap: the air speed peak since the takeoff, the highest takeoff
+            // speed of the case, and the jumps left out of jump_gain_* because both their takeoffs
+            // sat on it (jump_capped)
+            float airPeak = 0.f, takeoffMax = 0.f, takeoffX = 0.f, takeoffY = 0.f;
+            int capJumps = 0, chainCuts = 0;
+            float capMin = 1e9f;            // the least gain of the capped jumps (jump_gain_min when only they were measured)
             long gate0 = 0, starved0 = 0, yields0 = 0;
             // velocity graph (features/VelocityGraph.hpp): its sample of the last tick vs the
             // speed read here then (the graph samples after the script in the same call)
             int vgTick = -1, vgN = 0; float vgSp = 0.f, vgErrMax = 0.f;
             long vgSamples0 = 0, vgJumps0 = 0, vgLost0 = 0, vgStrafed0 = 0, vgLanded = 0;
             int vgGainN = 0; double vgGainSum = 0.0; float vgGainMin = 1e9f;
+            long vgSkipUpTo = -1;           // landings up to this g_landed count span an arena re-centre: left out
+            int vgCut = 0;
+            struct VgJump { int tick; float from, to; bool cut; float x, y; };
+            std::vector<VgJump> vgLog;      // each landed jump the graph saw (verbose=1 prints them)
         } st;
     };
     inline void StrafeBaseline(CaseRun& c) {
@@ -161,7 +177,7 @@ namespace Tests { namespace Script {
         float wallEnter = 0.f, wallExit = 0.f, wallBot = 0.f;
         // open arena ("arena"): the spot in use (rs.spot is set to it while on) and the running step
         struct ArenaRun {
-            struct Pt { float x, y, zTop, drop; int src; };   // src 1 cache, 2 candidate, 3 search
+            struct Pt { float x, y, zTop, drop; int src; };   // src 1 cache, 2 candidate, 3 search, 4 refine
             std::vector<Pt> q;
             size_t qi = 0;
             int phase = 0;              // 0 queue, 1 checking spots, 2 teleport, 3 watch
@@ -170,7 +186,12 @@ namespace Tests { namespace Script {
             Arena::Spot best;
             float bestScore = -1.f;
             int bestSrc = 0, evals = 0, rejects = 0, atTicks = 0, airTicks = 0, hp0 = 0, sentTick = -1000;
-            bool fullWatch = false;
+            int outside = 0;            // spots passed over: farther than maxDist from every anchor
+            int refines = 0;            // hill-climb rounds around the best spot after the search
+            float refFrom = -1.f;       // the best score when the last round was queued
+            float knownScore = -1.f;    // the cache holds a whole search's best for this request: its score then
+            bool fullWatch = false, clip = true;
+            float maxDist = 2500.f, bestDist = -1.f;
             ULONGLONG t0 = 0, tWatch = 0;
             std::string map;
         } ar;
@@ -189,6 +210,9 @@ namespace Tests { namespace Script {
         float prevSpEnv = 0.f;
         Vector3 prevVel{}, prevO{};
         bool havePrevO = false;
+        // spawn points seen (Arena::AddSpawn): per slot, ticks alive since dead (-1 unknown, 8+ settled)
+        int slotAlive[65];
+        State() { for (int& a : slotAlive) a = -1; }
     };
 
     // ---- case statistics ----
@@ -345,6 +369,9 @@ namespace Tests { namespace Script {
         else if (m == "strafe_pool_min") v = c.st.poolN ? c.st.poolMin : -1.0;
         else if (m == "strafe_pool_max") v = c.st.poolN ? c.st.poolMax : -1.0;
         else if (m == "strafe_pool_avg") v = c.st.poolN ? (double)c.st.poolSum / c.st.poolN : -1.0;
+        // segments the pool allowed (min(spare objects, wanted)) minus the ones planned, per tick on
+        // average: 0 = the strafer used every object it could
+        else if (m == "strafe_pool_gap") v = c.st.poolN ? (double)(c.st.usableSum - c.st.segSum) / c.st.poolN : -1.0;
         // open arena (tests/Arena.hpp): on / passed its check at the radius asked for, its smallest
         // clearance and the one along its open direction, re-centres in this case, retries in this run
         else if (m == "arena_on") v = S.arenaOn ? 1.0 : 0.0;
@@ -420,7 +447,8 @@ namespace Tests { namespace Script {
         else if (m == "strafe_model_err_max") v = c.st.ticks ? c.st.modelErrMax : -1.0;
         else if (m == "jumps") v = c.st.jumps;
         else if (m == "jump_gain_avg") v = c.st.gainN ? c.st.gainSum / c.st.gainN : -9999.0;
-        else if (m == "jump_gain_min") v = c.st.gainN ? c.st.gainMin : -9999.0;
+        else if (m == "jump_gain_min") v = c.st.gainN ? c.st.gainMin : (c.st.capJumps ? c.st.capMin : -9999.0);   // only capped ones: their ~0
+        else if (m == "jump_capped") v = c.st.capJumps;
         else if (m == "takeoff_speed_last") v = c.st.jumps ? c.st.takeoffSp : -1.0;
         else if (m == "ground_ticks_max") v = c.st.groundN ? c.st.groundMax : -1.0;
         else if (m == "ground_ticks_avg") v = c.st.groundN ? (double)c.st.groundSum / c.st.groundN : -1.0;
@@ -438,6 +466,7 @@ namespace Tests { namespace Script {
         else if (m == "vg_landed") v = c.st.vgGainN;
         else if (m == "vg_gain_avg") v = c.st.vgGainN ? c.st.vgGainSum / c.st.vgGainN : -9999.0;
         else if (m == "vg_gain_min") v = c.st.vgGainN ? c.st.vgGainMin : -9999.0;
+        else if (m == "vg_cut") v = c.st.vgCut;
         else if (m == "vg_vmax") v = VelocityGraph::g_vmax.load();
         else if (m == "air_frac") v = c.aliveTicks ? (double)c.airTicks / c.aliveTicks : 0.0;
         else if (m == "duck_frac") v = c.aliveTicks ? (double)c.duckTicks / c.aliveTicks : 0.0;
@@ -670,6 +699,26 @@ namespace Tests { namespace Script {
                       S.cur.name.c_str(), st.ticks, (double)st.segSum / st.ticks, st.segMin, st.freeTicks ? st.segMinFree : -1, st.freeTicks, st.capped, st.uncappedShort, st.poolUnused,
                       st.poolMin, st.poolN ? (double)st.poolSum / st.poolN : 0.0, st.poolMax,
                       st.poolHist[0], st.poolHist[1], st.poolHist[2], st.poolHist[3], st.poolHist[4], st.poolHist[5]);
+            if (st.ticks > 0 && st.poolN)
+                r.Out("  %s strafe: segments the pool allowed %.2f per tick, planned %.2f (gap %.3f)", S.cur.name.c_str(),
+                      (double)st.usableSum / st.poolN, (double)st.segSum / st.ticks, (double)(st.usableSum - st.segSum) / st.poolN);
+            if (st.vgCut) r.Out("  %s: %d velocity-graph jump(s) across an arena re-centre left out of vg_gain_*", S.cur.name.c_str(), st.vgCut);
+            if (r.ParamI("verbose", 0))
+                for (auto& v : st.vgLog)
+                    r.Out("  %s velocity graph: landed at tick %d near (%.0f %.0f), takeoff %.2f -> landing %.2f u/s (gain %+.2f)%s", S.cur.name.c_str(), v.tick, v.x, v.y,
+                          v.from, v.to, v.to - v.from, v.cut ? " [across a re-centre: left out]" : "");
+            if (r.ParamI("verbose", 0) && st.jumps > 0)
+                r.Out("  %s jumps: %d takeoff(s), %zu gain(s) measured (%d at the takeoff cap), %d takeoff(s) after an arena re-centre start a new chain",
+                      S.cur.name.c_str(), st.jumps, st.jumpLog.size(), st.capJumps, st.chainCuts);
+            if (r.ParamI("verbose", 0) && !st.jumpLog.empty()) {
+                // the 3 jumps with the least gain (takeoff -> next takeoff speed)
+                std::vector<CaseRun::StrafeRun::Jump> j = st.jumpLog;
+                std::sort(j.begin(), j.end(), [](const auto& a, const auto& b) { return a.to - a.from < b.to - b.from; });
+                for (size_t i = 0; i < j.size() && i < 3; ++i)
+                    r.Out("  %s jump %d (of %zu measured): takeoff at tick %d (%d after the last re-centre / arena), %.2f -> %.2f u/s (gain %+.3f), air peak %.2f, %d grounded tick(s) before the next, from (%.0f %.0f)%s",
+                          S.cur.name.c_str(), j[i].n, st.jumpLog.size(), j[i].tick, j[i].sinceReset, j[i].from, j[i].to, j[i].to - j[i].from, j[i].peak, j[i].ground, j[i].x, j[i].y,
+                          j[i].capped ? " [at the takeoff cap: left out of jump_gain_*]" : "");
+            }
         }
         std::string line = Summary(S);
         S.table.push_back(line);
@@ -706,20 +755,30 @@ namespace Tests { namespace Script {
     // Auto-strafe samples (before c.prevGround is updated). Movement::g_strafe* describe the
     // last applied plan: on the first call of tick t (where the script samples, before the
     // strafer runs) that is tick t - 1's when g_strafeApplied == t - 1.
-    inline void SampleStrafe(Run& r, CaseRun& c, float sp, bool gr) {
+    inline void SampleStrafe(Run& r, CaseRun& c, float sp, bool gr, int lastReset) {
         CaseRun::StrafeRun& s = c.st;
         Vector3 vel = Velocity(r.local);
         bool airBefore = c.prevGround == 0;
         bool takeoff = (c.prevGround == 1 && !gr) || (s.havePrev && airBefore && !gr && vel.z - s.prevVz > 150.f);
         bool strafed = Movement::g_strafeApplied == r.tick - 1;
         if (gr) ++s.groundRun;
+        else if (!takeoff) s.airPeak = fmaxf(s.airPeak, sp);
         if (takeoff) {
+            s.takeoffMax = fmaxf(s.takeoffMax, sp);
+            if (s.chainBroken) ++s.chainCuts;
             if (s.jumps > 0 && !s.chainBroken) {
                 float g = sp - s.takeoffSp;
-                s.gainSum += g; s.gainMin = fminf(s.gainMin, g); ++s.gainN;
+                // capped: the air gained (peak over this takeoff's speed by > 1 u/s), yet both
+                // takeoffs are at the case's top takeoff speed: the game scaled the speed down to its
+                // bhop cap at the takeoff (knife: 286 u/s measured), so the gain reads ~0 (+-0.03)
+                bool cap = s.airPeak > sp + 1.f && sp >= s.takeoffMax - 0.1f && fabsf(g) < 0.5f;
+                if (cap) { ++s.capJumps; s.capMin = fminf(s.capMin, g); }
+                else { s.gainSum += g; s.gainMin = fminf(s.gainMin, g); ++s.gainN; }
                 s.groundSum += s.groundRun; s.groundMax = s.groundRun > s.groundMax ? s.groundRun : s.groundMax; ++s.groundN;
+                if (s.jumpLog.size() < 512) s.jumpLog.push_back({ s.jumps, s.takeoffTick, s.takeoffTick - lastReset, s.groundRun, s.takeoffSp, sp, s.airPeak, cap, s.takeoffX, s.takeoffY });
             }
-            s.takeoffSp = sp; ++s.jumps;
+            s.takeoffSp = sp; ++s.jumps; s.takeoffTick = r.tick; s.airPeak = 0.f;
+            { Vector3 o = GetAbsOrigin(r.local); s.takeoffX = o.x; s.takeoffY = o.y; }
             s.groundRun = 0;
             s.chainBroken = false;
         }
@@ -738,6 +797,7 @@ namespace Tests { namespace Script {
             if (Movement::g_strafeSegs < (pool < Movement::g_strafeWant ? pool : Movement::g_strafeWant)) ++s.poolUnused;
             s.poolMin = pool < s.poolMin ? pool : s.poolMin; s.poolMax = pool > s.poolMax ? pool : s.poolMax;
             s.poolSum += pool; ++s.poolN; ++s.poolHist[pool < 5 ? pool : 5];
+            s.usableSum += pool < Movement::g_strafeWant ? pool : Movement::g_strafeWant;
             // a whole air tick (no landing / takeoff in it): its gain and the model's error
             if (airBefore && !gr && !takeoff && s.havePrev) {
                 float d = sp * sp - s.prevSp * s.prevSp;
@@ -754,6 +814,14 @@ namespace Tests { namespace Script {
                 ++s.adirN; s.adirSum += e; s.adirMax = fmaxf(s.adirMax, e);
             }
         }
+        // verbose: a tick that lost > 20 u/s of 2D speed (a collision or a landing penalty), logged
+        // where it happened (up to 6 per case, before and after mark)
+        if (s.havePrev && s.prevSp - sp > 20.f && c.speedDrops < 6 && r.ParamI("verbose", 0)) {
+            ++c.speedDrops;
+            Vector3 o = GetAbsOrigin(r.local);
+            r.Out("  %s: speed %.1f -> %.1f u/s in one tick at (%.0f %.0f %.0f), %s -> %s, vz %.1f -> %.1f, strafed %d",
+                  c.name.c_str(), s.prevSp, sp, o.x, o.y, o.z, airBefore ? "air" : "ground", gr ? "ground" : "air", s.prevVz, vel.z, strafed ? 1 : 0);
+        }
         s.prevSp = sp; s.prevVz = vel.z; s.havePrev = true;
         // velocity graph: last tick's sample vs the speed read then; each landed jump's gain
         float gs = 0.f;
@@ -765,7 +833,13 @@ namespace Tests { namespace Script {
         if (landed != s.vgLanded) {
             s.vgLanded = landed;
             float g = VelocityGraph::g_lastGain.load();
-            s.vgGainSum += g; s.vgGainMin = fminf(s.vgGainMin, g); ++s.vgGainN;
+            bool cut = landed <= s.vgSkipUpTo;        // its takeoff was before an arena re-centre
+            if (cut) ++s.vgCut;
+            else { s.vgGainSum += g; s.vgGainMin = fminf(s.vgGainMin, g); ++s.vgGainN; }
+            if (s.vgLog.size() < 256) {
+                Vector3 o = GetAbsOrigin(r.local);
+                s.vgLog.push_back({ r.tick, VelocityGraph::detail::g_takeoffSp, VelocityGraph::detail::g_landSp, cut, o.x, o.y });
+            }
         }
     }
 
@@ -773,7 +847,7 @@ namespace Tests { namespace Script {
     inline void SampleConditions(Run& r, State& S, float sp, bool gr) {
         CaseRun& c = S.cur;
         ++c.aliveTicks;
-        SampleStrafe(r, c, sp, gr);
+        SampleStrafe(r, c, sp, gr, S.lastReset);
         if (c.prevGround == 1 && !gr) ++c.takeoffs;
         if (c.prevGround == 0 && gr) ++c.landings;
         c.prevGround = gr ? 1 : 0;
@@ -930,11 +1004,35 @@ namespace Tests { namespace Script {
         }
     }
 
+    // Spawn points (the open arena's play-area anchors, Arena::AddSpawn): a player's origin on
+    // the first tick it is alive after a dead one. The first scan of a run only notes who is
+    // alive: a player alive then may stand anywhere (a placed bot, the last arena spot).
+    inline void ScanSpawns(State& S) {
+        std::string map;
+        for (int i = 1; i <= 64; ++i) {
+            uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
+            bool alive = p && IsAlive(p);
+            int& st = S.slotAlive[i];               // -1 unknown, 0 dead, 1.. ticks alive since
+            if (!alive) { st = 0; continue; }
+            if (st < 0 || st >= 8) { st = st < 0 ? 8 : st; continue; }
+            if (++st == 2) {                        // the 2nd alive tick: the spawn's origin is in
+                Vector3 o = GetAbsOrigin(p);
+                // not where the script puts players: a bot "place" moves a respawned bot within
+                // ticks (de_nuke: a placed bot 800 units along the arena's yaw was taken for a spawn)
+                bool placed = Dist2D(o, S.rs.target) < 96.f || (S.arenaOn && Dist2D(o, Vector3(S.arena.x, S.arena.y, 0.f)) < 1200.f);
+                if (map.empty()) { char m[64]; GameState::Map(m, sizeof(m)); map = m; }
+                if (!placed && !map.empty() && (o.x != 0.f || o.y != 0.f) && Arena::AddSpawn(map, o.x, o.y, o.z))
+                    Log::Info("[test] arena: spawn point seen on %s at (%.0f %.0f %.0f) (slot %d): a play-area anchor", map.c_str(), o.x, o.y, o.z, i);
+            }
+        }
+    }
+
     // Once per tick, before the step: the case's samples, circle facing, leash.
     inline void Sample(Run& r, State& S) {
         if (r.tick == S.lastTick) return;
         S.lastTick = r.tick;
         ++S.cur.ticks;
+        ScanSpawns(S);
         {   // respawn: the first alive tick after a dead one starts the self-teleport settle wait
             int alive = (r.local && IsAlive(r.local)) ? 1 : 0;
             if (S.cur.prevAlive == 0 && alive) {
@@ -949,9 +1047,10 @@ namespace Tests { namespace Script {
         if (!r.local || !IsAlive(r.local)) return;
         float sp = Speed2D(Velocity(r.local));
         bool gr = Grounded(r.local);
-        // the leash's setpos within the last 2 ticks: this tick's speed is the teleport's, not
-        // the press's (after = -1, unknown: left out of pspeed_err_max / shot_speed_max)
-        bool leashed = r.tick >= S.leashTick && r.tick - S.leashTick <= 2;
+        // the leash's setpos within the last 2 ticks, or an arena re-centre's excluded ticks (its
+        // console line lands a tick or two later): this tick's speed is the teleport's, not the
+        // press's (after = -1, unknown: left out of pspeed_err_max / shot_speed_max)
+        bool leashed = r.tick >= S.leashTick && (r.tick - S.leashTick <= 2 || r.tick <= S.excludeUntil);
         if (S.needAfter) {
             if (!S.cur.presses.empty()) {
                 S.cur.presses.back().after = leashed ? -1.f : sp;
@@ -964,6 +1063,11 @@ namespace Tests { namespace Script {
             // after them has no "last tick" (no speed / ground change across the teleport)
             CaseRun& c = S.cur;
             c.prevGround = -1; c.st.havePrev = false; c.st.chainBroken = true; c.st.groundRun = 0; c.st.vgTick = -1;
+            // the velocity graph's jump in flight (or landed in these ticks) spans the teleport:
+            // its gain is left out like jump_gain's (vg_cut counts them)
+            long landed = VelocityGraph::g_landed.load();
+            long skip = landed + (VelocityGraph::detail::g_inJump ? 1 : 0);
+            if (skip > c.st.vgSkipUpTo) c.st.vgSkipUpTo = skip;
             c.botHave = false;
         } else SampleConditions(r, S, sp, gr);
         if (g_cfg.rage_enabled) {
@@ -1120,8 +1224,11 @@ namespace Tests { namespace Script {
             // reach: given, else the farthest "place bot" of the script + 64 (as "spot nuke")
             if (n >= 2 && Num(a[2], d)) A.reach = (float)d;
             else if (S.prog.need > 0.f) A.reach = S.prog.need + 64.f;
-            A.horizon = fminf(fmaxf(fmaxf(1.5f * A.R, A.reach), A.R), 3200.f);
-            Arena::g_useClip = r.ParamI("arena_clip", 1) != 0;
+            // the traces' range: a clearance is the wall / edge distance minus the player's half
+            // width (16), so it has to reach past the radius / reach by that to ever meet them
+            A.horizon = fminf(fmaxf(fmaxf(1.5f * A.R, A.R + 32.f), A.reach + 32.f), 3232.f);
+            A.clip = Arena::g_useClip = r.ParamI("arena_clip", 1) != 0;
+            A.maxDist = r.ParamF("arena_maxdist", 2500.f);
             char m[64]; GameState::Map(m, sizeof(m));
             A.map = m;
             A.t0 = now;
@@ -1146,7 +1253,10 @@ namespace Tests { namespace Script {
         if (A.phase == 0) {                               // the cached spot and the map's candidates first
             A.q.clear(); A.qi = 0; A.searched = false;
             A.best = {}; A.bestScore = -1.f; A.bestSrc = 0;
-            if (const Arena::Cached* c = Arena::Find(A.map)) A.q.push_back({ c->s.x, c->s.y, c->s.z + 64.f, 400.f, 1 });
+            if (const Arena::Cached* c = Arena::Find(A.map, A.clip)) {
+                A.q.push_back({ c->s.x, c->s.y, c->s.z + 64.f, 400.f, 1 });
+                if (c->searched && c->R == A.R && c->reach == A.reach && c->anchors == Arena::SpawnCount(A.map)) A.knownScore = c->score;
+            }
             for (auto& c : Arena::kCands) if (A.map == c.map) A.q.push_back({ c.x, c.y, c.z + 64.f, 400.f, 2 });
             A.phase = 1;
         }
@@ -1157,24 +1267,43 @@ namespace Tests { namespace Script {
             while (A.qi < A.q.size() && A.evals < 2500) {
                 State::ArenaRun::Pt p = A.q[A.qi++];
                 if (Arena::IsBad(A.map, p.x, p.y)) continue;
-                float beat = p.src == 3 && A.bestScore >= 1.f ? A.bestScore * A.R : -1.f;
+                // the play area: within maxDist of an anchor (a candidate / a spawn seen), when the map has any
+                // and inside the map's overview (radar) rectangle, when it is listed (Arena::kOverviews)
+                float ad = Arena::AnchorDist(A.map, p.x, p.y);
+                bool inMap = Arena::InOverview(A.map, p.x, p.y);
+                if (!inMap || (A.maxDist > 0.f && ad > A.maxDist)) {
+                    ++A.outside;
+                    if (verbose && p.src != 3)
+                        r.Out("  arena candidate (%.0f %.0f): outside the play area (%s; %.0f units from the nearest anchor, at most %.0f)", p.x, p.y,
+                              inMap ? "inside the map's overview" : "outside the map's overview", ad, A.maxDist);
+                    continue;
+                }
+                float beat = p.src >= 3 && A.bestScore >= 1.f ? A.bestScore * A.R : -1.f;
                 Arena::Eval e = Arena::Evaluate(r.local, p.x, p.y, p.zTop, p.drop, A.horizon, beat);
                 ++A.evals;
                 if (verbose && p.src != 3)
                     r.Out("  arena candidate (%.0f %.0f): %s clear %.0f, %.0f along yaw %.0f", p.x, p.y, e.ok ? "ok" : e.why, e.s.clear, e.s.clearYaw, e.s.yaw);
-                if (e.ok && score(e.s) > A.bestScore) { A.bestScore = score(e.s); A.best = e.s; A.bestSrc = p.src; }
-                if (p.src == 3 && A.bestScore >= 1.f && A.best.clear >= A.horizon * 0.95f - 16.f) { A.qi = A.q.size(); break; }   // as open as it gets
+                if (e.ok && score(e.s) > A.bestScore) { A.bestScore = score(e.s); A.best = e.s; A.bestSrc = p.src; A.bestDist = ad; }
+                if (p.src >= 3 && A.bestScore >= 1.f && A.best.clear >= A.horizon * 0.95f - 16.f) { A.qi = A.q.size(); break; }   // as open as it gets
                 QueryPerformanceCounter(&t1);
                 if ((double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart > 3.0) return Wait;   // 3 ms per tick
             }
+            if (A.bestScore < 1.f && !A.searched && A.knownScore >= 0.f && A.bestSrc == 1 && A.bestScore >= A.knownScore - 0.01f) {
+                // the same request as the search that found the cached spot, and it still scores
+                // that (traced again above): the search would find it again
+                A.searched = true; A.refines = 99;
+                if (verbose) r.Out("  arena: the cached spot is the best a search found for this radius / reach (score %.2f): no new search", A.bestScore);
+            }
             if (A.bestScore < 1.f && !A.searched) {
-                // search: rings (320 units apart, out to 2,560) around the player, the script's spot
-                // and the candidates; each point from high above (roofs: "on top of the map") and
-                // from near the seed's height
+                // search: rings (320 units apart, out to 2,560) around the script's spot and the
+                // candidates (the player only on a map with neither: where the last run left it
+                // would make the result depend on the run order); each point from high above
+                // (roofs: "on top of the map") and from near the seed's height
                 A.searched = true;
-                std::vector<Vector3> seeds{ o };
+                std::vector<Vector3> seeds;
                 if (S.haveSpot && !S.arenaOn) seeds.push_back(Vector3(S.rs.spot.x, S.rs.spot.y, S.rs.spot.z));
                 for (auto& c : Arena::kCands) if (A.map == c.map) seeds.push_back(Vector3(c.x, c.y, c.z));
+                if (seeds.empty()) seeds.push_back(o);
                 std::vector<Vector3> uniq;
                 for (auto& s : seeds) {
                     bool dup = false;
@@ -1197,9 +1326,21 @@ namespace Tests { namespace Script {
                 return Wait;
             }
             if (A.qi < A.q.size() && A.evals < 2500) return Wait;
+            // the search's rings are 320 units apart: hill-climb around the best spot (8 directions
+            // at 192 / 96 / 48 units) while a round improves it, up to 8 rounds
+            if (A.searched && A.bestScore > 0.f && A.bestScore < 1.f && A.refines < 8 && A.bestScore > A.refFrom + 0.002f && A.evals < 2500) {
+                A.refFrom = A.bestScore; ++A.refines;
+                A.q.clear(); A.qi = 0;
+                for (float rr : { 192.f, 96.f, 48.f })
+                    for (int j = 0; j < 8; ++j) {
+                        float ang = 6.2831853f * j / 8.f + (rr < 100.f ? 0.3927f : 0.f);
+                        A.q.push_back({ A.best.x + cosf(ang) * rr, A.best.y + sinf(ang) * rr, A.best.z + 64.f, 200.f, 4 });
+                    }
+                return Wait;
+            }
             if (A.bestScore < 0.5f)
-                return envFail("no open area on %s: wanted %.0f units clear around (reach %.0f), the best of %d spots %.0f (%.0f along its yaw)",
-                               A.map.c_str(), A.R, A.reach, A.evals, fmaxf(0.f, A.best.clear), fmaxf(0.f, A.best.clearYaw));
+                return envFail("no open area on %s: wanted %.0f units clear around (reach %.0f), the best of %d spots %.0f (%.0f along its yaw); %d outside the play area",
+                               A.map.c_str(), A.R, A.reach, A.evals, fmaxf(0.f, A.best.clear), fmaxf(0.f, A.best.clearYaw), A.outside);
             A.phase = 2; A.t0 = now; A.atTicks = 0; A.sentTick = -1000;
         }
         Arena::Spot& b = A.best;
@@ -1227,12 +1368,30 @@ namespace Tests { namespace Script {
         S.arena = b; S.arenaOn = true; S.arenaOk = A.bestScore >= 1.f; S.arenaR = A.R;
         S.rs.spot = { b.x, b.y, b.z, b.yaw };
         S.haveSpot = true;
-        Arena::Store(A.map, b);
+        Arena::Store(A.map, A.clip, b, A.searched, A.R, A.reach, A.bestScore, Arena::SpawnCount(A.map));
         S.lastReset = r.tick; S.stuckTicks = S.hiddenChecks = 0;
         S.hpPrev = Read<int32_t>(r.local + EO::m_iHealth); S.havePrevO = false;
-        static const char* kSrc[4] = { "-", "cache", "candidate", "search" };
-        r.Out("arena: %s (%.0f %.0f %.0f) clear=%.0f u, yaw %.0f with %.0f u (wanted %.0f, reach %.0f), from the %s, %d spot(s) checked%s",
-              A.map.empty() ? "?" : A.map.c_str(), b.x, b.y, b.z, b.clear, b.yaw, b.clearYaw, A.R, A.reach, kSrc[A.bestSrc & 3], A.evals,
+        static const char* kSrc[8] = { "-", "cache", "candidate", "search", "search (refined)", "-", "-", "-" };
+        if (r.ParamI("verbose", 0)) {
+            std::string d;
+            for (int i = 0; i < Arena::kDirs; ++i) { char t[24]; snprintf(t, sizeof(t), " %.0f:%.0f%c", Arena::DirYaw(i), b.dirs[i], b.lim[i] ? b.lim[i] : '?'); d += t; }
+            r.Out("  arena spot clearance per direction (yaw:units, W wall, L low obstacle, E floor edge / step, - horizon %.0f):%s; %d refine round(s)", A.horizon, d.c_str(), A.refines);
+            // the floor along the view (every 16 units; z relative to the spot's floor; 'x': none)
+            std::string pr;
+            for (float t = 0.f; t <= b.clearYaw && pr.size() < 900; t += 16.f) {
+                float h = Arena::FloorAt(r.local, b.x + cosf(b.yaw * 0.017453292f) * t, b.y + sinf(b.yaw * 0.017453292f) * t, b.z + 40.f, 120.f);
+                char t2[16];
+                if (std::isnan(h)) snprintf(t2, sizeof(t2), " x"); else snprintf(t2, sizeof(t2), " %.0f", h - b.z);
+                pr += t2;
+            }
+            r.Out("  arena floor along yaw %.0f (every 16 u):%s", b.yaw, pr.c_str());
+        }
+        const char* aw = "none";
+        float ad = Arena::AnchorDist(A.map, b.x, b.y, &aw);
+        r.Out("arena: %s (%.0f %.0f %.0f) clear=%.0f u, yaw %.0f with %.0f u (wanted %.0f, reach %.0f), from the %s, %d spot(s) checked "
+              "(%d outside the play area), %.0f u from the nearest %s (%d spawn(s) seen), %s the map's overview%s",
+              A.map.empty() ? "?" : A.map.c_str(), b.x, b.y, b.z, b.clear, b.yaw, b.clearYaw, A.R, A.reach, kSrc[A.bestSrc & 7], A.evals,
+              A.outside, ad, aw, Arena::SpawnCount(A.map), Arena::InOverview(A.map, b.x, b.y) ? "inside" : "OUTSIDE",
               S.arenaOk ? "" : "; WARNING: less than wanted (arena_ok 0), the leash re-centres more often");
         return Next;
     }
@@ -1764,7 +1923,9 @@ namespace Tests { namespace Script {
             if (S.retrying && r.i == S.caseStep) {
                 // the same case again after an environment problem (EnvHandle)
                 S.retrying = false;
-                InitCase(S, S.cur.name, S.cur.desc, S.cur.idx);
+                // copies: InitCase clears S.cur before it sets the name (references to it would be empty)
+                std::string name = S.cur.name, desc = S.cur.desc;
+                InitCase(S, name, desc, S.cur.idx);
                 r.Out("---- case %d/%d %s: retry %d (environment)", S.cur.idx + 1, S.prog.cases, S.cur.name.c_str(), S.caseRetries);
                 return Next;
             }
