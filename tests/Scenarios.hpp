@@ -72,7 +72,8 @@ namespace Tests {
         int team = local ? Read<uint8_t>(local + EO::m_iTeamNum) : 0;
         for (int i = 1; i <= 64; ++i) {
             uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
-            if (p && p != local && Read<uint8_t>(p + EO::m_iTeamNum) != team && IsAlive(p)) { pawn = p; return i; }
+            // an enemy: another team, or anyone on a deathmatch / FFA server (mp_teammates_are_enemies 1)
+            if (p && p != local && GameState::IsEnemyTeam(Read<uint8_t>(p + EO::m_iTeamNum), team) && IsAlive(p)) { pawn = p; return i; }
         }
         pawn = 0;
         return 0;
@@ -731,7 +732,8 @@ namespace Tests {
         Vector3 o0{};
         int     ticks = 0, aaTicks = 0;
         float   minDiff = 999.f, maxDiff = 0.f;
-        struct Res { float dist, dirErr, minDiff, maxDiff, camMove; int aaTicks, ticks; };
+        long    leak0 = 0;                          // AntiAim::g_leakFrames at the walk's start
+        struct Res { float dist, dirErr, minDiff, maxDiff, camMove; int aaTicks, ticks; long leakFrames; };
         std::vector<Res> res;
     };
 
@@ -810,6 +812,7 @@ namespace Tests {
                 st->o0 = GetAbsOrigin(r.local);
                 st->t0 = GetTickCount64();
                 st->ticks = st->aaTicks = 0; st->minDiff = 999.f; st->maxDiff = 0.f;
+                st->leak0 = AntiAim::g_leakFrames;
                 Hold(UserCmd::IN_FORWARD, true, 1.f, 0.f);
                 return Wait;
             }
@@ -827,7 +830,8 @@ namespace Tests {
             float dir = atan2f(d.y, d.x) * 57.29578f;
             Vector3 v = ViewAngles(r.client);
             AaState::Res res{ dist, fabsf(Aimbot::AngleDiff(dir, st->yaw)), st->aaTicks ? st->minDiff : 0.f, st->maxDiff,
-                              fmaxf(fabsf(v.x), fabsf(Aimbot::AngleDiff(v.y, st->yaw))), st->aaTicks, st->ticks };
+                              fmaxf(fabsf(v.x), fabsf(Aimbot::AngleDiff(v.y, st->yaw))), st->aaTicks, st->ticks,
+                              (long)(AntiAim::g_leakFrames - st->leak0) };
             st->res.push_back(res);
             r.Out("%-10s walked %6.1f units, direction off by %5.1f deg, sent yaw - view %5.1f..%5.1f deg (%d/%d ticks with anti-aim), camera moved %.2f deg",
                   c.name, res.dist, res.dirErr, res.minDiff, res.maxDiff, res.aaTicks, res.ticks, res.camMove);
@@ -851,6 +855,7 @@ namespace Tests {
                 const AaCase& c = kAaCases[k];
                 r.AddCheck(x.dirErr <= 10.f, "%s: walk direction off by %.1f deg (<= 10)", c.name, x.dirErr);
                 r.AddCheck(x.camMove < 0.5f, "%s: camera stayed on the real angles (moved %.2f deg, < 0.5)", c.name, x.camMove);
+                r.AddCheck(x.leakFrames == 0, "%s: no frame with a sent angle in the camera (%ld)", c.name, x.leakFrames);
                 if (!k) continue;
                 r.AddCheck(fabsf(x.dist - base) <= 15.f, "%s: walked %.1f units vs %.1f with anti-aim off (within 15)", c.name, x.dist, base);
                 r.AddCheck(x.aaTicks * 10 >= x.ticks * 9, "%s: anti-aim active %d/%d ticks (>= 90%%)", c.name, x.aaTicks, x.ticks);

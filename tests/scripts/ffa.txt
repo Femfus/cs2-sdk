@@ -1,0 +1,30 @@
+# Team checks on a deathmatch / FFA server (GameState::TeammatesAreEnemies, the client's copy of
+# mp_teammates_are_enemies; HvH community DM servers run it at 1). The ragebot's / aimbot's /
+# visibility's team check then lets teammates through: with rage_team_check 1 the ragebot shoots
+# a bot of our own team. mp_teammates_are_enemies goes back to 0 at the end whatever happens.
+# (A first version: the bot setup lines may need adjusting in game.)
+# Run: python tests/run.py scripts/ffa.txt
+param dist 800
+spot nuke
+setup
+bots 1
+case teams mp_teammates_are_enemies 0: the client sees it
+cmd mp_teammates_are_enemies 0
+wait 0.5
+expect ffa == 0
+case ffa_cvar mp_teammates_are_enemies 1: the client sees it
+cmd mp_teammates_are_enemies 1
+wait 0.5
+expect ffa == 1
+case ffa_teammate the ragebot shoots a teammate bot with the team check on
+cmd bot_kick; bot_quota 0; bot_add_t
+wait 3
+set rage_team_check 1
+weapon ak47
+place bot $dist
+fire 5
+expect shots >= 3
+case back mp_teammates_are_enemies 0 again
+cmd mp_teammates_are_enemies 0; bot_kick
+wait 0.5
+expect ffa == 0

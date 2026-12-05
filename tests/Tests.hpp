@@ -453,6 +453,7 @@ namespace Tests {
         ForceStopReset();
         Movement::g_testHold = false;
         Movement::g_testYawRef = 0;
+        Movement::g_testClassic = 0;
         ShotLog::g_enabled = false;
         ShotLog::g_noSpread = false;
         ServerLog::Disable();                    // server truth ("truth on") ends with the run

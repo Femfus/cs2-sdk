@@ -120,7 +120,9 @@ namespace Tests { namespace Script {
             float airPeak = 0.f, takeoffMax = 0.f, takeoffX = 0.f, takeoffY = 0.f;
             int capJumps = 0, chainCuts = 0;
             float capMin = 1e9f;            // the least gain of the capped jumps (jump_gain_min when only they were measured)
-            long gate0 = 0, starved0 = 0, yields0 = 0;
+            long gate0 = 0, starved0 = 0, yields0 = 0, classic0 = 0;
+            long aaRest0 = 0, aaLeak0 = 0, aaFrames0 = 0;   // anti-aim camera counters (AntiAim::RestoreView / SampleCamera)
+            float pitchAbsMax = 0.f;                         // |view pitch| over the case's sampled ticks (anti-aim camera checks)
             // velocity graph (features/VelocityGraph.hpp): its sample of the last tick vs the
             // speed read here then (the graph samples after the script in the same call)
             int vgTick = -1, vgN = 0; float vgSp = 0.f, vgErrMax = 0.f;
@@ -151,6 +153,8 @@ namespace Tests { namespace Script {
         c.st = {};
         c.st.gate0 = Movement::g_strafeGateFails; c.st.starved0 = Movement::g_strafeStarved;
         c.st.yields0 = Movement::g_strafeYields;
+        c.st.classic0 = Movement::g_strafeClassicTicks;
+        c.st.aaRest0 = AntiAim::g_restores; c.st.aaLeak0 = AntiAim::g_camLeaks; c.st.aaFrames0 = AntiAim::g_leakFrames;
         c.st.vgSamples0 = VelocityGraph::g_samples.load(); c.st.vgJumps0 = VelocityGraph::g_jumps.load();
         c.st.vgLost0 = VelocityGraph::g_lost.load(); c.st.vgStrafed0 = VelocityGraph::g_strafed.load();
         c.st.vgLanded = VelocityGraph::g_landed.load();
@@ -631,6 +635,13 @@ namespace Tests { namespace Script {
         else if (m == "gate_fail") v = Movement::g_strafeGateFails - c.st.gate0;
         else if (m == "strafe_starved") v = Movement::g_strafeStarved - c.st.starved0;
         else if (m == "strafe_yields") v = Movement::g_strafeYields - c.st.yields0;
+        else if (m == "strafe_classic_ticks") v = Movement::g_strafeClassicTicks - c.st.classic0;
+        else if (m == "subtick_view_angles") v = Movement::SubtickViewAngles();
+        // anti-aim camera (features/AntiAim.hpp): restores, mid-command restores, frames with a fake in the camera
+        else if (m == "aa_restores") v = AntiAim::g_restores - c.st.aaRest0;
+        else if (m == "aa_cam_leaks") v = AntiAim::g_camLeaks - c.st.aaLeak0;
+        else if (m == "aa_leak_frames") v = AntiAim::g_leakFrames - c.st.aaFrames0;
+        else if (m == "view_pitch_absmax") v = c.st.pitchAbsMax;
         // stability (StabCompute; -1 = no such tick / jump)
         else if (m.compare(0, 5, "stab_") == 0) {
             StabNums sx = StabCompute(StabSt(c));
@@ -773,6 +784,9 @@ namespace Tests { namespace Script {
         else if (m == "tick_age_ms") { ULONGLONG a = GameState::TickAgeMs(); v = a == ~0ull ? -1.0 : (double)a; }
         else if (m.compare(0, 4, "map.") == 0) v = GameState::MapIs(m.c_str() + 4) ? 1.0 : 0.0;   // map.de_nuke: 1 on that map
         else if (m == "trace_ok") v = Trace::Ok() ? 1.0 : 0.0;
+        else if (m == "trace_faults") v = Trace::Faults();
+        else if (m == "trace_resumes") v = Trace::Resumes();
+        else if (m == "ffa") v = GameState::TeammatesAreEnemies();
         else if (m == "aimpunch_ok") { Vector3 p{}; v = r.local && AimPunch::Get(r.local, p) ? 1.0 : 0.0; }
         else if (m == "hitcounter") v = ShotLog::HitCounter(r.local);
         else if (m == "agree") v = x.agree;          else if (m == "disagree") v = x.predN - x.agree;
@@ -1111,6 +1125,7 @@ namespace Tests { namespace Script {
     inline void SampleConditions(Run& r, State& S, float sp, bool gr) {
         CaseRun& c = S.cur;
         ++c.aliveTicks;
+        c.st.pitchAbsMax = fmaxf(c.st.pitchAbsMax, fabsf(ViewAngles(r.client).x));
         SampleStrafe(r, c, sp, gr, S.lastReset);
         if (c.prevGround == 1 && !gr) ++c.takeoffs;
         if (c.prevGround == 0 && gr) ++c.landings;
@@ -1912,6 +1927,11 @@ namespace Tests { namespace Script {
 
         case VCmd: {
             r.Cmd("%s", in.tail1.c_str());
+            // cvars these scripts change: put back at the end of the run whatever happens
+            if (in.tail1.find("sv_subtick_movement_view_angles") != std::string::npos) r.cleanup.push_back("sv_subtick_movement_view_angles 1");
+            if (in.tail1.find("net_fakelag") != std::string::npos) r.cleanup.push_back("net_fakelag 0");
+            if (in.tail1.find("net_fakeloss") != std::string::npos) r.cleanup.push_back("net_fakeloss 0");
+            if (in.tail1.find("mp_teammates_are_enemies") != std::string::npos) r.cleanup.push_back("mp_teammates_are_enemies 0");
             // the exact prediction needs to know about no-spread (ShotLog::g_noSpread)
             size_t p = in.tail1.find("weapon_accuracy_nospread");
             if (p != std::string::npos) {
@@ -1927,6 +1947,11 @@ namespace Tests { namespace Script {
             if (a[1] == "strafe_yaw_ref") {   // test hook, not a setting: the running step yaw starts from this command's base yaw (0) or the previous command's (1)
                 Movement::g_testYawRef = atoi(in.tail2.c_str());
                 r.Out("set strafe_yaw_ref = %d (test hook)", Movement::g_testYawRef);
+                return Next;
+            }
+            if (a[1] == "strafe_classic") {   // test hook: 1 = the classic strafe (keys only) even with subtick view angles on
+                Movement::g_testClassic = atoi(in.tail2.c_str());
+                r.Out("set strafe_classic = %d (test hook)", Movement::g_testClassic);
                 return Next;
             }
             if (std::atomic<int>* hook = ChamsTestHook(a[1])) {   // test hook, not a setting (ChamsTestHook)
@@ -2455,12 +2480,13 @@ namespace Tests { namespace Script {
         S->file = name;
         Chams::g_testMissing = 0; Chams::g_testNoFlat = 0; Chams::g_testSlow = 0;   // test hooks: off unless the script sets them
         Movement::g_testYawRef = 0; // test hook: this command's base yaw unless the script sets it
+        Movement::g_testClassic = 0;
         std::string err;
         SetCheck check = [](const std::string& field, const std::string& value, std::string& e) {
             Config c = g_cfg;
-            if (field == "strafe_yaw_ref") {   // test hook (VSet)
+            if (field == "strafe_yaw_ref" || field == "strafe_classic") {   // test hooks (VSet)
                 if (value == "0" || value == "1") return true;
-                e = "strafe_yaw_ref takes 0 or 1"; return false;
+                e = field + " takes 0 or 1"; return false;
             }
             if (ChamsTestHook(field)) {   // test hook (VSet)
                 int maxV = field == "chams_test_missing" ? Chams::kTestModes : 1;
