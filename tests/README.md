@@ -19,8 +19,12 @@ edit -> cmake --build build -> python tests/run.py <scenario> [key=value ...]
 1. checks that CS2 runs with `-insecure` (it never launches CS2 and never injects into a
    game without it; exit code 2);
 2. makes sure the current build is injected: an older build of ours is ejected through
-   the trigger file and the new one injected with `build/bin/sdk_inject.exe` (a plain
-   `LoadLibraryA` injector, `tests/inject.cpp`, built with the SDK). The DLL is copied to
+   the trigger file (`abort`, then `eject`; it waits until the DLL writes
+   `tests\unloaded.txt` as the very last step of its unload, after it released its
+   one-copy-per-process mutex, so the new copy never meets the old one) and the new one injected with `build/bin/sdk_inject.exe` (a plain
+   `LoadLibraryA` injector, `tests/inject.cpp`, built with the SDK; it fails when
+   `LoadLibraryA` does not return within 10 s or the DLL is not in the game's module list
+   afterwards). The DLL is copied to
    `%TEMP%\MollySDK\cs2_internal_<time>.dll` first, so the build output is never locked
    by the game. If a copy that does not answer is loaded (an old build or a manually
    mapped one: `log.txt` is live but there is no `loaded.txt`), it stops and asks you to
@@ -31,6 +35,10 @@ edit -> cmake --build build -> python tests/run.py <scenario> [key=value ...]
 
 Several runs in one call print one summary at the end (exit code: 4 if one timed out, else
 1 if a check failed, else 0): `python tests/run.py smoke rage_quick scripts/cond.txt`.
+`key=value` before the first name goes to every run, after a name to that run; a run's own
+key wins over a global one (`run.py shots=10 scripts/a.txt scripts/b.txt shots=30`: a gets
+10, b 30). The DLL also takes the last of equal keys (`Run::Param`, script variables,
+`cfg.` / `pin.` settings applied in order).
 The SDK stays injected afterwards, and it is re-injected only when
 `build/bin/cs2_internal.dll` changed since the loaded copy (sha256 recorded at injection in
 `%TEMP%\MollySDK\injected.txt`), so script and setting changes never reinject.
@@ -42,7 +50,8 @@ scenarios, the scripts and every setting with its type and default (no game need
 
 The game must be in a map (offline with bots is fine; `rage` loads `de_nuke` itself when
 its spot isn't usable). CS2 does not need to be focused: while a test runs, the per-tick
-features run unfocused and `engine_no_focus_sleep 0` keeps the frame rate up. Commands
+features run unfocused and `engine_no_focus_sleep 0` keeps the frame rate up (every run
+sends it when it starts and puts the game's default, 50, back at the end). Commands
 that go through the game's input (`slot1`, `use`, `drop`) do nothing while unfocused, so
 the scenarios avoid them: weapons are switched through the user command's
 `weaponselect` and removed with `ent_fire <class> kill`. Keys are "held" the same way:
@@ -63,7 +72,16 @@ it goes down or up: `UserCmd::Cmd::SetHeld`).
 - Each run writes `%APPDATA%\MollySDK\tests\results\<scenario>-<yyyymmdd-hhmmss>.txt`.
 - The last line of a run is always `DONE <scenario> pass=N fail=M result=<file>`.
 - `%APPDATA%\MollySDK\tests\loaded.txt` exists while a build with tests is injected
-  (pid + build time); it is deleted on unload.
+  (pid + build time); it is deleted when the unload starts. `tests\unloaded.txt`
+  (`pid=`, `result=ok`, or `stuck` when the unload gave up and the copy stays loaded) is
+  written as the unload's last step.
+- Unloading (INSERT or `eject`) during a run aborts it the normal way: the game thread
+  sends the cleanup lines, the player's config comes back and the `DONE` line is written
+  (`ABORTED ...: SDK ejected`). If the game does not tick for 3 s (main menu) the run is
+  ended without them and the unsent cleanup lines are logged (`[test] not sent ...`).
+- A run whose game ticks stop (main menu, a failed map load) is aborted after 30 s, or
+  after the current step's own timeout + 5 s if that is longer (`map` / `spot` allow 90 s
+  for a map load). Its cleanup lines go out with the next game tick.
 - The scenario's SDK config is a copy: the player's config is put back in memory at the
   end. `autoload.json` on disk is never touched.
 
@@ -104,7 +122,8 @@ what is going on, in the menu's look (theme colours, Inter, gradient title):
 - **F8** hides / shows it (for the rest of the session); `overlay=0` in the request hides it
   for one run: `python tests/run.py rage overlay=0`.
 - Every run ends with `[test] overlay: N panel frames at x,y wxh` and checks it: shown, the
-  panel was drawn in > 0 frames (and >= 25 per second of the run) inside the screen;
+  panel was drawn in > 0 frames (and >= 25 per second of the run, when the run could send
+  `engine_no_focus_sleep 0`; without console commands only > 0) inside the screen;
   hidden (`overlay=0` or F8), in 0 frames.
 
 `tests/Overlay.hpp` builds a fixed-size snapshot on the game thread once per tick (from
@@ -416,7 +435,7 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `fire <shots> [timeout s]` | ragebot on until that many shots fired and resolved (bot put back if it leaves its place; walking bot: shoots while it walks). With a timeout the step just ends there (no fail) |
 | `case <name> [description]` | starts a case: its own stats from here, the overlay's case panel; the run ends with a table of all cases |
 | `expect <metric> <op> <value>` | a check on the current case (`< <= > >= == !=`) |
-| `expect_binom hits <p> [alpha]` | hits >= the binomial floor for the case's shots at rate p (0..1 or %), false-fail chance alpha (default 0.001) |
+| `expect_binom hits <p> [alpha]` | hits >= the binomial floor for the case's shots at rate p, false-fail chance alpha (default 0.001). p is a fraction `0 < p <= 1` (`0.62`; `1` = 100 %) or a percentage with `%` (`62%`); a plain number above 1 is an error. Fails when the case fired no shots |
 | `print <text>` | a line in the output |
 | `mark` | the case's per-tick samples (ticks, speed, air / duck / walking, takeoffs, the bot's, model error, visuals) start again; presses and shots stay the case's |
 | `wallspot thin\|thick [min] [max] [yaw]` | from the spot, the first direction (from `yaw`, 2 deg steps either way) with a flat wall `min`..`max` units away (default 150-900) at eye, head-top, chest, pelvis and knee height: thin 0.5-14 units, thick 32-160 (traced front and back faces), open and floored behind, the bot's width covered. The spot turns to it and prints the values to pin it |

@@ -16,7 +16,7 @@ set rage_autostop 0
 set rage_hitchance 0
 set rage_seedhc 0
 cmd weapon_accuracy_nospread 0
-cleanup weapon_accuracy_nospread 0; bot_crouch 0; bot_strafe 0; bot_stop 1; bot_ignore_players 0
+cleanup weapon_accuracy_nospread 0; bot_crouch 0; bot_strafe 0; bot_stop 1; bot_ignore_players 0; bot_knives_only 0
 
 case truth_plumb AK at 800, spread on, standing bot, 20 shots: every shot has its server line
 place bot 800

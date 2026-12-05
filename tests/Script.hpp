@@ -799,7 +799,12 @@ namespace Tests { namespace Script {
                 if (now - S.mapAt < 8000 || !r.local || !IsAlive(r.local)) return Wait;
                 S.mapAt = 0;
                 ResetForRestart(S);
-                r.Out("map loaded: the script starts again");
+                // the checks and result lines so far are the first pass's: the rerun makes its own
+                // (the header line "==== test ..." stays)
+                r.checks.clear();
+                size_t head = r.out.find("\r\n");
+                r.out.resize(head == std::string::npos ? 0 : head + 2);
+                r.Out("map loaded: the script starts again (checks and output before the map load dropped)");
                 r.Goto(0);
                 return Wait;
             }
@@ -857,6 +862,7 @@ namespace Tests { namespace Script {
             ShotLog::g_enabled = true;
             ShotLog::g_noSpread = false;
             S.cur.logStart = 0;
+            TestOverlay::OnShotLogReset();               // the panel's case counts start at 0 too
             if (!S.setupDone) {
                 S.setupDone = true;
                 r.cleanup.push_back("host_timescale 1");
@@ -1167,10 +1173,14 @@ namespace Tests { namespace Script {
 
         case VExpectBinom: {
             double p = 0.0, alpha = 0.001;
-            Num(a[2], p);
-            if (p > 1.0) p /= 100.0;
+            Rate(a[2], p);                       // "0.62" or "62%" (checked at parse)
             if (n == 3) Num(a[3], alpha);
             Stats x = Compute(S);
+            if (x.shots <= 0) {                  // nothing to judge: 0/0 is not a pass
+                r.AddCheck(false, "%s: hits %d/%d: no shots fired, the binomial check at p %.2f needs at least one [line %d]",
+                           S.cur.name.c_str(), x.hits, x.shots, p, in.line);
+                return Next;
+            }
             int k = BinomFloor(x.shots, p, alpha);
             r.AddCheck(x.hits >= k, "%s: hits %d/%d (>= %d: binomial floor at p %.2f, alpha %g) [line %d]",
                        S.cur.name.c_str(), x.hits, x.shots, k, p, alpha, in.line);
