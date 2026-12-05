@@ -154,6 +154,26 @@ namespace Debug {
                       h.kind >= 0 && h.kind < Visibility::HkCount ? Visibility::kHitKindNames[h.kind] : "-",
                       h.index, h.frac, h.dist, h.len,
                       Trace::HasShotFilter() ? "on" : "OFF", Visibility::g_cmpN.load(), Visibility::g_cmpSaved.load());
+            // the server's line of sight (spotted-by mask) against ours, for the enemies traced now
+            int localIdx = 0;
+            for (int i = 1; i <= 64; ++i)
+                if (local_pawn && EntityCache::g_slotPawn[i].load() == local_pawn) { localIdx = i; break; }
+            int sv = 0, sh = 0, nv = 0, nh = 0, unk = 0;
+            for (const CachedPlayer& p : EntityCache::Alive()) {
+                if (!p.enemy || p.pawn == local_pawn) continue;
+                int m = Visibility::Mask(p.slot, p.pawn);
+                int s = Visibility::SpottedBy(p.pawn, localIdx);
+                if (m < 0 || s < 0) { ++unk; continue; }
+                if (s) ++(m ? sv : sh); else ++(m ? nv : nh);
+            }
+            const Visibility::Sample& q = Visibility::g_sample;
+            Log::Info("vis probe: server-spotted & ours visible=%d hidden=%d | not spotted & ours visible=%d hidden=%d | unknown=%d (me idx %d)"
+                      "  reverse: reached=%ld world=%ld other=%ld  sample slot %d: eye=(%.0f %.0f %.0f) point=(%.0f %.0f %.0f) origin=(%.0f %.0f %.0f) hit=(%.0f %.0f %.0f) rev=%.3f  camera=(%.0f %.0f %.0f)",
+                      sv, sh, nv, nh, unk, localIdx,
+                      Visibility::g_revReached.load(), Visibility::g_revWorld.load(), Visibility::g_revOther.load(),
+                      q.slot, q.eye.x, q.eye.y, q.eye.z, q.point.x, q.point.y, q.point.z, q.origin.x, q.origin.y, q.origin.z,
+                      q.hit.x, q.hit.y, q.hit.z, q.revFrac,
+                      AntiAim::g_drawnOrigin.x, AntiAim::g_drawnOrigin.y, AntiAim::g_drawnOrigin.z);
         }
         Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f  view_restores=%ld stale_cmds=%ld leak_frames=%ld before_draw=%ld same_cmd=%ld tol=%ld drawn fake=%ld real=%ld other=%ld  |  aimbot=%s%s aimed_ticks=%ld target=%d",
                   g_cfg.aa_enabled ? "on" : "off", AntiAim::g_active ? "yes" : "no",
@@ -218,7 +238,7 @@ namespace Debug {
                   Movement::g_press ? "yes" : "no", Movement::g_jumps);
         if (g_cfg.strafe_mode)
             Log::Info("strafe=%s (%s) segs=%d/%d steps sent=%d total=%d (max %d) gain=%.0f pred=%.0f model_err=%.2f fric=%.2f"
-                      "  ticks=%ld yields=%ld starved=%ld gate_fail=%ld cvar=%d  classic ticks=%ld turns=%ld last_turn=%.1f airaccel=%.0f cap=%.0f",
+                      "  ticks=%ld yields=%ld starved=%ld gate_fail=%ld cvar=%d  classic ticks=%ld turns=%ld held_key=%ld last_turn=%.1f airaccel=%.0f cap=%.0f",
                       g_cfg.strafe_mode > 0 && g_cfg.strafe_mode < Movement::StrafeCount
                           ? (Movement::g_sClassic ? "classic" : g_cfg.strafe_mode == Movement::StrafeDirectional ? "directional" : "subtick") : "-",
                       Movement::g_strafeWhy, Movement::g_strafeSegs,
@@ -227,7 +247,7 @@ namespace Debug {
                       Movement::g_strafeGain, Movement::g_strafePredGain, Movement::g_strafeModelErr, Movement::g_sFric,
                       (long)Movement::g_strafeTicks, (long)Movement::g_strafeYields, (long)Movement::g_strafeStarved,
                       (long)Movement::g_strafeGateFails, Movement::g_cvLast,
-                      (long)Movement::g_strafeClassicTicks, (long)Movement::g_strafeClassicTurns, Movement::g_strafeClassicTurn,
+                      (long)Movement::g_strafeClassicTicks, (long)Movement::g_strafeClassicTurns, (long)Movement::g_strafeClassicHeld, Movement::g_strafeClassicTurn,
                       Movement::g_sAccel, Movement::g_sCap);
         Movement::g_strafeTotalMax = 0;
         Log::Info("local_pawn=%p  hp=%d  life=%d  team=%d  in_ctrl_list=%s  origin=(%.0f %.0f %.0f)",

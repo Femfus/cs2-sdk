@@ -9,6 +9,7 @@
 #include "../features/EntityCache.hpp"
 #include "../features/Skeleton.hpp"
 #include "Trace.hpp"
+#include "../interfaces/Schema.hpp"
 #include "TickContext.hpp"
 
 // Per-player line-of-sight, computed on the game thread and read anywhere (ROADMAP R5).
@@ -128,6 +129,33 @@ namespace Visibility {
     // g_shotPlain): how often they decide it (plain hidden by the world, with them seen)
     constexpr int kCmpEvery = 16;
     inline std::atomic<long> g_cmpN{ 0 }, g_cmpSaved{ 0 };
+    // every kRevEvery-th world-hidden trace runs again in reverse (the point -> our eye, the
+    // target skipped): reached (our pawn or clear) / world / something else. A line of sight
+    // is the same both ways; many "reached" would mean the forward trace starts wrong.
+    constexpr int kRevEvery = 8;
+    inline std::atomic<long> g_revReached{ 0 }, g_revWorld{ 0 }, g_revOther{ 0 };
+    // the last sampled world-hidden trace (game thread writes, debug reads; may tear)
+    struct Sample { Vector3 eye, point, hit, origin; float revFrac; int slot; };
+    inline Sample g_sample{};
+
+    // The server's own line of sight, for comparison: C_CSPlayerPawn::m_entitySpottedState
+    // (EntitySpottedState_t) m_bSpottedByMask = the players (bit index - 1) that see this pawn,
+    // what the radar uses. -2 not resolved yet, -1 unavailable.
+    inline int g_spotOff = -2;
+    inline void ResolveSpotted() {
+        if (g_spotOff != -2) return;
+        int32_t a = Schema::Offset("C_CSPlayerPawn", "m_entitySpottedState");
+        if (a <= 0) a = Schema::Offset("C_CSPlayerPawnBase", "m_entitySpottedState");
+        int32_t b = Schema::Offset("EntitySpottedState_t", "m_bSpottedByMask");
+        g_spotOff = (a > 0 && b >= 0 && b < 0x40) ? a + b : -1;
+        Log::Info("[vis] server spotted-by mask %s (pawn+0x%X)", g_spotOff > 0 ? "found" : "not found", g_spotOff > 0 ? g_spotOff : 0);
+    }
+    // 1: the server says the player of controller index `idx` (1-64) sees `pawn`; 0 no; -1 unknown
+    inline int SpottedBy(uintptr_t pawn, int idx) {
+        if (g_spotOff <= 0 || !pawn || idx < 1 || idx > 64) return -1;
+        uint32_t m = Read<uint32_t>(pawn + g_spotOff + 4 * ((idx - 1) >> 5));
+        return (int)((m >> ((idx - 1) & 31)) & 1);
+    }
 
     inline int EntIndex(uintptr_t ent) {
         uintptr_t id = ent ? Read<uintptr_t>(ent + 0x10) : 0;   // CEntityIdentity
@@ -183,6 +211,21 @@ namespace Visibility {
                     if (vis && k2 == HkWorld) g_cmpSaved.fetch_add(1, std::memory_order_relaxed);
                 }
             }
+            static int s_rv = 0;
+            if (kind == HkWorld && ++s_rv >= kRevEvery) {
+                s_rv = 0;
+                uintptr_t h3 = 0; bool t3 = false;
+                float f3 = Trace::Ray(pawn, p, eye, Trace::kMaskShot, 3, 0.f, h3, t3);
+                if (t3) {
+                    if (h3 == local || f3 >= 0.999f) g_revReached.fetch_add(1, std::memory_order_relaxed);
+                    else if (h3 && EntIndex(h3) == 0) g_revWorld.fetch_add(1, std::memory_order_relaxed);
+                    else g_revOther.fetch_add(1, std::memory_order_relaxed);
+                    int slot = 0;
+                    for (int i = 1; i <= 64; ++i)
+                        if (EntityCache::g_slotPawn[i].load(std::memory_order_relaxed) == pawn) { slot = i; break; }
+                    g_sample = { eye, p, eye + (p - eye) * frac, GetAbsOrigin(pawn), f3, slot };
+                }
+            }
             if (!vis) {
                 float len = (p - eye).Length();
                 g_lastHidden = { kind, hit ? EntIndex(hit) : -1, frac, frac * len, len };
@@ -211,6 +254,7 @@ namespace Visibility {
     // Game thread only (called from the CreateMove hook).
     inline void Update(const TickContext& ctx) {
         if (!Trace::Ok() || !Wanted()) return;
+        ResolveSpotted();
         uintptr_t local = ctx.pawn;
         if (!local || !ctx.alive) return;   // results go stale -> Unknown
 
