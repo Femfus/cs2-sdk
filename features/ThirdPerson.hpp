@@ -60,6 +60,11 @@ namespace ThirdPerson {
     // ApplyModelAngles() below is where it gets used. It is a stub for now.
     inline bool (*g_modelAnglesProvider)(Vector3& out) = nullptr;
 
+    // Called on the game thread at the start of every OverrideView call (third person on or
+    // off), before the view is set up from the camera angles: anti-aim puts the camera back
+    // on the real view there if the game copied sent angles into it (hooks/Hooks.hpp).
+    inline void (*g_beforeView)() = nullptr;
+
     namespace detail {
         // signatures (byte-verified unique in build 2000951 client.dll)
         // `thirdperson` concommand body, from `mov r8,[CCSGOInput*]` to the pawn vcall
@@ -252,6 +257,7 @@ namespace ThirdPerson {
         inline void __fastcall hkOverrideView(void* clientMode, void* viewSetup) {
             InFlight::Guard inflight(InFlight::OverrideView);   // R7: unload waits for this hook to return
             PROFILE_ZONE_PTR(pzView, "thirdperson", "view");
+            if (g_beforeView) g_beforeView();
             if (g_ready) { Profile::Scope z(pzView); OnOverrideView(); }
             oOverrideView(clientMode, viewSetup);
         }

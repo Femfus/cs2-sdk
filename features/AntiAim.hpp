@@ -73,6 +73,7 @@ namespace AntiAim {
     constexpr int   kRing = 64;          // ~1 s of commands at 64 tick
     constexpr float kTol  = 12.f;        // deg: a mouse delta between the copy and our check
     constexpr ULONGLONG kTolMs = 250;
+    constexpr float kSmallTol = 6.f;     // deg: the small-turn rule's limit (PutBack)
     inline float     g_aaFakeX = 0.f, g_aaFakeY = 0.f;  // anti-aim's newest sent angles
     inline ULONGLONG g_aaFakeMs = 0;
     inline std::atomic<ULONGLONG> g_lastFakeMs{ 0 };   // when any fake was last sent
@@ -83,6 +84,10 @@ namespace AntiAim {
     inline volatile LONG g_camLeaks = 0;               // restores on a later call of the same command
     inline volatile LONG g_tolRestores = 0;            // restores by the tolerance rule (mouse delta on a fake)
     inline volatile LONG g_leakFrames = 0;             // frames Present saw a sent fake in the camera
+    inline volatile LONG g_viewFixes  = 0;             // restores in OverrideView (a fake about to be drawn)
+    // the newest fake of any sender (the classic strafer turns the base yaw a few degrees)
+    inline float     g_newFakeX = 0.f, g_newFakeY = 0.f;
+    inline ULONGLONG g_newFakeMs = 0;
     inline const char*   g_why = "off";                // why anti-aim did not apply on the last call
     inline bool  g_fakeSent = false, g_savedThisCall = false, g_checkStale = false;
     inline void* g_fakeCmd = nullptr;      // command the last fake angles went into
@@ -120,6 +125,7 @@ namespace AntiAim {
         g_lastFakeMs.store(GetTickCount64(), std::memory_order_relaxed);
         // remember it (not when it is the real view itself: nothing to undo then)
         if (!SameAngles(fakeX, fakeY, realX, realY)) {
+            g_newFakeX = fakeX; g_newFakeY = fakeY; g_newFakeMs = GetTickCount64();
             int last = (g_ringPos.load(std::memory_order_relaxed) + kRing - 1) % kRing;
             uint64_t p = Pack(fakeX, fakeY);
             if (g_ring[last].load(std::memory_order_relaxed) != p) {
@@ -167,6 +173,66 @@ namespace AntiAim {
         for (auto& e : g_ring) e.store(0, std::memory_order_relaxed);
     }
 
+    // The camera on a sent fake? Then back on the real view (+ the mouse delta on top of the
+    // fake, in the tolerant cases). Game thread. `where`: 0 CreateMove (newCmd: the first call
+    // on a command), 1 OverrideView. True if it wrote the camera.
+    //   exact: any of the last kRing fakes;
+    //   anti-aim: within kTol of its newest fake (sent in the last kTolMs) on both axes, closer
+    //     to it than to the real view, and that fake at least 2 x kTol away on one axis;
+    //   small yaw turns (the classic strafer, at most 22.5 deg): the newest fake of any sender
+    //     with the real pitch, yaw at least 2 deg off; camera pitch within 1 deg of it and yaw
+    //     within a third of that gap (at most kSmallTol) of the fake (a real mouse turn that
+    //     size in one frame is a flick; it would lose one frame of turn, nothing more).
+    inline bool PutBack(uintptr_t client_base, int where, bool newCmd) {
+        uintptr_t va = client_base + offsets::client::dwViewAngles;
+        Vector3 v = Read<Vector3>(va);
+        if (!std::isfinite(v.x) || !std::isfinite(v.y)) return false;
+        if (g_viewKnown && SameAngles(v.x, v.y, g_viewX, g_viewY)) return false;   // on the real view
+
+        float fx = 0.f, fy = 0.f, dx = 0.f, dy = 0.f;
+        bool hit = MatchFake(v.x, v.y, &fx, &fy) >= 0;
+        bool tol = false;
+        ULONGLONG now = GetTickCount64();
+        if (!hit && g_viewKnown && g_aaFakeMs && now - g_aaFakeMs <= kTolMs) {
+            // anti-aim's newest fake + a mouse delta
+            fx = g_aaFakeX; fy = g_aaFakeY;
+            dx = v.x - fx; dy = AngDiff(v.y, fy);
+            float rx = v.x - g_viewX, ry = AngDiff(v.y, g_viewY);
+            float gapX = fabsf(fx - g_viewX), gapY = fabsf(AngDiff(fy, g_viewY));
+            tol = fabsf(dx) <= kTol && fabsf(dy) <= kTol &&
+                  (gapX >= 2.f * kTol || gapY >= 2.f * kTol) &&
+                  fabsf(dx) + fabsf(dy) < fabsf(rx) + fabsf(ry);
+        }
+        if (!hit && !tol && g_viewKnown && g_newFakeMs && now - g_newFakeMs <= kTolMs &&
+            fabsf(g_newFakeX - g_viewX) < 0.01f) {
+            float gapY = fabsf(AngDiff(g_newFakeY, g_viewY));
+            float ddx = v.x - g_newFakeX, ddy = AngDiff(v.y, g_newFakeY);
+            float lim = gapY / 3.f < kSmallTol ? gapY / 3.f : kSmallTol;
+            if (gapY >= 2.f && fabsf(ddx) <= 1.f && fabsf(ddy) <= lim) {
+                tol = true; fx = g_newFakeX; fy = g_newFakeY; dx = ddx; dy = ddy;
+            }
+        }
+        if (!hit && !tol) return false;
+        float nx = g_viewX + (tol ? dx : 0.f), ny = g_viewY + (tol ? dy : 0.f);
+        if (nx > 89.f) nx = 89.f;
+        if (nx < -89.f) nx = -89.f;
+        v.x = nx; v.y = Normalize(ny);
+        Write<Vector3>(va, v);
+        InterlockedIncrement(&g_restores);
+        if (tol) InterlockedIncrement(&g_tolRestores);
+        if (where == 1) InterlockedIncrement(&g_viewFixes);
+        else if (!newCmd) InterlockedIncrement(&g_camLeaks);
+        static ULONGLONG s_log = 0;
+        if (now - s_log >= 2000) {
+            s_log = now;
+            Log::Info("[aa] camera was on sent angles (%.1f %.1f, %s%s): put back on the real view (%.1f %.1f)  restores=%ld same-cmd=%ld tol=%ld view=%ld",
+                      fx, fy, tol ? "+ mouse delta" : "exact",
+                      where == 1 ? ", before drawing" : (newCmd ? "" : ", mid-command"),
+                      v.x, v.y, (long)g_restores, (long)g_camLeaks, (long)g_tolRestores, (long)g_viewFixes);
+        }
+        return true;
+    }
+
     // Start of hkCreateMove, before the original (no TickContext yet). Every call.
     inline void RestoreView(uintptr_t client_base, void* cmd) {
         g_savedThisCall = false;
@@ -179,43 +245,19 @@ namespace AntiAim {
         if (newCmd) g_checkStale = true;
         if (cmd != g_fakeCmd) g_fakeSent = false;
         if (!g_viewKnown) { g_viewX = g_realX; g_viewY = g_realY; }
-        uintptr_t va = client_base + offsets::client::dwViewAngles;
-        Vector3 v = Read<Vector3>(va);
-        if (!std::isfinite(v.x) || !std::isfinite(v.y)) return;
-        if (g_viewKnown && SameAngles(v.x, v.y, g_viewX, g_viewY)) return;   // on the real view
+        PutBack(client_base, 0, newCmd);
+    }
 
-        float fx = 0.f, fy = 0.f, dx = 0.f, dy = 0.f;
-        bool hit = MatchFake(v.x, v.y, &fx, &fy) >= 0;
-        bool tol = false;
-        if (!hit && g_viewKnown && g_aaFakeMs && GetTickCount64() - g_aaFakeMs <= kTolMs) {
-            // anti-aim's newest fake + a mouse delta
-            {
-                fx = g_aaFakeX; fy = g_aaFakeY;
-                dx = v.x - fx; dy = AngDiff(v.y, fy);
-                float rx = v.x - g_viewX, ry = AngDiff(v.y, g_viewY);
-                float gapX = fabsf(fx - g_viewX), gapY = fabsf(AngDiff(fy, g_viewY));
-                tol = fabsf(dx) <= kTol && fabsf(dy) <= kTol &&
-                      (gapX >= 2.f * kTol || gapY >= 2.f * kTol) &&
-                      fabsf(dx) + fabsf(dy) < fabsf(rx) + fabsf(ry);
-            }
-        }
-        if (!hit && !tol) return;
-        float nx = g_viewX + (tol ? dx : 0.f), ny = g_viewY + (tol ? dy : 0.f);
-        if (nx > 89.f) nx = 89.f;
-        if (nx < -89.f) nx = -89.f;
-        v.x = nx; v.y = Normalize(ny);
-        Write<Vector3>(va, v);
-        InterlockedIncrement(&g_restores);
-        if (tol) InterlockedIncrement(&g_tolRestores);
-        if (!newCmd) InterlockedIncrement(&g_camLeaks);
-        static ULONGLONG s_log = 0;
-        ULONGLONG now = GetTickCount64();
-        if (now - s_log >= 2000) {
-            s_log = now;
-            Log::Info("[aa] camera was on sent angles (%.1f %.1f, %s%s): put back on the real view (%.1f %.1f)  restores=%ld same-cmd=%ld tol=%ld",
-                      fx, fy, tol ? "+ mouse delta" : "exact", newCmd ? "" : ", mid-command",
-                      v.x, v.y, (long)g_restores, (long)g_camLeaks, (long)g_tolRestores);
-        }
+    // OverrideView (game thread, every frame, before the view is set up from the camera).
+    // Online the game copies the sent command's angles into the camera after CreateMove
+    // returns (prediction of the commands in flight; online_move.txt on dm_nixware_mirage_d:
+    // 120 frames in 4 s with a fake in the camera at Present though every CreateMove restored
+    // it): this is the last point before that frame is drawn.
+    inline void RestoreCamera(uintptr_t client_base) {
+        if (!client_base || !g_viewKnown) return;
+        ULONGLONG lf = g_lastFakeMs.load(std::memory_order_relaxed);
+        if (!lf || GetTickCount64() - lf > 2000) return;
+        PutBack(client_base, 1, false);
     }
 
     // hkCreateMove, right after the context is built: the first call on a new command may

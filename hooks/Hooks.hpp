@@ -490,7 +490,7 @@ namespace Hooks {
         ShotLog::Resolve();        // server hit counter (shot log / tests)
         Console::Resolve();        // client console commands (tests)
         GameState::Resolve();      // main menu / loading / in a map: engine IsInGame, signon, level name
-        GameState::ResolveCvars(); // mp_teammates_are_enemies (deathmatch / FFA team checks)
+        GameState::ResolveCvars(); // mp_teammates_are_enemies (FFA team checks), sv_airaccelerate / sv_air_max_wishspeed (strafer)
 
         WNDCLASSEXA wc = { sizeof(wc), 0, DefWindowProcA, 0, 0, GetModuleHandleA(nullptr),
                            nullptr, nullptr, nullptr, nullptr, "tmp_dx11", nullptr };
@@ -569,6 +569,9 @@ namespace Hooks {
                 else Log::Info("GetRawInputData hooked @ %p", f);
             }
         }
+        // the camera back on the real view before each frame is set up from it (online the
+        // game copies sent anti-aim / strafe angles into it after CreateMove)
+        ThirdPerson::g_beforeView = [] { AntiAim::RestoreCamera(g_client_base); };
         if (!ThirdPerson::Install()) Log::Warn("third person unavailable");
         CreateMove::Install();
         if (!Chams::Install()) Log::Warn("chams unavailable");
