@@ -35,6 +35,7 @@
 #include "../features/HitFx.hpp"
 #include "../features/PenCrosshair.hpp"
 #include "../features/VelocityGraph.hpp"
+#include "../features/World.hpp"
 #include "../tests/Tests.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -353,6 +354,7 @@ namespace Hooks {
         PROFILE_ZONE_PTR(pzAim,    "aimbot", "render");
         PROFILE_ZONE_PTR(pzGlow,   "glow",   "render");
         PROFILE_ZONE_PTR(pzEsp,    "esp",    "render");
+        PROFILE_ZONE_PTR(pzWorld,  "world",  "render");
         PROFILE_ZONE_PTR(pzHitFx,  "hitfx",  "render");
         PROFILE_ZONE_PTR(pzPen,    "pencross", "render");
         PROFILE_ZONE_PTR(pzVg,     "velgraph", "render");
@@ -422,6 +424,7 @@ namespace Hooks {
 
         { Profile::Scope z(pzEsp);  ESP::Run(g_client_base, local_pawn, vm, sw, sh); ESP::DrawHitboxes(vm, sw, sh); Visuals::AimFov(sw, sh);
           Ragebot::DrawDebug([&](const Vector3& w, Vector2& o) { return W2S(w, o, vm, sw, sh); }, Draw::DL()); }
+        { Profile::Scope z(pzWorld); World::Draw(vm, sw, sh); }   // item ESP, grenade paths, sound rings
         { Profile::Scope z(pzHitFx); HitFx::Draw(vm, sw, sh); }
         { Profile::Scope z(pzPen);   PenCrosshair::Draw(sw, sh); }
         { Profile::Scope z(pzVg);    VelocityGraph::Draw(sw, sh); }
@@ -483,6 +486,7 @@ namespace Hooks {
         Schema::Init();            // schema system, waits for client.dll's bindings
         SchemaTable::Apply();      // field offsets by class/field name
         Ragebot::Resolve();        // weapon / tick base / scope / immunity fields
+        World::Resolve();          // item ESP / grenade fields (after Ragebot: clip, tick base)
         Skeleton::Init();          // CModel bone-name offsets, checked against the game's accessors
         Trace::Resolve();          // engine trace (camera collision + visibility)
         AimPunch::Resolve();       // recoil: the game's aim punch function (ragebot recoil compensation)

@@ -10,6 +10,7 @@
 #include "../features/Movement.hpp"
 #include "../features/Ragebot.hpp"
 #include "../features/Chams.hpp"
+#include "../features/World.hpp"
 #include "../config/ConfigIO.hpp"
 #include "../engine/Trace.hpp"
 #include "../input/Input.hpp"
@@ -487,10 +488,66 @@ namespace Menu {
 
     // ---- World ----
     inline void TabWorld() {
-        ComingSoon("World");
-        ImGui::BulletText("Dropped weapon / grenade / bomb ESP");
-        ImGui::BulletText("Sound indicator circles");
-        ImGui::BulletText("Grenade trajectory");
+        ImGui::Spacing();
+        const bool cols = BeginColumns();
+        SectionLabel("Items");
+        ImGui::Checkbox("Dropped weapons", &g_cfg.world_weapons);
+        ImGui::Checkbox("Grenades", &g_cfg.world_nades);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Grenades on the ground and thrown ones in flight.");
+        ImGui::Checkbox("Bomb", &g_cfg.world_bomb);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Dropped or planted C4. Planted: time left, and the defuse time while it is defused.");
+        ImGui::BeginDisabled(!g_cfg.world_weapons && !g_cfg.world_nades && !g_cfg.world_bomb);
+        ImGui::Checkbox("Box##w", &g_cfg.world_box);
+        ImGui::SameLine(0.f, 16.f);
+        ImGui::Checkbox("Ammo", &g_cfg.world_ammo);
+        ImGui::SameLine(0.f, 16.f);
+        ImGui::Checkbox("Distance##w", &g_cfg.world_dist);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderFloat("Max distance", &g_cfg.world_max_dist, 250.f, 8000.f, "%.0f u", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Items farther away are not drawn. The planted bomb is always drawn.");
+
+        ImGui::Spacing();
+        SectionLabel("Colors");
+        ImGui::ColorEdit4("Weapons##w", g_cfg.world_col_weapon, ImGuiColorEditFlags_NoInputs);
+        ImGui::SameLine(0.f, 24.f);
+        ImGui::ColorEdit4("Grenades##w", g_cfg.world_col_nade, ImGuiColorEditFlags_NoInputs);
+        ImGui::SameLine(0.f, 24.f);
+        ImGui::ColorEdit4("Bomb##w", g_cfg.world_col_bomb, ImGuiColorEditFlags_NoInputs);
+        ImGui::EndDisabled();
+        if (World::Unavailable())
+            ImGui::TextDisabled("Entity names unreadable in this build: item ESP is off.");
+
+        NextColumn(cols);
+        SectionLabel("Grenade trajectory");
+        ImGui::Checkbox("Predict held grenade", &g_cfg.world_traj);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("While the pin is pulled: the path the grenade will fly, its bounces and where it ends.");
+        ImGui::Checkbox("Thrown grenade paths", &g_cfg.world_traj_live);
+        ImGui::BeginDisabled(!g_cfg.world_traj && !g_cfg.world_traj_live);
+        ImGui::ColorEdit4("Path##w", g_cfg.world_col_traj, ImGuiColorEditFlags_NoInputs);
+        ImGui::EndDisabled();
+        if (g_cfg.world_traj && !World::PredOk())
+            ImGui::TextDisabled("Engine trace unavailable: prediction is off.");
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        SectionLabel("Sound");
+        ImGui::Checkbox("Footstep rings", &g_cfg.world_sound);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A ring at an enemy's feet for each step it runs (faster than walking, on the ground).");
+        ImGui::SameLine(0.f, 16.f);
+        ImGui::BeginDisabled(!g_cfg.world_sound);
+        ImGui::ColorEdit4("Ring##w", g_cfg.world_col_sound, ImGuiColorEditFlags_NoInputs);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderFloat("Ring size", &g_cfg.world_sound_radius, 10.f, 120.f, "%.0f u", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndDisabled();
+        EndColumns(cols);
+        ImGui::Spacing();
     }
 
     // ---- Configs (JSON profiles, config/ConfigIO.hpp) ----

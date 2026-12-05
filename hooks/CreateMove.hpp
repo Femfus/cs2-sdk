@@ -13,6 +13,7 @@
 #include "../features/HitFx.hpp"
 #include "../features/PenCrosshair.hpp"
 #include "../features/VelocityGraph.hpp"
+#include "../features/World.hpp"
 #include "../engine/Visibility.hpp"
 #include "../engine/TickContext.hpp"
 #include "../engine/GameState.hpp"
@@ -48,6 +49,7 @@ namespace CreateMove {
         PROFILE_ZONE_PTR(pzHit,  "hitfx",     "game");
         PROFILE_ZONE_PTR(pzPen,  "pencross",  "game");
         PROFILE_ZONE_PTR(pzVg,   "velgraph",  "game");
+        PROFILE_ZONE_PTR(pzWorld,"world",     "game");
 
         // our work before + after the original, recorded as one sample (so max is per tick)
         int64_t t0 = pzTick ? Profile::Now() : 0;
@@ -117,6 +119,7 @@ namespace CreateMove {
         { Profile::Scope z(pzHit); HitFx::Tick(ctx); }
         { Profile::Scope z(pzPen); PenCrosshair::Tick(ctx); }
         { Profile::Scope z(pzVg);  VelocityGraph::Tick(ctx); }   // after the auto-strafe: sees whether it acted
+        { Profile::Scope z(pzWorld); World::Tick(ctx); }       // item walk, grenade prediction (traces), sound rings
         if (pzTick) pzTick->Add(pre + (Profile::Now() - t1), true);
         return ret;
     }

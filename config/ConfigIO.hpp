@@ -39,6 +39,9 @@ namespace ConfigIO {
     X(thirdperson_anim_speed)                                                                   \
     X(hitfx_marker) X(hitfx_numbers) X(hitfx_stack) X(hitfx_col_normal) X(hitfx_col_head)       \
     X(hitfx_col_kill) X(hitfx_duration) X(hitfx_size) X(pen_enabled) X(pen_show_dmg)            \
+    X(world_weapons) X(world_nades) X(world_bomb) X(world_col_weapon) X(world_col_nade)         \
+    X(world_col_bomb) X(world_box) X(world_ammo) X(world_dist) X(world_max_dist) X(world_traj)  \
+    X(world_traj_live) X(world_col_traj) X(world_sound) X(world_col_sound) X(world_sound_radius) \
     X(aa_enabled) X(aa_pitch) X(aa_yaw) X(aa_yaw_offset) X(aa_jitter) X(aa_spin_speed)          \
     X(rage_enabled) X(rage_key) X(rage_target) X(rage_fov) X(rage_hitboxes) X(rage_multipoint)  \
     X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
@@ -312,6 +315,10 @@ namespace ConfigIO {
         col(c.hitfx_col_normal); col(c.hitfx_col_head); col(c.hitfx_col_kill);
         clampF(c.hitfx_duration, 0.3f, 3.f);
         clampF(c.hitfx_size, 0.5f, 2.f);
+        col(c.world_col_weapon); col(c.world_col_nade); col(c.world_col_bomb);
+        col(c.world_col_traj); col(c.world_col_sound);
+        clampF(c.world_max_dist, 250.f, 8000.f);
+        clampF(c.world_sound_radius, 10.f, 120.f);
         clampI(c.aa_pitch, 0, 3);                 // AntiAim::PitchCount - 1
         clampI(c.aa_yaw, 0, 3);                   // AntiAim::YawCount - 1
         clampF(c.aa_yaw_offset, -180.f, 180.f);

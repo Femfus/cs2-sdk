@@ -87,6 +87,24 @@ struct Config {
     float hitfx_duration       = 1.f;    // seconds a damage number lives (hitmarker: 45% of it)
     float hitfx_size           = 1.f;    // scale of the hitmarker and the numbers
 
+    // ---- World (features/World.hpp, features/SoundEsp.hpp) ----
+    bool  world_weapons        = false;  // dropped weapons: name, ammo, distance
+    bool  world_nades          = false;  // grenades on the ground and in flight
+    bool  world_bomb           = false;  // dropped / planted C4; planted: blow and defuse timers
+    float world_col_weapon[4]  = { 0.85f, 0.87f, 0.92f, 1.f };
+    float world_col_nade[4]    = { 0.45f, 0.90f, 0.45f, 1.f };
+    float world_col_bomb[4]    = { 1.f, 0.35f, 0.25f, 1.f };
+    bool  world_box            = false;  // a small box around each item
+    bool  world_ammo           = true;   // weapon ammo (clip / reserve)
+    bool  world_dist           = true;   // distance under the name
+    float world_max_dist       = 2500.f; // units, 250..8000 (the planted bomb is always shown)
+    bool  world_traj           = false;  // the held grenade's predicted path while the pin is pulled
+    bool  world_traj_live      = false;  // paths of thrown grenades in flight
+    float world_col_traj[4]    = { 0.40f, 0.80f, 1.f, 1.f };
+    bool  world_sound          = false;  // expanding ring at a running enemy's feet (footsteps)
+    float world_col_sound[4]   = { 1.f, 0.80f, 0.30f, 0.90f };
+    float world_sound_radius   = 40.f;   // ring size in units, 10..120
+
     // ---- Penetration crosshair (features/PenCrosshair.hpp) ----
     bool  pen_enabled          = false;  // dot at the crosshair: can the wall in front be shot through
     bool  pen_show_dmg         = true;   // predicted damage next to the dot
