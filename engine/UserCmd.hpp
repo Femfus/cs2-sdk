@@ -43,7 +43,6 @@ namespace UserCmd {
     constexpr size_t kCsgoCmd       = 0x10;
     constexpr size_t kButtonValue   = 0x60;   // buttons held at the end of the tick
     constexpr size_t kButtonChanged = 0x68;   // buttons that changed since the last command
-    constexpr size_t kButtonScroll  = 0x70;
     constexpr int    kMaxSteps      = 64;     // sanity bound for the repeated fields
     static_assert(offsetof(CSGOUserCmdPB, has_bits) == 0x10, "CSGOUserCmdPB layout changed");
     static_assert(offsetof(CSGOUserCmdPB, base) == 0x30, "CSGOUserCmdPB layout changed");
@@ -740,7 +739,7 @@ namespace UserCmd {
         // Press: value + changed bit and a press step at when = 0. Release: value bit off,
         // changed bit on (the last command held it) and a release step at 0. Steps are
         // deduplicated and fall back onto a button-less step (StepOntoFree). A press of
-        // IN_ATTACK also sets the shot's history entry (SetAttack1Start).
+        // IN_ATTACK also sets the shot's history entry (SetAttack1StartRaw).
         bool Button(uint64_t button, bool press) {
             if (!cmd) return false;
             __try {
@@ -786,11 +785,6 @@ namespace UserCmd {
                 pb->attack1_start_history_index = 0;
                 pb->has_bits |= CSGOUSERCMDPB_BITS_ATTACK1_START_HISTORY_INDEX;
             }
-        }
-        bool SetAttack1Start() {
-            if (!cmd) return false;
-            __try { Touch(); SetAttack1StartRaw(C()); return true; }
-            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
 
         // ---- angles ----

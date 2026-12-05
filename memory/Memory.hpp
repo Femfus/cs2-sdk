@@ -1,6 +1,5 @@
 #pragma once
 #include <Windows.h>
-#include <TlHelp32.h>
 #include <cstdint>
 
 // Thin helpers for reading game memory from an internal (injected) context.
@@ -23,24 +22,6 @@ inline bool Write(uintptr_t address, const T& value) {
     if (address < 0x10000) return false;
     __try { *reinterpret_cast<T*>(address) = value; return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-}
-
-template<typename T>
-inline T* Ptr(uintptr_t address) {
-    return reinterpret_cast<T*>(address);
-}
-
-// Resolve a pointer chain: base + offsets[0] + offsets[1] + ...
-// Returns 0 if any link in the chain is null/unreadable.
-template<typename... Offsets>
-inline uintptr_t ResolvePtr(uintptr_t base, Offsets... offsets) {
-    uintptr_t addr = base;
-    for (uintptr_t off : { static_cast<uintptr_t>(offsets)... }) {
-        uintptr_t next = Read<uintptr_t>(addr);
-        if (!next) return 0;
-        addr = next + off;
-    }
-    return addr;
 }
 
 // Get the base address of a loaded module by name (internal — no ReadProcessMemory needed).

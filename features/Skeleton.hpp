@@ -392,13 +392,6 @@ namespace Skeleton {
         return v;
     }
 
-    // Index of any bone by name in this pawn's model, or -1 (walks the names; not cached).
-    inline int Index(uintptr_t pawn, const char* name) {
-        int r = -1;
-        WithModel(ModelOf(Node(pawn)), [&](const Model& m) { r = FindBone(m.ptr, m.names, m.numBones, name); });
-        return r;
-    }
-
     // Clear the cache when the map changes (models are unloaded and their memory reused).
     // The local pawn pointer changes on every map load; it does not always go to 0 first
     // (a `map` reload kept the old pointer through the loading screen), so any change

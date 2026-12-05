@@ -324,11 +324,10 @@ namespace Movement {
     inline float         g_strafePredSpeed = 0.f;// predicted speed after g_strafeApplied
     inline float         g_strafeModelErr = 0.f; // |predicted - read| speed of the last strafed tick
     inline volatile LONG g_strafeTicks = 0, g_strafeYields = 0, g_strafeStarved = 0, g_strafeGateFails = 0;
-    // pool-capped: ticks whose plan has fewer segments than wanted because the command slot
-    // had too few spare step objects (the strafer never allocates: the game sizes the pool from
-    // its own steps, so an unfocused test run with only W / jump steps keeps it at 1-4)
-    inline volatile LONG g_strafePoolCapped = 0;
-    inline int           g_strafePool   = 0;     // spare objects for the last applied plan (freeAfter)
+    // pool-capped: a plan with fewer segments than wanted because the command slot had too
+    // few spare step objects (the strafer never allocates: the game sizes the pool from its
+    // own steps, so an unfocused test run with only W / jump steps keeps it at 1-4)
+    inline int          g_strafePool   = 0;     // spare objects for the last applied plan (freeAfter)
     inline int           g_strafeWant   = 0;     // segments it wanted then
     inline bool          g_strafeCapped = false; // the last applied plan was pool-capped
 
@@ -504,10 +503,7 @@ namespace Movement {
         // pool-capped: fewer than the step limits allow, because of the spare objects (freeAfter
         // under it, or a bigger plan did not fit the objects ApplyYawPlan found)
         bool capped = p.n < nNoPool && (freeAfter < nNoPool || p.n < nTried);
-        if (g_strafeApplied != ctx.tick) {
-            InterlockedIncrement(&g_strafeTicks);
-            if (capped) InterlockedIncrement(&g_strafePoolCapped);
-        }
+        if (g_strafeApplied != ctx.tick) InterlockedIncrement(&g_strafeTicks);
         g_strafeCapped   = capped;
         g_strafePool     = freeAfter;
         g_strafeWant     = want;
