@@ -79,6 +79,8 @@ namespace AntiAim {
     inline std::atomic<ULONGLONG> g_lastFakeMs{ 0 };   // when any fake was last sent
     inline std::atomic<uint64_t> g_ring[kRing] = {};   // packed (pitch, yaw) floats; 0 = empty
     inline std::atomic<int>      g_ringPos{ 0 };
+    inline std::atomic<ULONGLONG> g_ringMs[kRing] = {};  // when each was last sent
+    constexpr ULONGLONG kRingMs = 1000;
     inline bool  g_viewKnown = false;
     inline float g_viewX = 0.f, g_viewY = 0.f;         // the real camera at the end of the last call
     inline volatile LONG g_camLeaks = 0;               // restores on a later call of the same command
@@ -134,17 +136,26 @@ namespace AntiAim {
             uint64_t p = Pack(fakeX, fakeY);
             if (g_ring[last].load(std::memory_order_relaxed) != p) {
                 int pos = g_ringPos.load(std::memory_order_relaxed);
+                g_ringMs[pos].store(g_newFakeMs, std::memory_order_relaxed);
                 g_ring[pos].store(p, std::memory_order_relaxed);
                 g_ringPos.store((pos + 1) % kRing, std::memory_order_release);
+            } else {
+                g_ringMs[last].store(g_newFakeMs, std::memory_order_relaxed);
             }
         }
     }
 
-    // Index of a remembered fake the angles are exactly on, -1 none. Any thread.
+    // Index of a remembered fake the angles are exactly on, -1 none. Any thread. Only fakes
+    // sent in the last kRingMs: the game copies the angles of commands still in flight, and
+    // an old fake (the classic strafer sends one a tick, a few degrees off the view) could
+    // otherwise match a real view the player later turned to (online_move.txt run 3:
+    // 296 frames counted as drawn with a fake while the strafer ran and the view turned).
     inline int MatchFake(float x, float y, float* fx = nullptr, float* fy = nullptr) {
+        ULONGLONG now = GetTickCount64();
         for (int i = 0; i < kRing; ++i) {
             uint64_t p = g_ring[i].load(std::memory_order_relaxed);
             if (!p) continue;
+            if (now - g_ringMs[i].load(std::memory_order_relaxed) > kRingMs) continue;
             float a, b; Unpack(p, a, b);
             if (SameAngles(x, y, a, b)) { if (fx) *fx = a; if (fy) *fy = b; return i; }
         }
@@ -179,7 +190,9 @@ namespace AntiAim {
     // the game copies the sent angles into it after the view setup and the next CreateMove
     // puts it back (log of 2026-12-05 14:38: 259 such frames, 0 seen in OverrideView), so
     // those are not what the screen shows. g_drawnReal > 0 also shows the offset is right.
+    inline Vector3 g_drawnOrigin{};   // CViewSetup origin (+0x4A0) of the last frame (debug)
     inline void SampleDrawn(const void* viewSetup) {
+        if (viewSetup) g_drawnOrigin = Read<Vector3>(reinterpret_cast<uintptr_t>(viewSetup) + 0x4A0);
         ULONGLONG lf = g_lastFakeMs.load(std::memory_order_relaxed);
         if (!viewSetup || !g_viewKnown || !lf || GetTickCount64() - lf > 2000) return;
         Vector3 a = Read<Vector3>(reinterpret_cast<uintptr_t>(viewSetup) + kViewSetupAngles);
