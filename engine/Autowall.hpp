@@ -195,7 +195,8 @@ namespace Autowall {
                     if (e[0x14] & 1) { ++solid; continue; }   // a wall (penetration record)
                     InitGt(g_gt);
                     uint16_t ex = *reinterpret_cast<uint16_t*>(e + o_exitIdx);
-                    fGetTraceInfo(td, g_gt, *reinterpret_cast<float*>(e), elems + (size_t)ex * s_elem);
+                    // record +4 (curFrac), as the game's call: movss xmm2,[r12+4] in kSigInfo
+                    fGetTraceInfo(td, g_gt, *reinterpret_cast<float*>(e + 4), elems + (size_t)ex * s_elem);
                     if (*reinterpret_cast<uintptr_t*>(g_gt + kGtHitEntity) != target) continue;   // air, or another player: the bullet carries on
                     out->found  = 1;
                     out->damage = *reinterpret_cast<float*>(e + 8);

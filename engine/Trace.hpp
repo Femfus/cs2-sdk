@@ -203,6 +203,8 @@ namespace Trace {
 
     // Like Fraction, and `hit` = the entity the trace stopped on: the pawn for a player,
     // the world entity for map geometry, 0 when nothing was hit (or HasHitEntity() is false).
+    // A fault also returns 1 (clear) and turns Ok() off: a visibility caller must check
+    // Ok() after the call (Visibility::PointVisible does, and reports hidden).
     inline float Ray(uintptr_t skip, const Vector3& start, const Vector3& end,
                      uint64_t mask, uint8_t layer, float half, uintptr_t& hit) {
         hit = 0;

@@ -111,9 +111,12 @@ namespace Visibility {
         return have;
     }
 
+    // Fails closed: no tracing, or a trace that faulted (Ray then says 1 = clear), is hidden.
     inline bool PointVisible(uintptr_t local, const Vector3& eye, const Vector3& p, uintptr_t pawn) {
+        if (!Trace::Ok()) return false;
         uintptr_t hit = 0;
         float frac = Trace::Ray(local, eye, p, Trace::kMaskShot, 3, 0.f, hit);
+        if (!Trace::Ok()) return false;
         if (Trace::HasHitEntity())
             return hit == pawn || frac >= 0.999f;
         float dist = (p - eye).Length();
