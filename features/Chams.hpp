@@ -209,7 +209,8 @@ namespace Chams {
     inline std::atomic<long> g_remakeLive{ 0 };     // remade pairs that replaced the drawn one (their textures loaded)
     inline std::atomic<int>  g_remakePending{ 0 };  // remade pairs waiting for their textures now
     inline std::atomic<long> g_pairsMade{ 0 };      // material pairs made (or begun) this injection, any reason
-    inline std::atomic<int>  g_layers{ 0 }, g_views{ 0 };   // distinct layer / view arguments of the draws with players last frame
+    inline std::atomic<int>  g_layers{ 0 }, g_views{ 0 };   // distinct layer / view arguments of the draws we painted last frame
+    inline std::atomic<int>  g_layersOther{ 0 };            // of those layers, ones not the colour pass (CsgoForward): 0 with the layer filter
     inline std::atomic<int>  g_passes{ 0 };         // passes the current style draws
     inline std::atomic<int>  g_ovPasses{ 0 };       // passes the current overlay draws
     inline std::atomic<long> g_texMissing{ 0 };     // textures found missing (logged, fallback tried)
@@ -293,15 +294,17 @@ namespace Chams {
         constexpr int kLayerSlots = 16;
         inline std::atomic<uintptr_t> g_layerSeen[kLayerSlots] = {}, g_viewSeen[kLayerSlots] = {};
         inline std::atomic<long>      g_layerN[kLayerSlots] = {};
-        inline void NoteSeen(std::atomic<uintptr_t>* tab, std::atomic<long>* cnt, uintptr_t v) {
+        inline std::atomic<uint32_t>  g_layerMode[kLayerSlots] = {};   // its mode when drawn (layers are reused: read later it may be another)
+        inline void NoteSeen(std::atomic<uintptr_t>* tab, std::atomic<long>* cnt, uintptr_t v, uint32_t mode = 0) {
             if (!v) return;
             for (int i = 0; i < kLayerSlots; ++i) {
                 uintptr_t cur = tab[i].load(std::memory_order_relaxed);
-                if (cur == v) { if (cnt) cnt[i].fetch_add(1, std::memory_order_relaxed); return; }
                 if (!cur) {
                     uintptr_t expect = 0;
-                    if (tab[i].compare_exchange_strong(expect, v) || expect == v) { if (cnt) cnt[i].fetch_add(1, std::memory_order_relaxed); return; }
+                    if (tab[i].compare_exchange_strong(expect, v)) { if (cnt) g_layerMode[i] = mode; cur = v; }
+                    else cur = expect;
                 }
+                if (cur == v) { if (cnt) cnt[i].fetch_add(1, std::memory_order_relaxed); return; }
             }
         }
 
@@ -359,6 +362,15 @@ namespace Chams {
             return 0;
         }
 
+        // Players are drawn in several layers a frame (measured on build 2000951: depth prepass,
+        // shadow / "Default" layers, ...); only the colour pass is ours to paint. The layer's
+        // +0x30 is the material mode it asks each material for (the draw passes it to the
+        // material's slot 5): MurmurHash2 of the mode name, seed 0x31415926. Other layers pass
+        // through untouched.
+        constexpr uintptr_t kLayerMode = 0x30;
+        constexpr uint32_t  kModeCsgoForward = 0xBD79F698;   // "CsgoForward"
+        inline uint32_t LayerMode(void* layer) { return layer ? Read<uint32_t>((uintptr_t)layer + kLayerMode) : 0; }
+
         // kColor: until the first player entries read FF FF FF FF there (as measured), we
         // write no colour and draw nothing of ours; anything else at first = chams off.
         inline bool ColorVerified(uint8_t* e) {
@@ -412,6 +424,8 @@ namespace Chams {
             if (!g_active.load(std::memory_order_acquire) || !arr || n <= 0 || n > 4096 ||
                 g_snapN.load(std::memory_order_relaxed) == 0)
                 return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);
+            const uint32_t mode = LayerMode(layer);
+            if (mode != kModeCsgoForward) return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);   // depth / shadow / ...: not ours
             g_calls.fetch_add(1, std::memory_order_relaxed);
             int np = g_passN.load(std::memory_order_acquire);
             int no = g_ovN.load(std::memory_order_acquire);
@@ -442,7 +456,7 @@ namespace Chams {
                 if (!kind) continue;
                 g_ownerOk.store(true, std::memory_order_relaxed);
                 if (!ColorVerified(e)) continue;
-                NoteSeen(g_layerSeen, g_layerN, (uintptr_t)layer);
+                NoteSeen(g_layerSeen, g_layerN, (uintptr_t)layer, mode);
                 NoteSeen(g_viewSeen, nullptr, (uintptr_t)view);
                 if (i > start) oDrawArray(desc, ctx, arr + (size_t)start * kStride, i - start, view, layer, a7, a8);
                 if (xqz) {
@@ -1128,9 +1142,12 @@ namespace Chams {
         g_drawsFrame = total - g_lastTotal;
         g_lastTotal = total;
         {   // layers / views the player draws came in since the last frame
-            int nl = 0, nv = 0;
+            int nl = 0, nv = 0, no = 0;
             for (int i = 0; i < kLayerSlots; ++i) {
-                nl += g_layerSeen[i].load() && g_layerN[i].load() > 0;
+                uintptr_t l = g_layerSeen[i].load();
+                bool on = l && g_layerN[i].load() > 0;
+                nl += on;
+                no += on && g_layerMode[i].load() != kModeCsgoForward;
                 nv += g_viewSeen[i].load() != 0;
             }
 #if SDK_TESTS
@@ -1142,14 +1159,14 @@ namespace Chams {
                 for (int i = 0; i < kLayerSlots && o < 440; ++i) {
                     uintptr_t l = g_layerSeen[i].load();
                     if (!l) continue;
-                    o += sprintf_s(line + o, sizeof(line) - o, " [%p n=%ld +30=%08X +48=%08X]", (void*)l, g_layerN[i].load(),
-                                   Read<uint32_t>(l + 0x30), Read<uint32_t>(l + 0x48));
+                    o += sprintf_s(line + o, sizeof(line) - o, " [%p n=%ld mode %08X, now +30=%08X +48=%08X]", (void*)l, g_layerN[i].load(),
+                                   g_layerMode[i].load(), Read<uint32_t>(l + kLayerMode), Read<uint32_t>(l + 0x48));
                 }
                 Log::Info("[chams] player draws last frame: %d layer(s), %d view(s):%s", nl, nv, o ? line : "");
             }
 #endif
-            g_layers = nl; g_views = nv;
-            for (int i = 0; i < kLayerSlots; ++i) { g_layerSeen[i] = 0; g_layerN[i] = 0; g_viewSeen[i] = 0; }
+            g_layers = nl; g_views = nv; g_layersOther = no;
+            for (int i = 0; i < kLayerSlots; ++i) { g_layerSeen[i] = 0; g_layerN[i] = 0; g_layerMode[i] = 0; g_viewSeen[i] = 0; }
         }
 
         const bool base = g_cfg.chams_enabled, ov = g_cfg.chams_ov_enabled;

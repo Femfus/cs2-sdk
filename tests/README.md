@@ -641,7 +641,9 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
   `chams_remake_pending` (remade pairs waiting for their textures now). Layout checks:
   `chams_color_ok` (1 the draw entry colour read FF FF FF FF on players, -1 not: chams off),
   `chams_owner_fail` (the owner handle not found in time: chams off), `chams_layers` /
-  `chams_views` (distinct layer / view arguments of the draws we painted, last frame).
+  `chams_views` (distinct layer / view arguments of the draws we painted, last frame),
+  `chams_layers_other` (of those, layers not the colour pass CsgoForward: 0; a player is drawn in
+  5-7 layers a frame, depth / shadow ones pass through).
 
 ### Feature scripts
 

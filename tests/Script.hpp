@@ -446,6 +446,7 @@ namespace Tests { namespace Script {
         else if (m == "chams_pairs_made") v = Chams::g_pairsMade.load() - c.chPM0;
         else if (m == "chams_layers") v = Chams::g_layers.load();
         else if (m == "chams_views") v = Chams::g_views.load();
+        else if (m == "chams_layers_other") v = Chams::g_layersOther.load();
         else if (m == "chams_color_ok") v = Chams::g_colorOk.load();
         else if (m == "chams_owner_fail") v = Chams::g_ownerFail.load() ? 1.0 : 0.0;
         else return false;
