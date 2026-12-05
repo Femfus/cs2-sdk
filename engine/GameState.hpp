@@ -27,16 +27,25 @@
 //     -> the client state global and the signon state offset are taken from slot 40 (and
 //        must agree with slot 39): signon 0 none, 1 challenge, 2 connected, 3 new, 4
 //        prespawn, 5 spawn, 6 full (in game), 7 changelevel.
-//   slots 91 / 92: mov rcx,[rip+name]; lea rax,[rip+""]; test rcx,rcx; cmovnz rax,rcx; ret
-//     -> the level name (two strings; the short name is taken from whichever is set:
-//        directory and extension stripped).
+//   slot 64 GetLevelName / slot 65 GetLevelNameShort ("maps/de_nuke.vpk" / "de_nuke"; slot 65
+//   is what client.dll's own map-name getter calls, vtable +0x208):
+//                        sub rsp,28; call IsDedicated; test al,al; jz; lea rax,[rip+"dedicated"]; ...; ret;
+//                        mov rcx,[rip+cl]; test rcx,rcx; jz; cmp dword [rcx+signon],2; jl;
+//                        mov rcx,[rcx+name]; lea rax,[rip+""]; test rcx,rcx; cmovnz rax,rcx; ...; ret
+//     -> must use the same client state global and signon offset as slots 39/40; the short
+//        name is taken from slot 65, else slot 64 (directory and extension stripped).
+//     (slots 91/92, used before, return the build date string: "Nov 30 2026".)
 //
 // States:
-//   MainMenu  not connected (signon 0); with no engine: no ticks or no local controller.
-//             Covers the main menu, its lobby / inventory / loadout screens: they can't be
-//             told apart from here (they are Panorama pages of the same menu).
-//   Loading   connecting / loading a map / changelevel (signon 1..5, 7), or signon 6 but no
-//             local controller yet.
+//   MainMenu  not connected (signon 0); or the main menu's background map: signon 6 but not
+//             IsInGame (slot 39 also checks a byte flag of the client state) and no CreateMove
+//             tick (after "disconnect" the menu loads one, named "<empty>"; a real map reaches
+//             IsInGame + ticks). Its level name is not published (map = ""), nor is any
+//             "<...>" name while Loading. With no engine: no ticks
+//             or no local controller. Covers the main menu, its lobby / inventory / loadout
+//             screens: they can't be told apart from here (Panorama pages of the same menu).
+//   Loading   connecting / loading a map / changelevel (signon 1..5, 7), or signon 6 and
+//             ticking but no local controller yet / not IsInGame yet.
 //   InMap     in game (IsInGame), local controller present and CreateMove ticked within 1.5 s.
 //   NoTicks   in game, but no CreateMove tick for 1.5 s (game paused or stuck).
 // menu_ui_open (MenuUiOpen): in a map, the game has freed the mouse (relative mouse mode off:
@@ -60,7 +69,7 @@ namespace GameState {
     using tStrFn  = const char*(__fastcall*)(void*);
     inline void*     g_engine     = nullptr;
     inline tBoolFn   g_isInGame   = nullptr;
-    inline tStrFn    g_levelName[2] = {};
+    inline tStrFn    g_levelName[2] = {};   // slot 65 GetLevelNameShort, slot 64 GetLevelName
 
     // ---- published state ----
     inline std::atomic<int>       g_state{ MainMenu };
@@ -120,19 +129,24 @@ namespace GameState {
         uintptr_t vt = e ? Read<uintptr_t>((uintptr_t)e) : 0;
         if (!vt) { Log::Warn("[state] Source2EngineToClient001 not found: game state from ticks only (no Loading / map name)"); return false; }
         uintptr_t fIn = Read<uintptr_t>(vt + 39 * 8), fConn = Read<uintptr_t>(vt + 40 * 8);
-        uintptr_t fN[2] = { Read<uintptr_t>(vt + 91 * 8), Read<uintptr_t>(vt + 92 * 8) };
+        uintptr_t fN[2] = { Read<uintptr_t>(vt + 65 * 8), Read<uintptr_t>(vt + 64 * 8) };
         static const int kConn[] = { 0x48, 0x8B, 0x05, 0x100, 0x100, 0x100, 0x100, 0x48, 0x85, 0xC0, 0x74, 0x100,
                                      0x83, 0xB8, 0x100, 0x100, 0x100, 0x100, 0x02, 0x0F, 0x9D, 0xC0, 0xC3 };
         static const int kIn[]   = { 0x48, 0x8B, 0x05, 0x100, 0x100, 0x100, 0x100, 0x48, 0x85, 0xC0, 0x74, 0x100,
                                      0x80, 0xB8, 0x100, 0x100, 0x100, 0x100, 0x00, 0x75, 0x100,
                                      0x83, 0xB8, 0x100, 0x100, 0x100, 0x100, 0x06, 0x7C, 0x100, 0xB0, 0x01, 0xC3 };
-        static const int kName[] = { 0x48, 0x8B, 0x0D, 0x100, 0x100, 0x100, 0x100, 0x48, 0x8D, 0x05, 0x100, 0x100, 0x100, 0x100,
-                                     0x48, 0x85, 0xC9, 0x48, 0x0F, 0x45, 0xC1, 0xC3 };
+        // GetLevelName(Short): client state at +28 (rip, insn at +25), signon at +39, name at +49
+        static const int kName[] = { 0x48, 0x83, 0xEC, 0x28, 0xE8, 0x100, 0x100, 0x100, 0x100, 0x84, 0xC0, 0x74, 0x100,
+                                     0x48, 0x8D, 0x05, 0x100, 0x100, 0x100, 0x100, 0x48, 0x83, 0xC4, 0x28, 0xC3,
+                                     0x48, 0x8B, 0x0D, 0x100, 0x100, 0x100, 0x100, 0x48, 0x85, 0xC9, 0x74, 0x100,
+                                     0x83, 0xB9, 0x100, 0x100, 0x100, 0x100, 0x02, 0x7C, 0x100,
+                                     0x48, 0x8B, 0x89, 0x100, 0x100, 0x100, 0x100, 0x48, 0x8D, 0x05, 0x100, 0x100, 0x100, 0x100,
+                                     0x48, 0x85, 0xC9, 0x48, 0x0F, 0x45, 0xC1, 0x48, 0x83, 0xC4, 0x28, 0xC3 };
         bool code = Pattern::InCode("engine2.dll", fIn) && Pattern::InCode("engine2.dll", fConn) &&
                     Pattern::InCode("engine2.dll", fN[0]) && Pattern::InCode("engine2.dll", fN[1]);
         if (!code || !Match(fConn, kConn, sizeof(kConn) / sizeof(int)) || !Match(fIn, kIn, sizeof(kIn) / sizeof(int)) ||
             !Match(fN[0], kName, sizeof(kName) / sizeof(int)) || !Match(fN[1], kName, sizeof(kName) / sizeof(int))) {
-            Log::Warn("[state] engine vtable slots 39/40/91/92 changed (IsInGame / IsConnected / level name): game state from ticks only");
+            Log::Warn("[state] engine vtable slots 39/40/64/65 changed (IsInGame / IsConnected / level name): game state from ticks only");
             return false;
         }
         uintptr_t cl = Rip(fConn, 3, 7), cl2 = Rip(fIn, 3, 7);
@@ -142,13 +156,23 @@ namespace GameState {
                       (void*)cl, (void*)cl2, off, off2);
             return false;
         }
+        for (uintptr_t f : fN) {
+            uintptr_t cl3 = Rip(f + 25, 3, 7);
+            int32_t off3 = Read<int32_t>(f + 39);
+            if (cl3 != cl || off3 != off) {
+                Log::Warn("[state] level name getters disagree with IsConnected (client state %p/%p, signon +0x%X/+0x%X): game state from ticks only",
+                          (void*)cl3, (void*)cl, off3, off);
+                return false;
+            }
+        }
         g_engine = e; g_clGlobal = cl; g_signonOff = off;
         g_isInGame = reinterpret_cast<tBoolFn>(fIn);
         g_levelName[0] = reinterpret_cast<tStrFn>(fN[0]);
         g_levelName[1] = reinterpret_cast<tStrFn>(fN[1]);
         g_engineOk = true;
-        Log::Ok("[state] engine: IsInGame engine2+0x%llX, signon at [engine2+0x%llX]+0x%X, level name slots 91/92",
-                (unsigned long long)(fIn - (uintptr_t)eng), (unsigned long long)(cl - (uintptr_t)eng), off);
+        Log::Ok("[state] engine: IsInGame engine2+0x%llX, signon at [engine2+0x%llX]+0x%X, level name slots 65/64 (+0x%X/+0x%X)",
+                (unsigned long long)(fIn - (uintptr_t)eng), (unsigned long long)(cl - (uintptr_t)eng), off,
+                Read<int32_t>(fN[0] + 49), Read<int32_t>(fN[1] + 49));
         return true;
     }
 
@@ -222,12 +246,16 @@ namespace GameState {
         State s;
         if (g_engineOk) {
             if (signon <= 0) s = MainMenu;
+            else if (signon == 6 && !inGame && !ticking) s = MainMenu;      // the main menu's background map
             else if (signon < 6 || signon > 6 || !inGame) s = Loading;
             else if (!ticking) s = NoTicks;
             else s = ctrl ? InMap : Loading;
         } else {
             s = ticking && ctrl ? InMap : MainMenu;
         }
+        char bg[64] = {};                                       // the menu background map: logged, not published
+        // (the menu loads "<empty>": never a real map, Loading or not)
+        if (shortName[0] && (s == MainMenu || shortName[0] == '<')) { snprintf(bg, sizeof(bg), "%s", shortName); shortName[0] = 0; }
         g_signon = signon;
         g_inGame = inGame;
         AcquireSRWLockExclusive(&g_mapLock);
@@ -237,8 +265,8 @@ namespace GameState {
         State old = (State)g_state.exchange(s);
         if (old != s || mapChanged) {
             ULONGLONG since = g_sinceMs.exchange(now);
-            Log::Info("[state] %s -> %s  map=%s signon=%d in_game=%d tick_age=%lldms (%.1f s in %s)",
-                      Name(old), Name(s), shortName[0] ? shortName : "-", signon, (int)inGame,
+            Log::Info("[state] %s -> %s  map=%s%s%s signon=%d in_game=%d tick_age=%lldms (%.1f s in %s)",
+                      Name(old), Name(s), shortName[0] ? shortName : "-", bg[0] ? " menu_background=" : "", bg, signon, (int)inGame,
                       ticking ? (long long)TickAgeMs() : -1LL, since ? (now - since) / 1000.0 : 0.0, Name(old));
         }
         static bool s_tidLogged = false;

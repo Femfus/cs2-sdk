@@ -787,12 +787,18 @@ namespace Tests {
         std::string line, scenario, map;
         ULONGLONG   start = 0, lastLog = 0, lastPub = 0, sentAt = 0;
         int         sends = 0;
+        int         signon = -2;                  // Loading watch: the signon last seen, and since when
+        ULONGLONG   signonSince = 0;
         LONG        runsAt = 0;                   // g_runsStarted when the wait began
         bool        readyLogged = false;
     };
     inline MapWait g_wait;                        // render thread only
     inline volatile bool g_waiting = false;
     constexpr ULONGLONG kMapWaitMs = 120000;
+    // "Loading" without CreateMove ticks and the signon unchanged this long counts as stuck:
+    // "map" is sent anyway. Fully signed on (6) but not in game: 15 s; still signing on (a
+    // real load can sit at one signon for a while): 60 s. A real load reaches IsInGame + ticks.
+    constexpr ULONGLONG kStuckSignedOnMs = 15000, kStuckLoadingMs = 60000;
 
     inline std::string FirstTok(const std::string& line, size_t* end = nullptr) {
         size_t a = 0;
@@ -906,8 +912,18 @@ namespace Tests {
             WaitEnd(true, why);
             return;
         }
-        // at the main menu (or in game without ticks) 10 s after the request / 30 s after "map": (again)
-        if ((st == GameState::MainMenu || st == GameState::NoTicks) && now - g_wait.sentAt > (g_wait.sends ? 30000ull : 10000ull)) {
+        // Loading that does not move (no ticks, same signon): see kStuckSignedOnMs
+        int so = GameState::Signon();
+        if (so != g_wait.signon) { g_wait.signon = so; g_wait.signonSince = now; }
+        ULONGLONG stuckMs = so == 6 ? kStuckSignedOnMs : kStuckLoadingMs;
+        bool stuck = st == GameState::Loading && GameState::TickAgeMs() > stuckMs && now - g_wait.signonSince > stuckMs &&
+                     now - g_wait.sentAt > stuckMs;
+        if (stuck && now - g_wait.lastLog >= 5000)
+            Log::Warn("[test] waiting for map: %s for %.0f s without ticks: treating it as stuck", gs, (now - g_wait.signonSince) / 1000.0);
+        // at the main menu (or in game without ticks) 10 s after the request / 30 s after "map", or
+        // stuck loading (above): "map" (again)
+        if ((((st == GameState::MainMenu || st == GameState::NoTicks) && now - g_wait.sentAt > (g_wait.sends ? 30000ull : 10000ull)) ||
+             stuck)) {
             if (g_wait.sends >= 2) {
                 ClearRequestIf(g_wait.line);
                 char why[200];
