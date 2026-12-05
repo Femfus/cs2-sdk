@@ -182,13 +182,21 @@ Parameters: `cases=ak300,ak800,...` (default all but `ssg1500`), `shots=N` (all 
 `rcs=0|1` (default 1), `nospread=0|1` (default 0), `hc=X` (all cases), `hitboxes=<bits>`
 (default 1 = head), `multipoint=1`, `spot=nuke|here`, `verbose=1` (one line per shot),
 `timescale=X` (default 1; **2 broke the hit rate**: client prediction and the server
-disagree, so don't use it for measurements).
+disagree, so don't use it for measurements), `nofire_max=X` (% of presses that may not fire:
+default 5 for `rage_quick`, 25 for `rage`), `dec_cap=X` (us per decision, average, default
+150), `offpress=1` (the ragebot is turned off on every press tick and back on the next: it
+must keep those presses itself; checks `kept` >= 1), `cfg.dbg.hc_verify=1` (every hit chance
+computed in 2D and 3D: the largest difference <= 2 points; the cost check is skipped then).
+
+The fire step turns the ragebot off once enough presses are out, but never on a press tick
+(it runs after the tick's first CreateMove call; the game's later calls build the same
+command). Turned off on the press tick, the old ragebot let go of attack on the press's own
+command and the shot never fired: `rage_quick` right after `aw_fire` had 59 % nofire.
 
 The table:
 
 ```
-case       shots  hits   hit%  head% nofire |  occl moved recoil spread resolv  unkn |   hc%  punch    lat t   cost us
-ak800         20    11    55%    36%      1 |     0     0      0      9      0     0 |    59   8.01      1-1     5/119
+case       shots  hits   hit%  head% nofire |  occl moved recoil spread resolv  unkn |   hc%  punch    lat t   cost us |    dec us    aw     f>p kept
 ```
 
 - `shots` fired and resolved, `hits` confirmed by the server, `head%` of the hits that did
@@ -197,7 +205,11 @@ ak800         20    11    55%    36%      1 |     0     0      0      9      0  
 - miss reasons, see below; `hc%` the exact hit chance of the bullet's real direction
   (sent angles + aim punch) averaged; `punch` the average aim punch in degrees;
   `lat t` press-to-hit ticks (min-max); `cost us` the ragebot's time per CreateMove call
-  (average / worst) during the case.
+  (average / worst) during the case; `dec us` per decision (the one call a tick that
+  decides; average / worst); `aw` autowall calls; `f>p` ticks from the target found to the
+  press (average / worst); `kept` presses the ragebot kept on a tick it was turned off.
+- A press that did not fire prints its weapon state: `ready` (next attack tick - tick base),
+  `ratio` / `when` (the ready ratio inside the tick, the press step's time), `clip`, `reload`.
 
 ### How a shot is resolved (`features/ShotLog.hpp`)
 
@@ -370,6 +382,10 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
   once), set on top of the scenario's start config (`TestConfig` ends with it, so it wins
   over the scenario's defaults, but a step that sets the field per case still sets it later).
 - `pin.<field>=<value>`: the same, and put back before every tick, so no step can change it.
+- Test-only switches, not config fields (also with `set` in a script): `dbg.hc_verify 0|1`
+  (the ragebot's 2D hit chance against the 3D one on every call: `hc_eq_max`), `dbg.press_ratio
+  0|1` (the press step at the weapon's ready ratio, default, or always at 0). Back to the
+  defaults when the run ends.
 - `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
   at once, with or without a run. During a run it changes the run's copy.
 - After a run the player's config comes back as before (in memory; `autoload.json` is never
@@ -469,7 +485,12 @@ Prediction + server truth (below): `agree`, `disagree`, `predicted`, `predicted_
 `lc_pos_p95`, `lc_ang` (= `_max`) / `lc_ang_p95`, `shootpos_err_n`, `lc_fallback_n`, `tp_held`
 (presses the teleport guard held), `tp_presses` (presses within 3 ticks of the target jumping
 > 64 u, measured by ShotLog), `seed_held`, `self_tp_waits` (presses held because the local
-player itself teleported, until its speed moves as predicted), and
+player itself teleported, until its speed moves as predicted), `decisions`, `dec_us_avg`,
+`dec_us_max` (the ragebot's decisions and their cost in us), `rage_aw_calls`, `rage_aw_per_dec`,
+`rage_aw_skip_dmg`, `rage_aw_skip_hc` (autowall calls, and those skipped: even open air too little
+damage / the hit chance can't pass), `hc_eq_max`, `hc_eq_n` (2D vs 3D hit chance, `dbg.hc_verify 1`),
+`kept_presses`, `land_held` (presses held because the player lands within 2 ticks), `rage_gun.<def>`
+(1 = the ragebot uses that gun; `rage_gun.64` is 0: the revolver), and
 `misses.<nofire|seed|accuracy|eye|lagcomp_time|pose_angle|pose_position|pose_anim|predicted|hitbox>`.
 Open arena: `arena_on`, `arena_ok` (on and found with the radius asked for), `arena_clear` (its smallest
 clearance), `arena_reach` (along its open direction), `arena_resets` (re-centres in the case),
@@ -642,7 +663,8 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | Script | What it checks | Measured |
 |---|---|---|
 | `aw_static.txt` | open air 300 / 800 / 1500: chain == formula within 0.5 %, hitgroup 1 / 2, no walls; the client reads the replicated `mp_damage_scale_*`; thin wall 0 < pred < open; thick wall 0; 500 random rays | ratio 1.0002-1.0023; scales x0.05 -> 6.78 = 135.6 x 0.05; thin: 23 % of open (head 32.4, chest 8.1); 22-39 us per call |
-| `aw_fire.txt` | through the thin wall, nospread, one hitbox: every hit's prediction vs the health lost (scales head x0.1 / body x0.25); wallbang AK / AWP (spread on, min damage 10): presses, hits, misses `wall` not `occlusion`; thick wall: 0 presses and AK fire held on the bot does no damage; thin: held fire does; min damage = pred + 5: 0 presses, pred - 5: presses | chest pred 2.06 -> 2/3, head 3.29 -> 3/4 (max error 0.94, mean 0.40-0.43); wallbang AK 9/15, AWP 4/5 |
+| `aw_fire.txt` | through the thin wall, nospread, one hitbox: every hit's prediction vs the health lost (scales head x0.1 / body x0.25); wallbang AK / AWP (spread on, min damage 10): presses, hits, misses `wall` not `occlusion`; thick wall: 0 presses and AK fire held on the bot does no damage; thin: held fire does; min damage = pred + 5: 0 presses, pred - 5: presses; legs only with min damage 50: no autowall call at all (`rage_aw_skip_dmg`), no press | chest pred 2.06 -> 2/3, head 3.29 -> 3/4 (max error 0.94, mean 0.40-0.43); wallbang AK 9/15, AWP 4/5 |
+| `rage_fast.txt` | ragebot speed / reliability: AK at 800, per-decision cost <= 150 us and nofire <= 5 %; AK at 1500, hc 50: the 2D hit chance within 2 points of the 3D one on every call; the R8 revolver: no press (not a ragebot gun). Run after `aw_fire.txt` + `rage_quick` | |
 | `rage_jump.txt` | shot-tick model error standing / running / jumping; AK / Deagle / AWP jumping: no air shot, no press on takeoff / landing (held: `tick_held`); scoped SSG jumping / bhop / hc 0: air shots in the apex window, predicted and real speed under 0.34 x max; slow walk; BetterPoint fallback at 1500 | model error 0 (8e-8 jumping); AK / Deagle / AWP 0 presses in 20 s, ~50 takeoff / landing holds |
 | `rage_runshoot.txt` | running / strafing / walking AK (Quick, Full) and Deagle: every press judged and every shot under 0.34 x max, binomial floors | |
 | `rage_targets.txt` | standing / crouching / walking bot (bots can't jump from the console) | |

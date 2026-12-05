@@ -1,0 +1,46 @@
+# Ragebot speed and reliability (features/Ragebot.hpp): the cost of one decision, presses that
+# fire, the 2D hit chance against the 3D one, the revolver left alone.
+#   cost: AK at 800, 15 shots: per-decision cost (one decision a tick; us avg), nofire <= 5 %
+#   hc_eq: AK at 1500 (2D hit test), hit chance 50, every hit chance computed both ways
+#     (dbg.hc_verify): the largest difference <= 2 points
+#   revolver: the R8 needs attack held through its hammer pull: the ragebot doesn't use it
+#     (no press while holding it, rage_gun.64 == 0)
+# Run back to back after aw_fire (the old "rage_quick nofire after aw_fire" flake):
+#   python tests/run.py scripts/aw_fire.txt rage_quick scripts/rage_fast.txt
+# Run: python tests/run.py scripts/rage_fast.txt [dist=800 shots=15 deccap=150]
+param dist 800
+param shots 15
+param deccap 150
+spot nuke
+setup
+cmd weapon_accuracy_nospread 0; host_timescale 1
+bots 1
+
+case cost AK at $dist, $shots shots: per-decision cost, presses that fire
+weapon ak47
+place bot $dist
+fire $shots
+expect shots >= $shots
+expect nofire_rate <= 5
+expect decisions >= 10
+expect dec_us_avg <= $deccap
+expect kept_presses == 0
+
+case hc_eq AK at 1500, hit chance 50: 2D hit test vs 3D on every call
+set dbg.hc_verify 1
+set rage_hitchance 50
+place bot 1500
+fire 10 20
+expect hc_eq_n >= 20
+expect hc_eq_max <= 2
+set dbg.hc_verify 0
+set rage_hitchance 0
+
+case revolver R8 out, bot in the open: no press (not a ragebot gun)
+expect rage_gun.64 == 0
+expect rage_gun.1 == 1
+weapon revolver
+place bot $dist
+fire 3 3
+expect presses == 0
+weapon ak47

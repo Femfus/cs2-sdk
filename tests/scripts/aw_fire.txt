@@ -7,6 +7,7 @@
 #     mean <= 0.75
 #   wallbang_ak / wallbang_awp: spread on, min damage 10: presses, hits, and misses that are
 #     "wall", never "occlusion"
+#   limb_skip: legs only, min damage 50 (an AK leg does ~27): no autowall call at all, no press
 #   thick: a thick wall: no press, and AK fire held on the bot does no damage; truth_thin: held
 #     fire through the thin wall does;  mindmg_over / mindmg_under: min damage = the predicted
 #     chest damage + 5 (no press) / - 5 (presses)
@@ -68,6 +69,7 @@ expect shots >= $bang
 expect hits >= 1
 expect misses.occlusion == 0
 expect pred_dmg_min >= 10
+expect rage_aw_per_dec <= 3
 expect_binom hits 0.3 0.001
 
 case wallbang_awp spread on, AWP scoped, hit chance 60, min damage 10
@@ -129,3 +131,13 @@ set_from rage_mindmg aw_chest -5
 fire 3 20
 expect presses >= 1
 expect pred_dmg_min >= 1
+
+case limb_skip thin wall, legs only, min damage 50: an AK leg can't do it even in open air: no autowall call
+set rage_hitboxes 0x40
+set rage_mindmg 50
+place bot wall
+wait 0.3
+fire 3 5
+expect presses == 0
+expect rage_aw_calls == 0
+expect rage_aw_skip_dmg >= 1
