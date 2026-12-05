@@ -14,14 +14,16 @@ Examples:
 A name is a C++ scenario (tests/Scenarios.hpp) or a script: anything ending in .txt (or a
 path). Scripts are copied to %APPDATA%/MollySDK/tests/scripts (tests/scripts/*.txt is copied
 there before every run too) and read by the DLL when the run starts. key=value after a name
-belongs to that run; before the first name, to every run. cfg.<field>=<value> sets any
+belongs to that run; before the first name, to every run (a run's own key wins over a
+global one with the same key). cfg.<field>=<value> sets any
 setting on top of the scenario's start config, pin.<field>=<value> holds it every tick.
 
   1. CS2 must be running with -insecure (never launched or injected otherwise).
   2. Makes sure the current build is injected: the DLL is (re)injected only when it changed
      since the copy that is loaded (sha256 of build/bin/cs2_internal.dll, recorded at
      injection in %TEMP%/MollySDK/injected.txt; without a record: the DLL newer than
-     loaded.txt). The old copy is ejected through run.txt ("eject"), the new one injected
+     loaded.txt). The old copy is ejected through run.txt ("abort", then "eject"; done when
+     the DLL writes tests/unloaded.txt as its very last step), the new one injected
      with build/bin/sdk_inject.exe from a copy in %TEMP%/MollySDK (the build output is
      never locked by the game). A copy of the SDK that doesn't answer (no loaded.txt) stops
      it: eject that one with INSERT in game.
@@ -46,6 +48,7 @@ SCRIPTS = os.path.join(TESTS, "scripts")
 LOG = os.path.join(APP, "log.txt")
 LOADED = os.path.join(TESTS, "loaded.txt")
 RUNTXT = os.path.join(TESTS, "run.txt")
+UNLOADED = os.path.join(TESTS, "unloaded.txt")
 DLL = os.path.join(ROOT, "build", "bin", "cs2_internal.dll")
 INJ = os.path.join(ROOT, "build", "bin", "sdk_inject.exe")
 LOCAL_SCRIPTS = os.path.join(ROOT, "tests", "scripts")
@@ -124,25 +127,67 @@ def log_size():
     return os.path.getsize(LOG) if os.path.exists(LOG) else 0
 
 
-def log_tail(pos):
-    """(new lines since pos, new pos)."""
-    try:
-        if os.path.getsize(LOG) < pos:
-            pos = 0  # log restarted (re-injected)
-        with open(LOG, "r", encoding="utf-8", errors="replace") as f:
-            f.seek(pos)
-            chunk = f.read()
-            return chunk.splitlines(), f.tell()
-    except OSError:
-        return [], pos
+class LogReader:
+    """New complete lines of log.txt from a byte offset on.
+
+    Binary reads with a byte offset (a text-mode tell() is an opaque cookie, and can be huge
+    after a pending CR), only whole lines (the partial last line waits for its newline, so a
+    DONE line is never split across two reads), each line decoded on its own. A log that got
+    shorter than the offset was restarted (re-injected): read again from 0."""
+
+    def __init__(self, pos=None):
+        self.pos = log_size() if pos is None else pos
+        self.tail = b""
+
+    def lines(self):
+        try:
+            size = os.path.getsize(LOG)
+            if size < self.pos:
+                self.pos, self.tail = 0, b""
+            with open(LOG, "rb") as f:
+                f.seek(self.pos)
+                chunk = f.read()
+        except OSError:
+            return []
+        self.pos += len(chunk)
+        data = self.tail + chunk
+        cut = data.rfind(b"\n")
+        if cut < 0:
+            self.tail = data
+            return []
+        self.tail = data[cut + 1:]
+        return [l.rstrip(b"\r").decode("utf-8", "replace") for l in data[:cut].split(b"\n")]
 
 
 def eject():
+    """Stop a running test (its cleanup runs), unload the SDK and wait until it is really gone
+    (unloaded.txt, written by the DLL after it released its instance mutex, as its last step)."""
+    have = read_kv(LOADED) or {}
+    try:
+        os.remove(UNLOADED)
+    except OSError:
+        pass
+    if have:
+        request("abort")
+        # run.txt holds one line: "eject" must not overwrite "abort" before the DLL read it
+        wait(lambda: not os.path.exists(RUNTXT), 5)
+        time.sleep(0.5)
     request("eject")
-    if not wait(lambda: not os.path.exists(LOADED), 20):
-        print("eject: the SDK did not unload within 20 s")
+    if have.get("unload") != "marker":
+        # a build from before unloaded.txt: loaded.txt goes before the unload even starts
+        if not wait(lambda: not os.path.exists(LOADED), 20):
+            print("eject: the SDK did not unload within 20 s")
+            return False
+        time.sleep(3.0)
+        return True
+    if not wait(lambda: read_kv(UNLOADED) is not None, 40):
+        print("eject: the SDK did not report unloaded (unloaded.txt) within 40 s")
         return False
-    time.sleep(1.0)
+    d = read_kv(UNLOADED) or {}
+    if d.get("result") != "ok":
+        print("eject: the SDK could not unload (something still runs its code): it stays loaded; restart CS2")
+        return False
+    time.sleep(0.5)  # FreeLibraryAndExitThread comes right after the marker
     return True
 
 
@@ -281,14 +326,13 @@ def cmd_cfg(pid, line):
     if not loaded(pid):
         print("no SDK with test support is loaded (run a test first, it injects)")
         return 3
-    pos = log_size()
+    log = LogReader()
     request(line)
     end = time.time() + 6
     got = False
     while time.time() < end:
         time.sleep(0.25)
-        lines, pos = log_tail(pos)
-        for l in lines:
+        for l in log.lines():
             m = re.search(r"CFG (.*)$", l)
             if not m:
                 continue
@@ -303,7 +347,7 @@ def cmd_cfg(pid, line):
 # ---- runs ----
 def run_one(line, name, timeout):
     """(passed, failed, result file, status) of one run."""
-    pos = log_size()
+    log = LogReader()
     request(line)
     print("\n=== requested:", line)
     done = re.compile(r"DONE %s pass=(\d+) fail=(\d+) result=(.*)$" % re.escape(name))
@@ -311,8 +355,7 @@ def run_one(line, name, timeout):
     end = time.time() + timeout
     while time.time() < end:
         time.sleep(0.5)
-        lines, pos = log_tail(pos)
-        for l in lines:
+        for l in log.lines():
             if "[test]" in l:
                 print(l)
             if ignored in l:
@@ -324,7 +367,10 @@ def run_one(line, name, timeout):
 
 
 def parse_runs(args):
-    """[[name, params...]], global params -> per run."""
+    """[[name, params...]], global params -> per run.
+
+    A run's own key=value wins over a global one with the same key: the global one is left
+    out of that run (the DLL also takes the last of equal keys, so the order agrees)."""
     glob_params, runs = [], []
     for a in args:
         if "=" in a and not is_script(a.split("=", 1)[0]):
@@ -332,12 +378,17 @@ def parse_runs(args):
         else:
             runs.append([a])
     for r in runs:
-        r[1:1] = glob_params
+        own = {p.split("=", 1)[0] for p in r[1:]}
+        r[1:1] = [g for g in glob_params if g.split("=", 1)[0] not in own]
     return runs, glob_params
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    try:  # log lines may hold characters the console code page lacks: never crash printing them
+        sys.stdout.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    args =[a for a in sys.argv[1:] if not a.startswith("--")]
     opts = {}
     for a in sys.argv[1:]:
         if a.startswith("--"):

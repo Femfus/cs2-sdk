@@ -49,6 +49,13 @@ namespace TestOverlay {
         Copy(g_game.caseParams, sizeof(g_game.caseParams), params);
     }
 
+    // ShotLog::Reset during a run (game thread, script "setup"): shot indices start at 0
+    // again, so the case's start and the per-shot times do too.
+    inline void OnShotLogReset() {
+        g_game.logStart = 0;
+        g_game.seen = 0;
+    }
+
     inline void Commit(const Snap& s) {
         AcquireSRWLockExclusive(&g_lock);
         g_shared = s;
@@ -90,7 +97,7 @@ namespace TestOverlay {
         ULONGLONG now = GetTickCount64();
         GameState& g = g_game;
         int count = ShotLog::g_count;
-        if (count < g.seen) g.seen = 0;                       // ShotLog::Reset
+        if (count < g.seen) g.seen = g.logStart = 0;          // ShotLog::Reset not told (OnShotLogReset)
         for (; g.seen < count; ++g.seen) { g.pressMs[g.seen] = now; g.doneMs[g.seen] = 0; }
         int m0 = count > kMarks ? count - kMarks : 0;
         s.nMarks = 0;
