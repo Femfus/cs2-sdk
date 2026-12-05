@@ -435,6 +435,7 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `strafe on [ticks]\|off` / `strafe <seconds> [ticks]` | A / D alternating, N ticks a side (default 32) |
 | `circle on\|off\|<seconds>` | strafing left around the bot, facing it |
 | `leash <units>` | while a movement condition is on, the player is put back on the spot when farther (default 300, 0 = off; the arena's own leash replaces it while the arena is on) |
+| `mate <dist> [side]` | a team-mate bot (added with `bot_add_t` / `bot_add_ct` when there is none), put `dist` units in front of the spot (`side` to the right); next once it is within 32 units of its place |
 | `arena [radius] [reach]` / `arena off` | the player on an open, flat, wall-free floor with `radius` units clear all around (default 600) and `reach` along its most open direction (default: the farthest `place bot` + 64); the view turned along that direction, `place bot` puts the bot along it. On until `arena off` (back to the script's spot) or `spot`. See "Open arena" |
 | `wait <seconds>` / `wait <N>t` / `wait still [max s]` | time / ticks / until standing still 0.3 s |
 | `fire <shots> [timeout s]` | ragebot on until that many shots fired and resolved (bot put back if it leaves its place; walking bot: shoots while it walks). With a timeout the step just ends there (no fail) |
@@ -618,7 +619,12 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
 - visuals: `hitfx_spawned`, `hitfx_extra` (events - hits), `hitfx_merged`, `hitfx_dmg` (sum of the events'
   damage), `hitfx_dmg_diff` (vs `bot_dmg`), `hitfx_multi`; `pen_state` (0 hidden, 1 red, 2 yellow,
   3 green), `pen_dmg`, `pen_walls`, `pen_runs`, `pen_<state>_ticks`, `pen_vs_aw_chest`; `tp_zoom`,
-  `tp_zoom_min` / `_max`, `tp_leaving`, `tp_leaving_ticks`.
+  `tp_zoom_min` / `_max`, `tp_leaving`, `tp_leaving_ticks`;
+- chams (`features/Chams.hpp`): draw entries drawn with our material since the case start / `mark`:
+  `chams_enemy_draws`, `chams_team_draws`, `chams_xqz_draws` (the through-walls pass); now:
+  `chams_draws_frame` (entries in the last frame), `chams_hooked`, `chams_material_ok` (1 made, -1 failed,
+  0 not yet), `chams_owner_ok` (a draw's owner handle matched a player pawn), `chams_active`,
+  `chams_entities` / `chams_enemies` / `chams_mates` (players in the hook's snapshot).
 
 ### Feature scripts
 
@@ -633,8 +639,23 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `rage_runshoot.txt` | running / strafing / walking AK (Quick, Full) and Deagle: every press judged and every shot under 0.34 x max, binomial floors | |
 | `rage_targets.txt` | standing / crouching / walking bot (bots can't jump from the console) | |
 | `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (no fewer than 8 segments on a tick the step pool did not cap, >= 1.5 on average, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
+| `chams.txt` | chams: hook verified and materials made; an enemy bot in front drawn with our material (no team / XQZ draws); a team mate in view not drawn with `chams_team` 0, drawn with 1; flat / shaded / glow each draw; the bot behind the thin wall (`bot_visible` 0) drawn by the XQZ pass; still drawn after `bot_kill` + respawn; nothing drawn when off | ~30 entries a frame per bot (9,400-9,600 in 1 s), the same through the wall |
+| `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
+
+Chams survival (map change, disconnect, eject while drawing): `set` changes the player's own
+config, so chams stay on between runs and across the disconnect, and the next run loads de_nuke
+from the main menu:
+
+```
+python tests/run.py set chams_enabled 1 && python tests/run.py set chams_xqz 1
+python tests/run.py scripts/chams_disc.txt scripts/chams.txt     # map change + disconnect + reload
+python tests/run.py --eject && python tests/run.py scripts/chams.txt   # unload while drawing, reinject
+```
+
+Measured 2026-12-05: both runs pass, `unload: all hooks returned` with chams drawing, `unloaded.txt`
+`result=ok`, the game keeps running.
 
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument

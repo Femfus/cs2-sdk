@@ -28,6 +28,7 @@ namespace ConfigIO {
     X(esp_box_inline) X(esp_skeleton) X(esp_health_bar) X(esp_armor_bar) X(esp_name)            \
     X(esp_col_enemy) X(esp_col_team) X(esp_vis_check) X(esp_col_hidden)                         \
     X(glow_enabled) X(glow_team) X(glow_col_enemy) X(glow_col_team) X(glow_range)               \
+    X(chams_enabled) X(chams_xqz) X(chams_material) X(chams_col_vis) X(chams_col_xqz) X(chams_team) \
     X(aimbot_enabled) X(aimbot_team_check) X(aimbot_no_nade) X(aimbot_fov) X(aimbot_smooth)     \
     X(aimbot_key) X(aimbot_vis_only) X(aimbot_silent) X(aimbot_draw_fov) X(aimbot_fov_col)                       \
     X(bhop_enabled) X(bhop_key) X(strafe_mode) X(strafe_steps)                                  \
@@ -284,6 +285,8 @@ namespace ConfigIO {
         col(c.esp_col_enemy); col(c.esp_col_team); col(c.esp_col_hidden);
         col(c.glow_col_enemy); col(c.glow_col_team); col(c.aimbot_fov_col);
         clampI(c.glow_range, 50, 1000);
+        clampI(c.chams_material, 0, 2);           // Chams::StyleCount - 1
+        col(c.chams_col_vis); col(c.chams_col_xqz);
         clampF(c.aimbot_fov, 1.f, 45.f);
         clampF(c.aimbot_smooth, 1.f, 20.f);
         key(c.aimbot_key, def.aimbot_key);

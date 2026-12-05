@@ -24,7 +24,7 @@ namespace Tests { namespace Script {
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
         VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint,
-        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VCount
+        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -60,6 +60,7 @@ namespace Tests { namespace Script {
         { "mimic",        "mimic on <yaw offset> | mimic off (the bot copies our commands: bot_mimic)" },
         { "expect_agree", "expect_agree <max disagreeing shots> (predicted hit/miss == the server's, per shot)" },
         { "arena",        "arena [radius 64..4000, default 600] [reach along its open direction] | arena off (an open flat floor, re-centred while moving; tests/Arena.hpp)" },
+        { "mate",         "mate <dist> [side] (a team-mate bot, added if there is none, put dist units in front of the spot)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -137,6 +138,9 @@ namespace Tests { namespace Script {
         "hitfx_spawned", "hitfx_extra", "pen_vs_aw_chest", "hitfx_merged", "hitfx_dmg", "hitfx_multi", "hitfx_dmg_diff", "pen_state", "pen_dmg",
         "pen_walls", "pen_runs", "pen_hidden_ticks", "pen_red_ticks", "pen_yellow_ticks", "pen_green_ticks",
         "tp_zoom", "tp_zoom_min", "tp_zoom_max", "tp_leaving", "tp_leaving_ticks",
+        // chams (features/Chams.hpp; tests/scripts/chams.txt)
+        "chams_enemy_draws", "chams_team_draws", "chams_xqz_draws", "chams_draws_frame", "chams_hooked",
+        "chams_material_ok", "chams_owner_ok", "chams_active", "chams_entities", "chams_enemies", "chams_mates",
         // exact prediction + server truth (features/ShotLog.hpp, engine/ServerLog.hpp)
         "agree", "disagree", "predicted", "predicted_hits", "truth_ok", "truth_lines", "truth_missing", "truth_extra",
         "late_hits", "seed_match", "seed_n", "inacc_err_max", "spread_err_max", "lc_checked", "lc_head_max", "lc_head_p95",
@@ -333,6 +337,11 @@ namespace Tests { namespace Script {
                     if (m == 3 && !Num(a[3], side)) return usage();
                     float reach = (float)sqrt(d * d + side * side);
                     if (reach > out.need) out.need = reach;
+                    return true;
+                }
+                case VMate: {
+                    double side = 0.0;
+                    if (n < 1 || n > 2 || !Num(a[1], d) || d < 0.f || d > 4000.f || (n == 2 && !Num(a[2], side))) return usage();
                     return true;
                 }
                 case VWeapon:  return n == 1 && FindGun(a[1]) ? true : Fail(in.line, "unknown weapon \"" + (n ? a[1] : "") + "\" (" + kVerbs[in.v].usage + ")");

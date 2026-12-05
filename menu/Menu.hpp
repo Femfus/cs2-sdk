@@ -394,6 +394,25 @@ namespace Menu {
         ImGui::EndDisabled();
         if (g_cfg.pen_enabled && !Autowall::Ok())
             ImGui::TextDisabled("Autowall unavailable in this build: crosshair hidden.");
+        // ---- Chams (features/Chams.hpp): one block, keep together ----
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        SectionLabel("Chams");
+        ImGui::Checkbox("Enable chams", &g_cfg.chams_enabled);
+        ImGui::BeginDisabled(!g_cfg.chams_enabled);
+        ImGui::Checkbox("Include teammates##c", &g_cfg.chams_team);
+        ImGui::SetNextItemWidth(160.f);
+        ImGui::Combo("Material##c", &g_cfg.chams_material, "Flat\0Shaded\0Glow\0");
+        ImGui::ColorEdit4("Visible##c", g_cfg.chams_col_vis, ImGuiColorEditFlags_NoInputs);
+        ImGui::Checkbox("Through walls##c", &g_cfg.chams_xqz);
+        ImGui::SameLine(0.f, 16.f);
+        ImGui::BeginDisabled(!g_cfg.chams_xqz);
+        ImGui::ColorEdit4("Hidden##c", g_cfg.chams_col_xqz, ImGuiColorEditFlags_NoInputs);
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        // ---- end chams ----
         EndColumns(cols);
         ImGui::Spacing();
     }
