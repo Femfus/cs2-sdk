@@ -9,8 +9,10 @@
 #   dir:   Directional: the graph shows the strafer acting (vg_strafed), every landed jump
 #          gained speed (vg_gain_min > 0), no lost bhop (ground_ticks_max <= 1 in strafe.txt)
 #   sub:   Subtick $steps steps: the same
-# Run: python tests/run.py scripts/velgraph.txt [secs=3 steps=8 arena=360 reach=1000]
-param secs 3
+#   every case: STABLE (stab_stable, tests/README.md "Movement stability"); a sample's strafe mark
+#          is the tick before's final state (Movement::g_strafeDone: the speed change from that command)
+# Run: python tests/run.py scripts/velgraph.txt [secs=4 steps=8 arena=360 reach=1000]
+param secs 4                   # 3+ jumps a case for the stability checks (stab_stable)
 param skip 60t
 param steps 8
 param arena 360                # open arena: 360 units clear all around (tests/Arena.hpp; de_nuke inside its overview, without rails: 381 at most, measured 2026-12-05)
@@ -41,10 +43,11 @@ expect vg_jumps >= 2
 expect vg_jumps_diff <= 1
 expect vg_landed >= 1
 expect vg_gain_avg <= 5
-expect vg_lost_bhops <= 2          # W-only hops at 250 u/s land 2 ticks on ~half the landings (measured 2 of 4; C++ bhop: 2 of 5)
+expect vg_lost_bhops <= 3          # W-only hops land 2 ticks on ~half the landings (measured 2 of 4 in 3 s, 3 of 5 in 4 s; C++ bhop: 2 of 5)
 expect vg_strafed == 0
 expect vg_vmax >= 249
 expect vg_vmax <= 251
+expect stab_stable == 1
 case dir Directional, W held, bhop
 arena $arena $reach
 set strafe_mode 1
@@ -66,6 +69,9 @@ expect vg_gain_min > 0
 expect vg_lost_bhops == 0
 expect vg_strafed >= 100
 expect strafe_ticks >= 100
+expect stab_stable == 1
+expect stab_kept_pct >= 95
+expect stab_drop_max <= 20
 case sub Subtick $steps steps, W held, bhop
 arena $arena $reach
 set strafe_mode 2
@@ -89,3 +95,6 @@ expect vg_lost_bhops == 0
 expect vg_strafed >= 100
 expect strafe_ticks >= 100
 expect strafe_uncapped_short == 0   # segments under $steps only where the step pool capped it (strafe.txt "sub")
+expect stab_stable == 1
+expect stab_kept_pct >= 95
+expect stab_drop_max <= 20

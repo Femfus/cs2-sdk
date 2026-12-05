@@ -435,6 +435,7 @@ ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
 | `strafe on [ticks]\|off` / `strafe <seconds> [ticks]` | A / D alternating, N ticks a side (default 32) |
 | `circle on\|off\|<seconds>` | strafing left around the bot, facing it |
 | `leash <units>` | while a movement condition is on, the player is put back on the spot when farther (default 300, 0 = off; the arena's own leash replaces it while the arena is on) |
+| `turn <deg per tick>\|off` | the view yaw turns that much every tick (`setang`, a mouse turn) until `turn off` |
 | `mate <dist> [side]` | a team-mate bot (added with `bot_add_t` / `bot_add_ct` when there is none), put `dist` units in front of the spot (`side` to the right); next once it is within 32 units of its place |
 | `arena [radius] [reach]` / `arena off` | the player on an open, flat, wall-free floor with `radius` units clear all around (default 600) and `reach` along its most open direction (default: the farthest `place bot` + 64); the view turned along that direction, `place bot` puts the bot along it. On until `arena off` (back to the script's spot) or `spot`. See "Open arena" |
 | `wait <seconds>` / `wait <N>t` / `wait still [max s]` | time / ticks / until standing still 0.3 s |
@@ -585,7 +586,7 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
   `strafe_ticks`, `strafe_segs_avg` / `_min` (segments of the plan sent), `steps_max` (steps in the
   command after it, all features), `dv2_air_avg` / `_min` / `_n` (d(speed^2) per whole air tick),
   `air_dir_err_avg` / `_max` (deg, velocity heading vs the held move keys relative to the real view yaw,
-  none held: the view; air ticks >= 50 u/s, not with strafe / circle), `strafe_model_err_max` (|predicted -
+  none held, or `strafe_follow` 1: the view; air ticks >= 50 u/s, not with strafe / circle), `strafe_model_err_max` (|predicted -
   read| speed after a strafed tick); per jump (a takeoff: ground -> air, or straight out of the air when
   vz rises > 150 u/s in a tick: the bhop jumped at a mid-tick landing): `jumps`, `jump_gain_avg` / `_min`
   (takeoff speed - the previous takeoff speed), `takeoff_speed_last`, `ground_ticks_max` / `_avg`
@@ -633,6 +634,42 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
   texture), `chams_tex_missing` (textures found missing since the mark). Test hook (not a setting):
   `set chams_test_missing 1` makes the overlay a material whose texture does not exist (must be
   found missing and never drawn), `2` the same with a fallback that loads (the fallback draws).
+
+### Movement stability (`stability.txt`, `[stab]` lines)
+
+Every movement case (one with jumps or strafed ticks) ends with one line, also in run.py's summary:
+
+```
+[stab] dir: gain+ 100.0% | jumps kept 100% (9) | model +-2u 100.0% | cv 0.21 | lost 0% | ground 1.8% | drop max 0.0 u/s (-) | dir p95 3.1 | wish p95 0.1 max 0.1 (477) | STABLE
+```
+
+The numbers stop at the case's `bhop off` or first `expect` (the last landing without a jump after it is
+not the movement under test). Metrics (`tests/Script.hpp` `StabCompute`, -1 = no such tick / jump):
+
+| Metric | What | STABLE needs |
+|---|---|---|
+| `stab_gain_pct` | % of whole air ticks (no landing / takeoff in them) whose d(speed^2) > 0 | >= 95 (strafing) |
+| `stab_kept_pct` | % of jumps whose next takeoff keeps >= 98 % of the takeoff speed | >= 95 (strafing: W-only hops settle ~140 u/s, +-4 a jump) |
+| `stab_model_pct` | % of strafed air ticks within 2 u/s of the strafer's own model | >= 95 (strafing) |
+| `stab_lost_pct` | % of jumps grounded 2+ ticks (a lost bhop) | <= 5 (strafing) |
+| `stab_drop_max` | the largest one-tick speed loss (a takeoff the game scales down to its bhop cap, knife 286 u/s, is counted apart) | <= 20 u/s |
+| `stab_dir_p95` | air heading vs view + keys, 95th percentile (deg) | <= 10 (strafing) |
+| `stab_cv` | std / mean of d(speed^2) per strafed air tick | <= 1 (strafing) |
+| `stab_wish_p95` / `_max` / `_n` | one-segment ticks: the velocity change's direction vs the planned wish (deg) | <= 5 (strafing, 10+ ticks) |
+| `stab_ground_pct`, `stab_jumps` | % of ticks on the ground; jumps measured (>= 2 needed) | |
+| `stab_stable` | 1 STABLE / 0 UNSTABLE | |
+
+UNSTABLE names the failing numbers; every case of `stability.txt` checks `stab_stable == 1`, so it
+FAILS (not ENV: only the arena's environment detectors make a case ENV). The case end also prints
+`<case> stability: N whole air ticks, M without gain (by the strafer's reason the tick before: ...)`.
+`verbose=2` prints each takeoff (speed before / after, heading, the sent yaw).
+
+`stability.txt` (8 s a case, knife, bhop + W in the arena): none, dir, sub, dir_aa / sub_aa (anti-aim
+jitter 90), dir_turn / sub_turn (the view turning 1.5 deg a tick), dir_follow (A held, `strafe_follow` 1).
+`stability_spin.txt`: anti-aim spin, an open issue (takeoffs come out under the bhop cap on a quarter to a
+third of the jumps, before and after the strafer fixes; see the script). `yawref.txt`: the step yaw
+deltas count from this command's base yaw (test hook `set strafe_yaw_ref 0|1`; 1 = the previous
+command's, the control: 90 / 20 / 3 deg off with jitter 90 / spin 20 / a 3 deg-a-tick turn).
 
 ### Feature scripts
 

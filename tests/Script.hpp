@@ -85,6 +85,7 @@ namespace Tests { namespace Script {
         int arenaResets = 0;
         bool env = false;
         bool stabFrozen = false;            // the stability numbers taken at "bhop off" / the first expect of the case (StabFreeze)
+        bool marked = false;                // a "mark" ran in the case (else its samples start at the case start)
         int speedDrops = 0;                 // verbose: one-tick speed losses logged (SampleStrafe)
         // auto-strafe (Movement::Strafe): sampled on the tick after a strafed tick, and per
         // jump (a takeoff: ground -> air, or straight out of the air when the bhop jumped at
@@ -265,9 +266,9 @@ namespace Tests { namespace Script {
         return v[k ? k - 1 : 0];
     }
     // ---- movement stability (the [stab] line, stab_* metrics; tests/scripts/stability.txt) ----
-    // Thresholds of the STABLE / UNSTABLE verdict. Every case with jumps: jumps kept (next takeoff
-    // >= 98 % of the takeoff speed) and the largest one-tick speed loss; with the auto-strafe on
-    // also: air ticks that gain, ticks within 2 u/s of the strafer's own model, lost bhops
+    // Thresholds of the STABLE / UNSTABLE verdict. Every case with jumps: 2+ jumps measured and
+    // the largest one-tick speed loss; with the auto-strafe on also: jumps kept (next takeoff
+    // >= 98 % of the takeoff speed), air ticks that gain, ticks within 2 u/s of the strafer's own model, lost bhops
     // (grounded 2+ ticks), the heading error p95, the gain's coefficient of variation, and on
     // one-segment ticks the velocity change's direction vs the planned wish.
     constexpr float kStabKeepRatio = 0.98f;   // a jump "kept": next takeoff >= this x the takeoff speed
@@ -316,11 +317,11 @@ namespace Tests { namespace Script {
         char b[96];
         auto bad = [&](const char* fmt, double v, double lim) { snprintf(b, sizeof(b), fmt, v, lim); if (!why.empty()) why += ", "; why += b; };
         if (x.jumps < kStabMinJumps) bad("%.0f jumps measured < %.0f", x.jumps, kStabMinJumps);
-        else {
-            if (x.kept < kStabMinKept) bad("jumps kept %.1f%% < %.0f%%", x.kept, kStabMinKept);
-        }
         if (x.drop > kStabMaxDrop) bad("drop %.1f u/s > %.0f", x.drop, kStabMaxDrop);
+        // strafe off: W-only hops settle where a landing's friction equals the ground speed-up
+        // (~140 u/s, +-4 a jump), so "kept" and "lost" only mean something with the strafer on
         if (x.strafeTicks > 0) {
+            if (x.jumps >= kStabMinJumps && x.kept < kStabMinKept) bad("jumps kept %.1f%% < %.0f%%", x.kept, kStabMinKept);
             if (x.gain < kStabMinGain) bad("gain+ %.1f%% < %.0f%%", x.gain, kStabMinGain);
             if (x.model < kStabMinModel) bad("model %.1f%% < %.0f%%", x.model, kStabMinModel);
             if (x.jumps >= kStabMinJumps && x.lost > kStabMaxLost) bad("lost %.1f%% > %.0f%%", x.lost, kStabMaxLost);
@@ -340,7 +341,8 @@ namespace Tests { namespace Script {
                          c.name.c_str(), x.gain, x.kept, x.jumps, x.model, x.cv, x.lost, x.ground, x.drop,
                          x.dropKind >= 0 && x.dropKind <= 2 ? kKind[x.dropKind] : "-", x.dirP95);
         if (x.wishN > 0 && o > 0 && o < (int)sizeof(b)) o += snprintf(b + o, sizeof(b) - o, " | wish p95 %.1f max %.1f (%d)", x.wishP95, x.wishMax, x.wishN);
-        if (o > 0 && o < (int)sizeof(b)) snprintf(b + o, sizeof(b) - o, " | %s%s%s%s", ok ? "STABLE" : "UNSTABLE", ok ? "" : " (", why.c_str(), ok ? "" : ")");
+        if (o > 0 && o < (int)sizeof(b)) o += snprintf(b + o, sizeof(b) - o, " | %s%s%s%s", ok ? "STABLE" : "UNSTABLE", ok ? "" : " (", why.c_str(), ok ? "" : ")");
+        if (!c.marked && o > 0 && o < (int)sizeof(b)) snprintf(b + o, sizeof(b) - o, " [no mark: from the case start]");
         return b;
     }
 
@@ -959,6 +961,13 @@ namespace Tests { namespace Script {
         }
         if (gr) ++s.groundRun;
         else if (!takeoff) s.airPeak = fmaxf(s.airPeak, sp);
+        if (takeoff && r.ParamI("verbose", 0) >= 2 && s.havePrev) {
+            // verbose=2: each takeoff with the yaw the last command was sent with vs the heading
+            float hd = atan2f(vel.y, vel.x) / 0.017453292f;
+            r.Out("  %s takeoff: %.1f -> %.1f u/s, heading %.1f, sent yaw %.1f (off %.1f), view %.1f, ground run %d",
+                  c.name.c_str(), s.prevSp, sp, hd, Movement::g_sBaseYaw, AntiAim::Normalize(Movement::g_sBaseYaw - hd),
+                  ViewAngles(r.client).y, s.groundRun);
+        }
         if (takeoff) {
             s.takeoffMax = fmaxf(s.takeoffMax, sp);
             if (s.chainBroken) ++s.chainCuts;
@@ -1015,8 +1024,7 @@ namespace Tests { namespace Script {
             // the view), not while strafe / circle turn the keys
             if (!gr && sp >= 50.f && !g_condStrafe && !g_condCircle) {
                 const float kRad = 0.017453292f;
-                float f = 0.f, l = 0.f, ang = 0.f;
-                float intent = ViewAngles(r.client).y + (Movement::KeyDir(g_condKeys, f, l, ang) ? ang : 0.f);
+                float intent = Movement::StrafeWishYaw(ViewAngles(r.client).y, g_condKeys);   // strafe_follow 1: the view only
                 float e = fabsf(AntiAim::Normalize(atan2f(vel.y, vel.x) / kRad - intent));
                 ++s.adirN; s.adirSum += e; s.adirMax = fmaxf(s.adirMax, e);
                 if (s.adirVals.size() < 8192) s.adirVals.push_back(e);
@@ -2259,6 +2267,7 @@ namespace Tests { namespace Script {
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);
+            c.marked = true;
             return Next;
         }
 

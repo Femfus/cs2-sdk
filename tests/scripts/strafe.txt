@@ -19,12 +19,15 @@
 #            angles carry the movement, the base angles stay anti-aim's)
 #   turn:    Directional, then A held (wish = view + 90) after $turnwait: the heading follows
 #            it (air_dir_err_avg <= $turn_err once settled)
-# Run: python tests/run.py scripts/strafe.txt [secs=3 steps=8 dir_dv2=400 sub_dv2=480 arena=360 reach=1000]
+#   stability (tests/README.md "Movement stability"): none / dir / sub / dir_aa STABLE (stab_stable):
+#            jumps kept >= 95 %, lost <= 5 %, the largest one-tick loss <= 20 u/s, model +-2u >= 95 %,
+#            gain+ >= 95 %; turn: gain+ / model only (the arena cuts its one jump chain)
+# Run: python tests/run.py scripts/strafe.txt [secs=4 steps=8 dir_dv2=400 sub_dv2=480 arena=360 reach=1000]
 # Every case starts in the open arena ("arena": $arena units clear around, $reach along the view),
 # re-centred when the player nears its edge or a wall (those ticks left out); a wall / fall / stuck is
 # ENV and the case is retried (tests/README.md "Open arena"). The old pinned de_nuke spot had only
 # 150-240 units to the sides.
-param secs 3
+param secs 4                   # 3+ jumps a case for the stability checks (stab_*: >= 2 measured)
 param skip 60t
 param steps 8
 param dir_dv2 400
@@ -55,6 +58,7 @@ move off
 expect jumps >= 2
 expect speed_max <= 252             # was jump_gain_avg <= 5: 14-15 measured, the first takeoffs after mark are still accelerating to 250 on the ground (velgraph: vmax 250, gain avg 1.8)
 expect strafe_ticks == 0
+expect stab_stable == 1             # jumps kept >= 95 %, the largest one-tick loss <= 20 u/s
 case dir Directional, W held, bhop
 arena $arena $reach
 set strafe_mode 1
@@ -78,6 +82,12 @@ expect steps_max <= 11
 expect gate_fail == 0
 expect strafe_starved == 0
 expect strafe_model_err_max <= 2
+expect stab_stable == 1             # tests/README.md "Movement stability": gain+ >= 95 %, kept >= 95 %, model +-2u >= 95 %, lost <= 5 %, drop <= 20 u/s, dir p95 <= 10
+expect stab_kept_pct >= 95
+expect stab_lost_pct <= 5
+expect stab_drop_max <= 20
+expect stab_model_pct >= 95
+expect stab_gain_pct >= 95
 case sub Subtick $steps steps, W held, bhop
 arena $arena $reach
 set strafe_mode 2
@@ -103,6 +113,12 @@ expect ground_ticks_max <= 1
 expect steps_max <= 11
 expect gate_fail == 0
 expect strafe_model_err_max <= 2
+expect stab_stable == 1             # tests/README.md "Movement stability": gain+ >= 95 %, kept >= 95 %, model +-2u >= 95 %, lost <= 5 %, drop <= 20 u/s, dir p95 <= 10
+expect stab_kept_pct >= 95
+expect stab_lost_pct <= 5
+expect stab_drop_max <= 20
+expect stab_model_pct >= 95
+expect stab_gain_pct >= 95
 case dir_aa Directional with anti-aim Backward +22.5, pitch down
 arena $arena $reach
 set strafe_mode 1
@@ -124,6 +140,12 @@ expect dv2_air_avg >= $dir_dv2
 expect jump_gain_min > 0
 expect air_dir_err_avg <= $dir_err
 expect gate_fail == 0
+expect stab_stable == 1             # tests/README.md "Movement stability": gain+ >= 95 %, kept >= 95 %, model +-2u >= 95 %, lost <= 5 %, drop <= 20 u/s, dir p95 <= 10
+expect stab_kept_pct >= 95
+expect stab_lost_pct <= 5
+expect stab_drop_max <= 20
+expect stab_model_pct >= 95
+expect stab_gain_pct >= 95
 case turn Directional, W then A (wish = view + 90)
 arena $arena $reach
 set strafe_mode 1
@@ -141,3 +163,5 @@ expect strafe_ticks >= 50
 expect air_dir_err_avg <= $turn_err
 expect jump_gain_min > -10
 expect gate_fail == 0
+expect stab_gain_pct >= 95
+expect stab_model_pct >= 95

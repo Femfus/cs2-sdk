@@ -1,0 +1,50 @@
+# Open issue (found by the stability checks 2026-12-05, not fixed): with anti-aim SPIN the bhop's
+# takeoffs above the game's 286 u/s cap (knife) come out at 255-285 u/s instead of 286, on about
+# a quarter to a third of the jumps (stab_kept_pct 67-89 %, the largest one-tick loss 65-81 u/s at
+# a takeoff). Same before and after the strafer fixes of 2026-12-05 (75 % kept before). Backward
+# and jitter anti-aim (stability.txt dir_aa / sub_aa) and no anti-aim keep 100 %. Measured with
+# verbose=2 (one line per takeoff: speed, heading, the sent yaw): no clear dependence on the sent
+# yaw nor on the anti-aim pitch (pitch down and off both lose). This script FAILS until it is found.
+# Run: python tests/run.py scripts/stability_spin.txt [secs=8 spin=20 verbose=2]
+param secs 8
+param skip 60t
+param spin 20
+param gain 95
+param kept 95
+param model 95
+param lost 5
+param drop 20
+param dirp95 10
+param arena 360
+param reach 1000
+spot nuke
+setup
+leash 0
+set aa_enabled 0
+set aa_pitch 1
+weapon knife
+arena $arena $reach
+wait 1
+case dir_spin Directional, anti-aim spin $spin deg per tick
+arena $arena $reach
+set strafe_mode 1
+set aa_yaw 3
+set aa_spin_speed $spin
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_kept_pct >= $kept
+expect stab_model_pct >= $model
+expect stab_lost_pct <= $lost
+expect stab_drop_max <= $drop
+expect stab_dir_p95 <= $dirp95
+expect stab_stable == 1

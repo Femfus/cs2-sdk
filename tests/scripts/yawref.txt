@@ -8,7 +8,8 @@
 # each with test hook strafe_yaw_ref 0 (the deltas count from THIS command's base yaw: what the
 # strafer sends) and, as a control, 1 (from the previous sent command's base yaw). The wrong
 # reference is off by the base yaw's change per tick, so the wish direction measured from the
-# velocity change (stab_wish_p95) tells them apart.
+# velocity change (stab_wish_p95) tells them apart. (With reference 1 the gain collapses, so fewer
+# ticks change the velocity by > 1 u/s: the controls need 10 of them, not 50.)
 # Measured 2026-12-05 (de_nuke arena): reference 0: wish p95 0.06 deg in all three, model error
 # <= 0.27 u/s; reference 1: 90.0 (jitter 90), 20.4 (spin 20), 3.05 (turn 3) deg off, gain collapses
 # with jitter (d(v^2) -115 a tick). So the server counts from this command's base angles (model A);
@@ -114,7 +115,7 @@ move off
 set aa_enabled 0
 set strafe_mode 0
 expect strafe_ticks >= 100
-expect stab_wish_n >= 50
+expect stab_wish_n >= 10
 expect stab_wish_p95 >= $jitter_off
 case spin_ref1 anti-aim spin $spin (control), step yaw from reference 1
 arena $arena $reach
@@ -133,7 +134,7 @@ move off
 set aa_enabled 0
 set strafe_mode 0
 expect strafe_ticks >= 100
-expect stab_wish_n >= 50
+expect stab_wish_n >= 10
 expect stab_wish_p95 >= $spin_off
 case turn_ref1 the view turning $turn deg per tick (control), step yaw from reference 1
 arena $arena $reach
@@ -150,6 +151,6 @@ bhop off
 move off
 set strafe_mode 0
 expect strafe_ticks >= 100
-expect stab_wish_n >= 50
+expect stab_wish_n >= 10
 expect stab_wish_p95 >= $turn_off
 set strafe_yaw_ref 0
