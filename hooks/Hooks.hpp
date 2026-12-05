@@ -155,6 +155,35 @@ namespace Hooks {
 
     // ---- WndProc ----
     inline WNDPROC g_oWndProc = nullptr;
+
+    // Messages ImGui must not lose (button / key releases, focus loss: else a slider or key
+    // stays held) that came while the render thread held g_renderLock past WndProc's wait:
+    // handed to ImGui, in order, by whoever takes the lock next (the next WndProc call or the
+    // next frame). Caller of DrainLateMsgs holds g_renderLock and checked ImGui is alive.
+    struct LateMsg { HWND h; UINT msg; WPARAM wp; LPARAM lp; };
+    inline SRWLOCK g_lateLock = SRWLOCK_INIT;
+    inline LateMsg g_late[32] = {};
+    inline int     g_lateN = 0;
+    inline std::atomic<long> g_lateQueued{ 0 }, g_lateLost{ 0 };   // debug: queued / queue full
+    inline bool KeepIfLate(UINT msg) {
+        return msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP ||
+               msg == WM_KEYUP || msg == WM_SYSKEYUP || msg == WM_KILLFOCUS;
+    }
+    inline void QueueLateMsg(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+        AcquireSRWLockExclusive(&g_lateLock);
+        if (g_lateN < (int)(sizeof(g_late) / sizeof(g_late[0]))) { g_late[g_lateN++] = { h, msg, wp, lp }; g_lateQueued.fetch_add(1); }
+        else g_lateLost.fetch_add(1);
+        ReleaseSRWLockExclusive(&g_lateLock);
+    }
+    inline void DrainLateMsgs() {
+        LateMsg q[32]; int n = 0;
+        AcquireSRWLockExclusive(&g_lateLock);
+        n = g_lateN;
+        for (int i = 0; i < n; ++i) q[i] = g_late[i];
+        g_lateN = 0;
+        ReleaseSRWLockExclusive(&g_lateLock);
+        for (int i = 0; i < n; ++i) ImGui_ImplWin32_WndProcHandler(q[i].h, q[i].msg, q[i].wp, q[i].lp);
+    }
     LRESULT WINAPI hkWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         InFlight::Guard inflight(InFlight::WndProc);   // R7: unload waits for this hook to return
         Input::OnWndProc(msg, wp, lp);   // ROADMAP R6: record every key/button, even ones we swallow
@@ -177,11 +206,13 @@ namespace Hooks {
             bool wantText = false;
             if (locked) {
                 if (g_ImGuiInit && !g_cleanedUp && ImGui::GetCurrentContext()) {
+                    DrainLateMsgs();   // releases that missed an earlier wait go first
                     ImGui_ImplWin32_WndProcHandler(hWnd, msg, wp, lp);
                     wantText = ImGui::GetIO().WantTextInput;
                 }
                 LeaveCriticalSection(&g_renderLock);
             }
+            else if (KeepIfLate(msg)) QueueLateMsg(hWnd, msg, wp, lp);   // never drop a release: next lock holder hands it on
             // keep mouse input away from the game; let keyboard through so WASD still works
             if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL ||
                 (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
@@ -384,6 +415,7 @@ namespace Hooks {
         Tests::OnFrame();                            // test keys (F6 / F7) and tests/run.txt
 
         // ---- ImGui frame ----
+        DrainLateMsgs();   // releases WndProc could not hand to ImGui (render lock busy)
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();

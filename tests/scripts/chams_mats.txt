@@ -5,11 +5,14 @@
 #   load:     every material made: 9 styles available
 #   styles:   each style draws the visible enemy bot (draws > 0, its passes published)
 #   colour:   Flat paints the visible colour as set
-#   pulse:    the colour changes every frame at speed 1, stands still at speed 0 (then half
-#             way between the two colours: sin(0) = 0)
+#   pulse:    the colour changes every frame at speed 1, stands still at speed 0 (then the
+#             primary colour)
 #   rainbow:  the colour changes at speed 1; saturation 0 + brightness 0.5 = grey 128
 #   rim:      the rim colour pulses at speed 2; steady at speed 0 = the rim colour
 #   remake:   a new speed / scale / rim width makes the layer materials again; they still draw
+#   slowremake: test hook chams_test_slow 1 (a remade pair reads "still loading" for 1 s): the
+#             old pair draws until the new one loaded, then the new one does; a setting moved
+#             meanwhile waits for it (one pending pair per material), every pair made counted
 #   wall:     through walls with a three-pass style: the XQZ passes draw
 #   off:      chams off: nothing drawn
 # Run: python tests/run.py scripts/chams_mats.txt [dist=800 min=150 max=1200 thinyaw=-90.7]
@@ -63,7 +66,7 @@ expect chams_col_b == 0
 expect chams_col_a == 128
 set chams_col_vis 0.6,0.25,1,1
 
-case pulse colour animates at speed 1, still at speed 0 (half way between the colours)
+case pulse colour animates at speed 1, still at speed 0 (the primary colour)
 set chams_material 3
 set chams_anim_speed 1
 place bot $dist
@@ -79,9 +82,9 @@ wait 0.3
 mark
 wait 0.5
 expect chams_col_changes == 0
-expect chams_col_r == 128
+expect chams_col_r == 255
 expect chams_col_g == 0
-expect chams_col_b == 128
+expect chams_col_b == 0
 
 case rainbow hue cycles at speed 1; saturation 0 + brightness 0.5 = grey
 set chams_material 4
@@ -141,6 +144,38 @@ set chams_rim_width 5
 wait 1.2
 expect chams_remade >= 1
 expect chams_style_ok == 1
+place bot $dist
+mark
+wait 0.5
+expect chams_enemy_draws > 0
+
+case slowremake a remade pair still loading: the old one draws until it loaded, then it replaces it; nothing piles up
+set chams_material 5
+set chams_xqz 0
+set chams_anim_speed 1
+set chams_anim_scale 1
+wait 1.5                           # earlier remakes settle (not slowed)
+set chams_test_slow 1
+mark
+set chams_anim_speed 1.5
+wait 0.7                           # settled (0.4 s) and made again: both layer pairs (nebula, sparkles) loading
+expect chams_remake_pending == 2
+expect chams_remake_live == 0
+expect chams_style_ok == 1
+expect chams_passes == 3
+set chams_anim_speed 2             # moved while they load: waits for them, no pair made meanwhile
+wait 0.3
+expect chams_pairs_made == 2
+wait 1                             # the first pairs loaded (1 s): drawn; the speed 2 pairs made
+expect chams_remake_live >= 2
+wait 2
+expect chams_remake_live == 4
+expect chams_remake_pending == 0
+expect chams_pairs_made == 4
+expect chams_remade == 4
+expect chams_style_ok == 1
+expect chams_textures_ok == 1
+set chams_test_slow 0
 place bot $dist
 mark
 wait 0.5
