@@ -69,6 +69,7 @@ namespace Tests { namespace Script {
         int penTicks[4] = {};
         float tpMin = 1e9f, tpMax = -1.f; int tpLeaving = 0;
         long chE0 = 0, chT0 = 0, chX0 = 0;   // chams draw counters at the case start / mark
+        long chCC0 = 0, chR0 = 0;            // chams colour changes / material remakes at the case start / mark
         // slow walk: speed on ticks with the plan on for 10+ ticks in a row
         int slowStreak = 0, slowSpTicks = 0; float slowSpMax = 0.f;
         // movement direction vs the held keys (anti-aim sweep): ticks >= 50 u/s on the ground
@@ -139,6 +140,7 @@ namespace Tests { namespace Script {
         c.hfx0 = HitFx::g_spawned.load(); c.hfxMerged0 = HitFx::g_merged.load(); c.hfxLast = c.hfx0;
         c.penRuns0 = PenCrosshair::g_runs.load();
         c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
+        c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load();
         c.selfTp0 = Ragebot::g_selfTpWaits;
         c.spCalls0 = Tests::g_spareCalls; c.spObjs0 = Tests::g_spareObjs; c.spStale0 = Tests::g_spareStale;
         c.spStaleCalls0 = Tests::g_spareStaleCalls;
@@ -388,8 +390,36 @@ namespace Tests { namespace Script {
         return true;
     }
 
+    // chams (features/Chams.hpp): draws since the case start / mark, state now
+    inline bool MetricChams(const State& S, const std::string& m, double& v) {
+        const CaseRun& c = S.cur;
+        if (m == "chams_enemy_draws") v = Chams::g_enemyDraws.load() - c.chE0;
+        else if (m == "chams_team_draws") v = Chams::g_teamDraws.load() - c.chT0;
+        else if (m == "chams_xqz_draws") v = Chams::g_xqzDraws.load() - c.chX0;
+        else if (m == "chams_draws_frame") v = Chams::g_drawsFrame.load();
+        else if (m == "chams_hooked") v = Chams::g_installed ? 1.0 : 0.0;
+        else if (m == "chams_material_ok") v = Chams::g_matOk.load();
+        else if (m == "chams_owner_ok") v = Chams::g_ownerOk.load() ? 1.0 : 0.0;
+        else if (m == "chams_active") v = Chams::g_active.load() ? 1.0 : 0.0;
+        else if (m == "chams_entities") v = Chams::g_entities.load();
+        else if (m == "chams_enemies") v = Chams::g_enemies.load();
+        else if (m == "chams_mates") v = Chams::g_mates.load();
+        else if (m == "chams_styles_ok") { int k = 0; for (auto& s : Chams::g_styleOk) k += s.load() ? 1 : 0; v = k; }
+        else if (m == "chams_style_ok") { int s = g_cfg.chams_material; v = s >= 0 && s < Chams::StyleCount && Chams::g_styleOk[s].load() ? 1.0 : 0.0; }
+        else if (m == "chams_passes") v = Chams::g_passes.load();
+        else if (m == "chams_col_r") v = Chams::g_colShown.load() & 0xFF;
+        else if (m == "chams_col_g") v = (Chams::g_colShown.load() >> 8) & 0xFF;
+        else if (m == "chams_col_b") v = (Chams::g_colShown.load() >> 16) & 0xFF;
+        else if (m == "chams_col_a") v = (Chams::g_colShown.load() >> 24) & 0xFF;
+        else if (m == "chams_col_changes") v = Chams::g_colChanges.load() - c.chCC0;
+        else if (m == "chams_remade") v = Chams::g_remade.load() - c.chR0;
+        else return false;
+        return true;
+    }
+
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
         if (MetricArenaPool(S, m, v)) return true;
+        if (MetricChams(S, m, v)) return true;
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
         // autowall now
@@ -537,18 +567,6 @@ namespace Tests { namespace Script {
         else if (m == "tp_zoom_max") v = c.tpMax;
         else if (m == "tp_leaving") v = ThirdPerson::detail::g_leaving.load() ? 1.0 : 0.0;
         else if (m == "tp_leaving_ticks") v = c.tpLeaving;
-        // chams (features/Chams.hpp): draws since the case start / mark, state now
-        else if (m == "chams_enemy_draws") v = Chams::g_enemyDraws.load() - c.chE0;
-        else if (m == "chams_team_draws") v = Chams::g_teamDraws.load() - c.chT0;
-        else if (m == "chams_xqz_draws") v = Chams::g_xqzDraws.load() - c.chX0;
-        else if (m == "chams_draws_frame") v = Chams::g_drawsFrame.load();
-        else if (m == "chams_hooked") v = Chams::g_installed ? 1.0 : 0.0;
-        else if (m == "chams_material_ok") v = Chams::g_matOk.load();
-        else if (m == "chams_owner_ok") v = Chams::g_ownerOk.load() ? 1.0 : 0.0;
-        else if (m == "chams_active") v = Chams::g_active.load() ? 1.0 : 0.0;
-        else if (m == "chams_entities") v = Chams::g_entities.load();
-        else if (m == "chams_enemies") v = Chams::g_enemies.load();
-        else if (m == "chams_mates") v = Chams::g_mates.load();
         else goto base;
         return true;
     base:
@@ -2034,6 +2052,7 @@ namespace Tests { namespace Script {
             for (int& t : c.penTicks) t = 0;
             c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0;
             c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
+            c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load();
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);

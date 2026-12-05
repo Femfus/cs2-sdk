@@ -641,6 +641,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (no fewer than 8 segments on a tick the step pool did not cap, >= 1.5 on average, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
 | `chams.txt` | chams: hook verified and materials made; an enemy bot in front drawn with our material (no team / XQZ draws); a team mate in view not drawn with `chams_team` 0, drawn with 1; flat / shaded / glow each draw; the bot behind the thin wall (`bot_visible` 0) drawn by the XQZ pass; still drawn after `bot_kill` + respawn; nothing drawn when off | ~30 entries a frame per bot (9,400-9,600 in 1 s), the same through the wall |
 | `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
+| `chams_mats.txt` | chams materials: all 9 styles available and each draws the enemy bot; Flat paints the set colour; Pulse / Rainbow / Rim colour changes every frame when animated, stands still at speed 0 (pulse half way, rainbow grey at saturation 0 + brightness 0.5, rim = the rim colour); a new speed / scale / rim width remakes the layer materials and they still draw; Galaxy's three passes through the wall (XQZ); nothing drawn when off | ~300 colour changes a second animated |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
 
@@ -650,7 +651,7 @@ from the main menu:
 
 ```
 python tests/run.py set chams_enabled 1 && python tests/run.py set chams_xqz 1
-python tests/run.py scripts/chams_disc.txt scripts/chams.txt     # map change + disconnect + reload
+python tests/run.py scripts/chams_disc.txt scripts/chams.txt scripts/chams_mats.txt   # map change + disconnect + reload
 python tests/run.py --eject && python tests/run.py scripts/chams.txt   # unload while drawing, reinject
 ```
 

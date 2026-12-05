@@ -9,6 +9,7 @@
 #include "../features/AntiAim.hpp"
 #include "../features/Movement.hpp"
 #include "../features/Ragebot.hpp"
+#include "../features/Chams.hpp"
 #include "../config/ConfigIO.hpp"
 #include "../engine/Trace.hpp"
 #include "../input/Input.hpp"
@@ -403,9 +404,44 @@ namespace Menu {
         ImGui::Checkbox("Enable chams", &g_cfg.chams_enabled);
         ImGui::BeginDisabled(!g_cfg.chams_enabled);
         ImGui::Checkbox("Include teammates##c", &g_cfg.chams_team);
-        ImGui::SetNextItemWidth(160.f);
-        ImGui::Combo("Material##c", &g_cfg.chams_material, "Flat\0Shaded\0Glow\0");
-        ImGui::ColorEdit4("Visible##c", g_cfg.chams_col_vis, ImGuiColorEditFlags_NoInputs);
+        {
+            // style names; "(unavailable)" once materials were made and a style's did not
+            static char names[512];
+            int o = 0;
+            for (int i = 0; i < Chams::StyleCount; ++i)
+                o += sprintf_s(names + o, sizeof(names) - o - 1, "%s%s", Chams::kStyleNames[i],
+                               Chams::g_matTried && !Chams::g_styleOk[i].load() ? " (unavailable)" : "") + 1;
+            names[o] = 0;
+            ImGui::SetNextItemWidth(160.f);
+            ImGui::Combo("Material##c", &g_cfg.chams_material, names);
+        }
+        const int cm = g_cfg.chams_material;
+        const bool cmPulse = cm == Chams::Pulse, cmRainbow = cm == Chams::Rainbow;
+        const bool cmLayer = cm == Chams::Galaxy || cm == Chams::Energy, cmRim = cm == Chams::Rim || cm == Chams::Crystal;
+        if (!cmRainbow)
+            ImGui::ColorEdit4("Visible##c", g_cfg.chams_col_vis, ImGuiColorEditFlags_NoInputs);
+        if (cmPulse || cmLayer || cmRim) {
+            ImGui::SameLine(0.f, 16.f);
+            ImGui::ColorEdit4(cmPulse ? "Pulse to##c" : cmRim ? "Rim##c" : "Base##c", g_cfg.chams_col_sec, ImGuiColorEditFlags_NoInputs);
+        }
+        if (cmPulse || cmRainbow || cmLayer || cmRim) {
+            ImGui::SetNextItemWidth(200.f);
+            ImGui::SliderFloat(cmRim ? "Rim pulse##c" : "Speed##c", &g_cfg.chams_anim_speed, 0.f, 5.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+        }
+        if (cmLayer) {
+            ImGui::SetNextItemWidth(200.f);
+            ImGui::SliderFloat("Scale##c", &g_cfg.chams_anim_scale, 0.25f, 4.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+        }
+        if (cmRim) {
+            ImGui::SetNextItemWidth(200.f);
+            ImGui::SliderFloat("Rim width##c", &g_cfg.chams_rim_width, 0.5f, 8.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+        }
+        if (cmRainbow) {
+            ImGui::SetNextItemWidth(200.f);
+            ImGui::SliderFloat("Saturation##c", &g_cfg.chams_rainbow_sat, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetNextItemWidth(200.f);
+            ImGui::SliderFloat("Brightness##c", &g_cfg.chams_brightness, 0.1f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        }
         ImGui::Checkbox("Through walls##c", &g_cfg.chams_xqz);
         ImGui::SameLine(0.f, 16.f);
         ImGui::BeginDisabled(!g_cfg.chams_xqz);

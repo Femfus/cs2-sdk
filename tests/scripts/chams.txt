@@ -15,10 +15,12 @@ param min 150
 param max 1200
 param thinyaw -90.7
 map de_nuke                        # waits until the player is alive (after a disconnect the harness only loads it)
+cmd sv_cheats 1                    # spot teleports with setpos (a fresh listen server may start without cheats)
 spot nuke
 setup
 bots 1
 weapon ak47
+wait 5                             # setup's mp_warmup_start restarts the round ~4 s later (everyone back to spawn)
 
 case load hook and materials, chams on
 set chams_enabled 1

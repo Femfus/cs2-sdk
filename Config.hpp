@@ -31,10 +31,16 @@ struct Config {
     // ---- Chams (features/Chams.hpp) ----
     bool  chams_enabled     = false;
     bool  chams_xqz         = false;  // also draw through walls, in chams_col_xqz
-    int   chams_material    = 0;      // Chams::Style (0 flat, 1 shaded, 2 glow)
+    int   chams_material    = 0;      // Chams::Style (flat, shaded, glow, pulse, rainbow, galaxy, energy, rim, crystal)
     float chams_col_vis[4]  = { 0.60f, 0.25f, 1.f, 1.f };
     float chams_col_xqz[4]  = { 1.f, 0.75f, 0.20f, 1.f };
     bool  chams_team        = false;  // teammates too
+    float chams_col_sec[4]  = { 0.05f, 0.02f, 0.20f, 1.f };   // second colour: pulse target, galaxy / energy base, rim
+    float chams_anim_speed  = 1.f;    // 0..5: pulse / rainbow / rim pulse rate, galaxy / energy scroll speed
+    float chams_anim_scale  = 1.f;    // 0.25..4: galaxy / energy texture scale
+    float chams_rim_width   = 2.f;    // 0.5..8: rim / crystal fresnel width
+    float chams_rainbow_sat = 1.f;    // 0..1
+    float chams_brightness  = 1.f;    // 0.1..1: rainbow brightness
 
     // ---- Aimbot ----
     bool  aimbot_enabled    = false;

@@ -1,6 +1,7 @@
 #pragma once
 #include <Windows.h>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -19,8 +20,8 @@
 // - CAnimatableSceneObjectDesc vtable slot 1 (scenesystem.dll) draws an array of mesh draws
 //   (stride 0x70): (desc, render context, draws, count, view, layer, ...). Each draw has
 //   +0x18 the CSceneAnimatableObject it belongs to and +0x20 its CMaterial2*. The hook draws
-//   a player's entries itself: through walls first (the XQZ material, no depth test), then
-//   the visible material, each by calling the original for that one entry with the material
+//   a player's entries itself: through walls first (the style's XQZ passes, no depth test),
+//   then its visible passes (one to three materials over each other), each by calling the original for that one entry with the material
 //   and colour swapped, and puts the entry back as it was. Everything else goes through
 //   untouched, in the original order.
 // - Verified at load: the signature must match exactly once AND be that vtable's slot 1
@@ -31,17 +32,50 @@
 //   filled by tier0's exported LoadKV3 from KV3 text, turned into a CMaterial2 by
 //   CMaterialSystem2 slot 29 (CreateMaterial; must equal the signature's match). The
 //   material behind each handle must have a vtable inside materialsystem2.dll.
-// - Fail closed: anything that does not check out turns the feature off with one log line.
+// - Styles (kStyles): Flat / Shaded / Glow; Pulse and Rainbow animate the colour per frame
+//   (Present writes it, the hook paints it as the entry's vertex colour); Galaxy, Energy and
+//   Rim / Crystal add csgo_effects layers whose textures scroll and pan on the GPU at speeds
+//   written into the material (a changed speed / scale / rim width makes it again, debounced
+//   and capped). Shader research: .dev-notes/chams_materials.md.
+// - Fail closed: anything that does not check out turns the feature off with one log line;
+//   a material that does not make only takes its styles away (menu: unavailable).
 //
 // Threads: the hook runs on the game's render job threads, many at once. It reads only
 // atomics written once per frame by Frame() (Present): the player snapshot (pawn handle +
 // enemy / team), colours, materials. The hook is in InFlight (unload waits for it), and it
 // never leaves our material in a draw entry after it returns. Materials are game objects
-// that stay alive after eject (nothing of ours references them any more): see ReleaseAll.
+// that stay alive after eject (nothing of ours references them any more): see Stop.
 namespace Chams {
 
-    enum Style { Flat = 0, Shaded, Glow, StyleCount };
-    inline const char* kStyleNames[StyleCount] = { "Flat", "Shaded", "Glow" };
+    enum Style { Flat = 0, Shaded, Glow, Pulse, Rainbow, Galaxy, Energy, Rim, Crystal, StyleCount };
+    inline const char* kStyleNames[StyleCount] = { "Flat", "Shaded", "Glow", "Pulse", "Rainbow", "Galaxy", "Energy", "Rim", "Crystal" };
+
+    // Materials we make (each twice: visible + through walls). A style draws one to three
+    // of them over each other ("passes"), each in a colour picked by its role.
+    enum Mat { MFlat = 0, MShaded, MGlow, MNebula, MStars, MCaustic, MRim, MCrystal, MatCount };
+    inline const char* kMatTag[MatCount] = { "flat", "shaded", "glow", "nebula", "stars", "caustic", "rim", "crystal" };
+    enum Role : uint8_t {
+        RPrim,      // the visible / hidden colour
+        RSec,       // the secondary colour
+        RStar,      // white, the primary colour's alpha
+        RPulse,     // primary <-> secondary, a sine at the animation speed (per frame, Present)
+        RRainbow,   // hue cycling at the animation speed, saturation / brightness from the config
+        RRimPulse,  // secondary, brightness pulsing at the animation speed (steady at speed 0)
+    };
+    struct PassDef { uint8_t mat, role; };
+    constexpr int kMaxPass = 3;
+    struct StyleDef { int n; PassDef p[kMaxPass]; };
+    inline const StyleDef kStyles[StyleCount] = {
+        { 1, { { MFlat, RPrim } } },
+        { 1, { { MShaded, RPrim } } },
+        { 1, { { MGlow, RPrim } } },
+        { 1, { { MGlow, RPulse } } },
+        { 1, { { MGlow, RRainbow } } },
+        { 3, { { MFlat, RSec }, { MNebula, RPrim }, { MStars, RStar } } },     // space base, nebula, sparkles
+        { 2, { { MShaded, RSec }, { MCaustic, RPrim } } },                      // lit base, scrolling energy lines
+        { 2, { { MShaded, RPrim }, { MRim, RRimPulse } } },                     // lit body, fresnel rim
+        { 2, { { MCrystal, RPrim }, { MRim, RRimPulse } } },                    // see-through polished body, rim
+    };
 
     // ---- layout (verified at load / at runtime, see above) ----
     inline uintptr_t kStride   = 0x70;   // mesh draw entry
@@ -54,15 +88,20 @@ namespace Chams {
     inline bool g_ok        = false;     // hook + functions resolved
     inline bool g_installed = false;
     inline bool g_matTried  = false;
-    inline std::atomic<int>  g_matOk{ 0 };      // 1 all materials made, -1 failed, 0 not yet
+    inline std::atomic<int>  g_matOk{ 0 };      // 1 materials made (at least Flat), -1 failed, 0 not yet
     inline std::atomic<bool> g_active{ false }; // the hook draws (config on, materials ok)
     inline std::atomic<bool> g_ownerOk{ false };
+    inline std::atomic<bool> g_styleOk[StyleCount] = {};   // every material of the style made (menu: "unavailable")
 
     // counters (tests / debug): entries we drew, by kind; xqz passes
     inline std::atomic<long> g_enemyDraws{ 0 }, g_teamDraws{ 0 }, g_xqzDraws{ 0 }, g_calls{ 0 };
     inline std::atomic<long> g_drawsFrame{ 0 };   // entries drawn during the last frame
     inline std::atomic<int>  g_entities{ 0 };     // players in the snapshot
     inline std::atomic<int>  g_enemies{ 0 }, g_mates{ 0 };
+    inline std::atomic<uint32_t> g_colShown{ 0 };   // the style's main visible colour this frame (animated or not)
+    inline std::atomic<long> g_colChanges{ 0 };     // frames where g_colShown changed
+    inline std::atomic<long> g_remade{ 0 };         // materials made again for new baked settings (speed, scale, rim width)
+    inline std::atomic<int>  g_passes{ 0 };         // passes the current style draws
 
     namespace detail {
         using tDrawArray = void(__fastcall*)(void*, void*, uint8_t*, int, void*, void*, void*, void*);
@@ -78,18 +117,31 @@ namespace Chams {
         inline void*      g_matSys   = nullptr;
         inline Pattern::Range g_scene{}, g_matImg{};
 
-        // [style][0 vis, 1 xqz]: the resource binding (CStrongHandle) and the CMaterial2 behind it
-        inline void* g_bind[StyleCount][2] = {};
-        inline std::atomic<uintptr_t> g_mat[StyleCount][2] = {};
+        // [material][0 vis, 1 xqz]: the resource binding (CStrongHandle) and the CMaterial2 behind
+        // it (render thread only: Present); the hook reads the published passes below
+        inline void*     g_bind[MatCount][2] = {};
+        inline uintptr_t g_mat[MatCount][2]  = {};
+        inline bool      g_mOk[MatCount]     = {};
+        inline int       g_mKey[MatCount]    = {};   // the baked settings it was made with (BakedKey)
+
+        // the passes the hook draws this frame: material + colour, [pass][0 vis, 1 xqz]
+        inline std::atomic<uintptr_t> g_passMat[kMaxPass][2] = {};
+        inline std::atomic<uint32_t>  g_passCol[kMaxPass][2] = {};
+        inline std::atomic<int>       g_passN{ 0 };
 
         // snapshot for the render threads: (pawn handle << 8) | kind (1 enemy, 2 team)
         constexpr int kSnap = 64;
         inline std::atomic<uint64_t> g_snap[kSnap] = {};
         inline std::atomic<int>      g_snapN{ 0 };
-        inline std::atomic<uint32_t> g_colVis{ 0xFFFFFFFF }, g_colXqz{ 0xFFFFFFFF };
-        inline std::atomic<int>      g_style{ 0 };
         inline std::atomic<bool>     g_xqz{ false };
         inline long g_lastTotal = 0;
+
+        // animation clock (Present), material remakes waiting for a setting to settle
+        inline LARGE_INTEGER g_qpf{}, g_qp0{};
+        inline int    g_pendKey[MatCount] = {};
+        inline double g_pendT[MatCount]   = {};
+        constexpr int    kMaxRemade  = 64;     // per injection (every remake leaks one material pair, see Stop)
+        constexpr double kSettle     = 0.4;    // s a baked setting must stay put before the material is made again
 
         // owner offset check: a draw whose handle at kOwner is a player pawn's
         inline std::atomic<int> g_probeLeft{ 0 };
@@ -193,12 +245,16 @@ namespace Chams {
                 g_snapN.load(std::memory_order_relaxed) == 0)
                 return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);
             g_calls.fetch_add(1, std::memory_order_relaxed);
-            int style = g_style.load(std::memory_order_relaxed);
-            uintptr_t mVis = g_mat[style][0].load(std::memory_order_relaxed);
-            uintptr_t mXqz = g_mat[style][1].load(std::memory_order_relaxed);
+            int np = g_passN.load(std::memory_order_acquire);
+            if (np <= 0 || np > kMaxPass) return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);
+            uintptr_t mat[kMaxPass][2]; uint32_t col[kMaxPass][2];
             bool xqz = g_xqz.load(std::memory_order_relaxed);
-            if (!mVis || (xqz && !mXqz)) return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);
-            uint32_t cVis = g_colVis.load(std::memory_order_relaxed), cXqz = g_colXqz.load(std::memory_order_relaxed);
+            for (int p = 0; p < np; ++p)
+                for (int z = 0; z < 2; ++z) {
+                    mat[p][z] = g_passMat[p][z].load(std::memory_order_relaxed);
+                    col[p][z] = g_passCol[p][z].load(std::memory_order_relaxed);
+                    if (!mat[p][z] && (z == 0 || xqz)) return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);
+                }
 
             int start = 0;
             for (int i = 0; i < n; ++i) {
@@ -208,8 +264,11 @@ namespace Chams {
                 if (!kind) continue;
                 g_ownerOk.store(true, std::memory_order_relaxed);
                 if (i > start) oDrawArray(desc, ctx, arr + (size_t)start * kStride, i - start, view, layer, a7, a8);
-                if (xqz) { DrawWith(desc, ctx, e, view, layer, a7, a8, mXqz, cXqz); g_xqzDraws.fetch_add(1, std::memory_order_relaxed); }
-                DrawWith(desc, ctx, e, view, layer, a7, a8, mVis, cVis);
+                if (xqz) {
+                    for (int p = 0; p < np; ++p) DrawWith(desc, ctx, e, view, layer, a7, a8, mat[p][1], col[p][1]);
+                    g_xqzDraws.fetch_add(1, std::memory_order_relaxed);
+                }
+                for (int p = 0; p < np; ++p) DrawWith(desc, ctx, e, view, layer, a7, a8, mat[p][0], col[p][0]);
                 (kind == 1 ? g_enemyDraws : g_teamDraws).fetch_add(1, std::memory_order_relaxed);
                 start = i + 1;
             }
@@ -218,41 +277,121 @@ namespace Chams {
 
         // ---- materials ----
         // Every material paints the entry's colour as vertex colour; the XQZ copies draw
-        // without the depth test (through walls).
+        // without the depth test (through walls). The animated ones scroll / pan their textures
+        // on the GPU (shader time), at speeds written into the material: a new speed / scale /
+        // rim width means a new material (Remake). Research: .dev-notes/chams_materials.md.
         inline const char* kHeader =
             "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:generic:version{7412167c-06e9-4698-aff2-e63eb59037e7} -->\n";
-        inline const char* kBody[StyleCount] = {
+#define CHAMS_TEX(p) "resource:\"" p "\""
+#define CHAMS_WHITE  CHAMS_TEX("materials/default/default_mask_tga_fde710a5.vtex")
+        inline const char* kTexWhite   = CHAMS_WHITE;
+        inline const char* kTexNoise   = CHAMS_TEX("materials/effects/noise_fractal_001_mask_psd_88aff3b4.vtex");
+        inline const char* kTexWorley  = CHAMS_TEX("materials/dev/noise/worley_perlin_z0000_tga_37c9ebc1.vtex");
+        inline const char* kTexCaustic = CHAMS_TEX("materials/de_nuke/hr_nuke/caustics/caustics_004_color_mks_25af7814.vtex");
+        inline const char* kTexSparkle = CHAMS_TEX("items/assets/paintkits/set_graphic_design/cu_glitter_deagle_sfx_mask_psd_c2e679f0.vtex");
+        inline const char* kBase[3] = {
             // Flat: unlit, one colour
             "  shader = \"csgo_unlitgeneric.vfx\"\n"
             "  F_PAINT_VERTEX_COLORS = 1\n  F_TRANSLUCENT = 1\n  F_BLEND_MODE = 1\n"
             "  g_vColorTint = [1.0, 1.0, 1.0, 1.0]\n"
-            "  TextureAmbientOcclusion = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n"
-            "  g_tAmbientOcclusion = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n"
-            "  g_tColor = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n"
-            "  g_tNormal = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n"
-            "  g_tTintMask = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n",
+            "  TextureAmbientOcclusion = " CHAMS_WHITE "\n"
+            "  g_tAmbientOcclusion = " CHAMS_WHITE "\n"
+            "  g_tColor = " CHAMS_WHITE "\n"
+            "  g_tNormal = " CHAMS_WHITE "\n"
+            "  g_tTintMask = " CHAMS_WHITE "\n",
             // Shaded: lit by the scene (shape and shadows visible), coloured
             "  shader = \"csgo_complex.vfx\"\n"
             "  F_PAINT_VERTEX_COLORS = 1\n  F_TRANSLUCENT = 1\n"
             "  g_vColorTint = [1.0, 1.0, 1.0, 1.0]\n"
             "  g_flMetalness = 0.000\n  g_flRoughness = 0.6\n"
             "  TextureRoughness = [0.6, 0.6, 0.6, 0.0]\n"
-            "  g_tColor = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n"
-            "  g_tNormal = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n"
-            "  g_tAmbientOcclusion = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n"
-            "  g_tTintMask = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n",
+            "  g_tColor = " CHAMS_WHITE "\n"
+            "  g_tNormal = " CHAMS_WHITE "\n"
+            "  g_tAmbientOcclusion = " CHAMS_WHITE "\n"
+            "  g_tTintMask = " CHAMS_WHITE "\n",
             // Glow: self-illuminated, bright
             "  shader = \"csgo_complex.vfx\"\n"
             "  F_SELF_ILLUM = 1\n  F_PAINT_VERTEX_COLORS = 1\n  F_TRANSLUCENT = 1\n"
             "  g_vColorTint = [1.0, 1.0, 1.0, 1.0]\n"
             "  g_flSelfIllumScale = [3.0, 3.0, 3.0, 3.0]\n  g_flSelfIllumBrightness = [3.0, 3.0, 3.0, 3.0]\n"
             "  g_vSelfIllumTint = [10.0, 10.0, 10.0, 10.0]\n"
-            "  g_tColor = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n"
-            "  g_tNormal = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n"
-            "  g_tAmbientOcclusion = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n"
-            "  g_tSelfIllumMask = resource:\"materials/default/default_mask_tga_fde710a5.vtex\"\n",
+            "  g_tColor = " CHAMS_WHITE "\n"
+            "  g_tNormal = " CHAMS_WHITE "\n"
+            "  g_tAmbientOcclusion = " CHAMS_WHITE "\n"
+            "  g_tSelfIllumMask = " CHAMS_WHITE "\n",
         };
+        // csgo_effects, additive: colour = g_tColor (scrolled) * vertex colour * boost, opacity =
+        // alpha * the three masks (each panned) * fresnel. %s colour, %s mask 1, then the numbers.
+        inline const char* kFx =
+            "  shader = \"csgo_effects.vfx\"\n"
+            "  F_ADDITIVE_BLEND = 1\n  F_PAINT_VERTEX_COLORS = 1\n"
+            "  g_vColorTint = [1.0, 1.0, 1.0, 1.0]\n"
+            "  g_flColorBoost = %.3f\n  g_flOpacityScale = 1.0\n"
+            "  g_tColor = %s\n"
+            "  g_vTexCoordScrollSpeed = [%.4f, %.4f]\n"
+            "  g_vTexCoordScale = [%.3f, %.3f]\n"
+            "  g_vTexCoordXform0 = [%.3f, 0.0, 0.0, 0.0]\n  g_vTexCoordXform1 = [0.0, %.3f, 0.0, 0.0]\n"
+            "  g_tMask1 = %s\n  g_vMask1Scale = [%.3f, %.3f]\n  g_vMask1PanSpeed = [%.4f, %.4f]\n"
+            "  g_tMask2 = " CHAMS_WHITE "\n  g_vMask2Scale = [1.0, 1.0]\n  g_vMask2PanSpeed = [0.0, 0.0]\n"
+            "  g_tMask3 = " CHAMS_WHITE "\n  g_vMask3Scale = [1.0, 1.0]\n  g_vMask3PanSpeed = [0.0, 0.0]\n"
+            "  g_flFresnelExponent = %.3f\n  g_flFresnelFalloff = 1.0\n  g_flFresnelMin = %.3f\n  g_flFresnelMax = %.3f\n"
+            "  g_flFadeDistance = 1.0\n  g_flFadeFalloff = 1.0\n  g_flFadeMin = 1.0\n  g_flFadeMax = 1.0\n"
+            "  g_tTintMask = " CHAMS_WHITE "\n";
+        // Crystal: polished, see-through (the colour's alpha), reflects the scene's cubemaps
+        inline const char* kCrystal =
+            "  shader = \"csgo_complex.vfx\"\n"
+            "  F_PAINT_VERTEX_COLORS = 1\n  F_TRANSLUCENT = 1\n"
+            "  g_vColorTint = [1.0, 1.0, 1.0, 1.0]\n"
+            "  g_flMetalness = 0.6\n  g_flRoughness = 0.05\n"
+            "  TextureRoughness = [0.05, 0.05, 0.05, 0.0]\n"
+            "  g_tColor = " CHAMS_WHITE "\n"
+            "  g_tNormal = " CHAMS_WHITE "\n"
+            "  g_tAmbientOcclusion = " CHAMS_WHITE "\n"
+            "  g_tTintMask = " CHAMS_WHITE "\n";
+#undef CHAMS_WHITE
+#undef CHAMS_TEX
         inline const char* kXqz = "  F_DISABLE_Z_BUFFERING = 1\n  F_IGNOREZ = 1\n  F_DISABLE_Z_WRITE = 1\n";
+
+        // The settings written into a material, rounded (speed / scale to 0.05, rim width to 0.1):
+        // equal keys = the same material. 0 for the ones with nothing baked.
+        inline int BakedKey(int m, const Config& c) {
+            auto q = [](float v, float step) { return (int)(v / step + 0.5f); };
+            switch (m) {
+            case MNebula: case MStars: case MCaustic: return 1 + q(c.chams_anim_speed, 0.05f) * 1000 + q(c.chams_anim_scale, 0.05f);
+            case MRim: return 1 + q(c.chams_rim_width, 0.1f);
+            default: return 0;
+            }
+        }
+
+        // KV3 text of material m from its key's settings
+        inline void BuildText(int m, int z, const Config& c, char* out, size_t outN) {
+            char body[3072];
+            float sp = (int)(c.chams_anim_speed / 0.05f + 0.5f) * 0.05f;
+            float sc = (int)(c.chams_anim_scale / 0.05f + 0.5f) * 0.05f;
+            float rw = (int)(c.chams_rim_width / 0.1f + 0.5f) * 0.1f;
+            switch (m) {
+            case MFlat: case MShaded: case MGlow: strcpy_s(body, kBase[m]); break;
+            case MNebula:   // fractal noise drifting one way, cellular noise mask the other: slow swirling clouds
+                sprintf_s(body, kFx, 2.5, kTexNoise, 0.03 * sp, 0.05 * sp, 1.5 * sc, 1.5 * sc, 1.5 * sc, 1.5 * sc,
+                          kTexWorley, 0.8 * sc, 0.8 * sc, -0.04 * sp, 0.02 * sp, 0.001, 1.0, 1.0);
+                break;
+            case MStars:    // sparkle mask, fine scale, drifting; a noise mask panning over it makes them twinkle
+                sprintf_s(body, kFx, 4.0, kTexSparkle, 0.01 * sp, -0.015 * sp, 4.0 * sc, 4.0 * sc, 4.0 * sc, 4.0 * sc,
+                          kTexNoise, 2.0 * sc, 2.0 * sc, 0.12 * sp, 0.09 * sp, 0.001, 1.0, 1.0);
+                break;
+            case MCaustic:  // caustic lines scrolling up, a noise mask panning sideways
+                sprintf_s(body, kFx, 3.0, kTexCaustic, 0.0, 0.15 * sp, 2.0 * sc, 2.0 * sc, 2.0 * sc, 2.0 * sc,
+                          kTexNoise, 1.0 * sc, 1.0 * sc, 0.06 * sp, 0.0, 0.001, 1.0, 1.0);
+                break;
+            case MRim:      // fresnel: bright at the silhouette (min 1), nothing facing us (max 0)
+                sprintf_s(body, kFx, 2.0, kTexWhite, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                          kTexWhite, 1.0, 1.0, 0.0, 0.0, (double)rw, 1.0, 0.0);
+                break;
+            case MCrystal: strcpy_s(body, kCrystal); break;
+            default: body[0] = 0;
+            }
+            sprintf_s(out, outN, "%s{\n%s%s}\n", kHeader, body, z ? kXqz : "");
+        }
 
         // SEH frame of its own: no C++ objects with destructors in here
         inline uintptr_t CreateOne(const char* name, const char* text, void** bindOut, char* err, size_t errN) {
@@ -280,6 +419,41 @@ namespace Chams {
             uintptr_t vt  = mat ? Read<uintptr_t>(mat) : 0;
             if (!mat || !In(g_matImg, vt)) { sprintf_s(err, errN, "no material behind the handle (bind=%p mat=%p)", bind, (void*)mat); return 0; }
             return mat;
+        }
+
+        // Material m (both copies) from the config's baked settings. On success the new pair
+        // replaces the old one (the old one is left alive: a render thread may still be drawing
+        // with it). One log line on failure; the old pair, if any, stays in use.
+        inline unsigned g_tag = 0;
+        inline int g_serial = 0;
+        inline bool MakeMat(int m, const Config& c) {
+            void* bind[2] = {}; uintptr_t mat[2] = {};
+            int serial = g_serial++;
+            for (int z = 0; z < 2; ++z) {
+                char name[112], text[4096], err[192];
+                sprintf_s(name, "materials/dev/molly_chams_%s_%s_%06x_%d.vmat", kMatTag[m], z ? "xqz" : "vis", g_tag, serial);
+                BuildText(m, z, c, text, sizeof(text));
+                mat[z] = CreateOne(name, text, &bind[z], err, sizeof(err));
+                if (!mat[z]) { Log::Warn("[chams] material %s: %s", name, err); return false; }
+            }
+            for (int z = 0; z < 2; ++z) { g_bind[m][z] = bind[z]; g_mat[m][z] = mat[z]; }
+            g_mOk[m] = true;
+            g_mKey[m] = BakedKey(m, c);
+            g_pendKey[m] = g_mKey[m];
+            return true;
+        }
+
+        inline double Now() {
+            LARGE_INTEGER t; QueryPerformanceCounter(&t);
+            return g_qpf.QuadPart ? (double)(t.QuadPart - g_qp0.QuadPart) / (double)g_qpf.QuadPart : 0.0;
+        }
+
+        inline void Hsv(float h, float s, float v, float out[3]) {
+            h -= floorf(h); h *= 6.f;
+            int i = (int)h; float f = h - i;
+            float p = v * (1.f - s), q = v * (1.f - s * f), t = v * (1.f - s * (1.f - f));
+            float r[6][3] = { { v, t, p }, { q, v, p }, { p, v, t }, { p, q, v }, { t, p, v }, { v, p, q } };
+            for (int k = 0; k < 3; ++k) out[k] = r[i % 6][k];
         }
     }
 
@@ -333,34 +507,58 @@ namespace Chams {
         return true;
     }
 
-    // Render thread (Present), once, the first time chams are switched on.
+    // Render thread (Present), once, the first time chams are switched on. Each material on
+    // its own: one that does not make leaves its styles unavailable (one log line each).
     inline bool CreateMaterials() {
         using namespace detail;
         g_matTried = true;
-        unsigned tag = (unsigned)(GetTickCount64() & 0xFFFFFF);   // a new name per injection
-        static const char* kStyleTag[StyleCount] = { "flat", "shaded", "glow" };
-        for (int s = 0; s < StyleCount; ++s)
-            for (int z = 0; z < 2; ++z) {
-                char name[96], text[2048], err[192];
-                sprintf_s(name, "materials/dev/molly_chams_%s_%s_%06x.vmat", kStyleTag[s], z ? "xqz" : "vis", tag);
-                sprintf_s(text, "%s{\n%s%s}\n", kHeader, kBody[s], z ? kXqz : "");
-                uintptr_t m = CreateOne(name, text, &g_bind[s][z], err, sizeof(err));
-                if (!m) {
-                    Log::Warn("[chams] material %s: %s: chams off", name, err);
-                    g_matOk = -1;
-                    return false;
-                }
-                g_mat[s][z].store(m, std::memory_order_release);
-            }
+        g_tag = (unsigned)(GetTickCount64() & 0xFFFFFF);   // a new name per injection
+        QueryPerformanceFrequency(&g_qpf); QueryPerformanceCounter(&g_qp0);
+        int made = 0;
+        for (int m = 0; m < MatCount; ++m) made += MakeMat(m, g_cfg) ? 1 : 0;
+        int styles = 0;
+        for (int s = 0; s < StyleCount; ++s) {
+            bool ok = true;
+            for (int p = 0; p < kStyles[s].n; ++p) ok = ok && g_mOk[kStyles[s].p[p].mat];
+            g_styleOk[s] = ok;
+            if (ok) ++styles; else Log::Warn("[chams] style %s unavailable (a material did not make)", kStyleNames[s]);
+        }
+        if (!g_mOk[MFlat]) { Log::Warn("[chams] the base material did not make: chams off"); g_matOk = -1; return false; }
         g_matOk = 1;
-        Log::Ok("[chams] %d materials created (%s / %s / %s, visible + through walls)", StyleCount * 2,
-                kStyleNames[0], kStyleNames[1], kStyleNames[2]);
+        Log::Ok("[chams] %d/%d materials created (visible + through walls), %d/%d styles available", made, MatCount, styles, StyleCount);
         return true;
     }
 
     inline uint32_t Pack(const float c[4]) {
         auto b = [](float v) { return (uint32_t)((v < 0.f ? 0.f : v > 1.f ? 1.f : v) * 255.f + 0.5f); };
         return b(c[0]) | (b(c[1]) << 8) | (b(c[2]) << 16) | (b(c[3]) << 24);
+    }
+
+    // The colour of a pass with this role at time t; base = the visible or the hidden colour.
+    inline uint32_t RoleColor(int role, const float base[4], double t) {
+        const Config& c = g_cfg;
+        float o[4] = { base[0], base[1], base[2], base[3] };
+        double ph = t * c.chams_anim_speed;
+        switch (role) {
+        case RSec: for (int k = 0; k < 4; ++k) o[k] = c.chams_col_sec[k]; break;
+        case RStar: o[0] = o[1] = o[2] = 1.f; break;
+        case RPulse: {                       // speed = pulses per second
+            float w = 0.5f + 0.5f * (float)sin(ph * 6.283185307);
+            for (int k = 0; k < 4; ++k) o[k] = base[k] + (c.chams_col_sec[k] - base[k]) * w;
+            break;
+        }
+        case RRainbow:                       // speed 1 = one trip round the colour wheel in 4 s
+            detail::Hsv((float)fmod(ph * 0.25, 1.0), c.chams_rainbow_sat, c.chams_brightness, o);
+            break;
+        case RRimPulse: {
+            float w = c.chams_anim_speed > 0.f ? 0.3f + 0.7f * (0.5f + 0.5f * (float)sin(ph * 6.283185307)) : 1.f;
+            for (int k = 0; k < 3; ++k) o[k] = c.chams_col_sec[k] * w;
+            o[3] = c.chams_col_sec[3];
+            break;
+        }
+        default: break;
+        }
+        return Pack(o);
     }
 
     // Present, after EntityCache::Update: the snapshot and settings the hook reads.
@@ -374,16 +572,42 @@ namespace Chams {
         if (!g_matTried) CreateMaterials();
         if (g_matOk.load() != 1) { g_active = false; return; }
 
-        // the material behind each handle (a reload may move it); a bad one switches chams off
-        for (int s = 0; s < StyleCount; ++s)
+        // the material behind each handle (a reload may move it); a bad one makes its styles unavailable
+        for (int m = 0; m < MatCount; ++m) {
+            if (!g_mOk[m]) continue;
             for (int z = 0; z < 2; ++z) {
-                uintptr_t m = Read<uintptr_t>((uintptr_t)g_bind[s][z]);
-                if (!m || !In(g_matImg, Read<uintptr_t>(m))) {
-                    Log::Warn("[chams] material %d/%d no longer valid: chams off", s, z);
-                    g_matOk = -1; g_active = false; return;
+                uintptr_t p = Read<uintptr_t>((uintptr_t)g_bind[m][z]);
+                if (!p || !In(g_matImg, Read<uintptr_t>(p))) {
+                    Log::Warn("[chams] material %s/%d no longer valid: its styles off", kMatTag[m], z);
+                    g_mOk[m] = false;
+                    for (int s = 0; s < StyleCount; ++s)
+                        for (int q = 0; q < kStyles[s].n; ++q) if (kStyles[s].p[q].mat == m) g_styleOk[s] = false;
+                    break;
                 }
-                g_mat[s][z].store(m, std::memory_order_relaxed);
+                g_mat[m][z] = p;
             }
+        }
+        if (!g_mOk[MFlat]) { g_matOk = -1; g_active = false; return; }
+
+        int st = g_cfg.chams_material;
+        st = st < 0 ? 0 : st >= StyleCount ? StyleCount - 1 : st;
+        const StyleDef& sd = kStyles[st];
+        double now = Now();
+
+        // a baked setting of the style's materials changed: made again once it stays put
+        static bool s_capLogged = false;
+        for (int p = 0; p < sd.n; ++p) {
+            int m = sd.p[p].mat, key = BakedKey(m, g_cfg);
+            if (!g_mOk[m] || key == g_mKey[m]) { g_pendKey[m] = g_mKey[m]; continue; }
+            if (key != g_pendKey[m]) { g_pendKey[m] = key; g_pendT[m] = now; continue; }
+            if (now - g_pendT[m] < kSettle) continue;
+            if (g_remade.load() >= kMaxRemade) {
+                if (!s_capLogged) { Log::Warn("[chams] %d material remakes this injection: new speed / scale / rim width apply after a reinject", kMaxRemade); s_capLogged = true; }
+                continue;
+            }
+            if (MakeMat(m, g_cfg)) g_remade.fetch_add(1);
+            else g_mKey[m] = g_pendKey[m] = key;   // keep the old material, don't retry this key
+        }
 
         int n = 0, en = 0, tm = 0;
         if (local_pawn) {
@@ -398,16 +622,29 @@ namespace Chams {
         }
         g_snapN.store(n, std::memory_order_release);
         g_entities = n; g_enemies = en; g_mates = tm;
-        int st = g_cfg.chams_material;
-        g_style  = st < 0 ? 0 : st >= StyleCount ? StyleCount - 1 : st;
-        g_xqz    = g_cfg.chams_xqz;
-        g_colVis = Pack(g_cfg.chams_col_vis);
-        g_colXqz = Pack(g_cfg.chams_col_xqz);
+        g_xqz = g_cfg.chams_xqz;
+
+        // the passes: materials first, then the count (the hook never sees a pass without one)
+        if (!g_styleOk[st].load()) { g_passN.store(0, std::memory_order_release); g_passes = 0; g_active = false; return; }
+        uint32_t shown = 0; bool shownSet = false;
+        for (int p = 0; p < sd.n; ++p) {
+            int role = sd.p[p].role;
+            for (int z = 0; z < 2; ++z) {
+                g_passMat[p][z].store(g_mat[sd.p[p].mat][z], std::memory_order_relaxed);
+                g_passCol[p][z].store(RoleColor(role, z ? g_cfg.chams_col_xqz : g_cfg.chams_col_vis, now), std::memory_order_relaxed);
+            }
+            bool anim = role == RPulse || role == RRainbow || role == RRimPulse;
+            if (anim || (!shownSet && role == RPrim)) { shown = g_passCol[p][0].load(std::memory_order_relaxed); shownSet = true; }
+        }
+        g_passN.store(sd.n, std::memory_order_release);
+        g_passes = sd.n;
+        if (g_colShown.exchange(shown) != shown) g_colChanges.fetch_add(1);
         g_active.store(true, std::memory_order_release);
     }
 
     // Unload (render thread teardown): the hook passes everything through from now on.
     // The materials stay: they are the game's objects, referenced by nothing of ours once
     // the hook is out; dropping the handles is left to the resource system (see report).
-    inline void Stop() { g_active = false; detail::g_snapN = 0; }
+    // Every injection makes MatCount pairs, plus one pair per remake (at most kMaxRemade).
+    inline void Stop() { g_active = false; detail::g_snapN = 0; detail::g_passN = 0; }
 }

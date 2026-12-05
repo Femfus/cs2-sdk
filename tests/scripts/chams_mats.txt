@@ -1,0 +1,168 @@
+# Chams materials (features/Chams.hpp): every style makes and draws, the animated ones change
+# over time, and their settings reach what is drawn. Checked from the chams counters and the
+# style's main visible colour this frame (chams_col_r/g/b/a, 0..255; chams_col_changes: frames
+# where it changed since the mark) and material remakes (chams_remade, since the mark).
+#   load:     every material made: 9 styles available
+#   styles:   each style draws the visible enemy bot (draws > 0, its passes published)
+#   colour:   Flat paints the visible colour as set
+#   pulse:    the colour changes every frame at speed 1, stands still at speed 0 (then half
+#             way between the two colours: sin(0) = 0)
+#   rainbow:  the colour changes at speed 1; saturation 0 + brightness 0.5 = grey 128
+#   rim:      the rim colour pulses at speed 2; steady at speed 0 = the rim colour
+#   remake:   a new speed / scale / rim width makes the layer materials again; they still draw
+#   wall:     through walls with a three-pass style: the XQZ passes draw
+#   off:      chams off: nothing drawn
+# Run: python tests/run.py scripts/chams_mats.txt [dist=800 min=150 max=1200 thinyaw=-90.7]
+param dist 800
+param min 150
+param max 1200
+param thinyaw -90.7
+map de_nuke
+cmd sv_cheats 1                    # spot teleports with setpos (a fresh listen server may start without cheats)
+spot nuke
+setup
+bots 1
+weapon ak47
+wait 5                             # setup's mp_warmup_start restarts the round ~4 s later (everyone back to spawn)
+
+case load every chams material made
+set chams_enabled 1
+set chams_xqz 0
+set chams_team 0
+set chams_material 0
+set chams_anim_speed 1
+set chams_anim_scale 1
+set chams_rim_width 2
+wait 0.5
+expect chams_hooked == 1
+expect chams_material_ok == 1
+expect chams_active == 1
+expect chams_styles_ok == 9
+
+case styles each of the 9 styles draws the visible enemy bot
+for m 0 1 2 3 4 5 6 7 8
+  place bot $dist                  # again each time: a round restart can move us back to spawn
+  set chams_material $m
+  wait 0.3
+  mark
+  wait 0.5
+  expect chams_style_ok == 1
+  expect chams_active == 1
+  expect chams_passes >= 1
+  expect chams_enemy_draws > 0
+end
+
+case colour Flat paints the visible colour as set
+set chams_material 0
+set chams_col_vis 0,1,0,0.5
+wait 0.3
+expect chams_col_r == 0
+expect chams_col_g == 255
+expect chams_col_b == 0
+expect chams_col_a == 128
+set chams_col_vis 0.6,0.25,1,1
+
+case pulse colour animates at speed 1, still at speed 0 (half way between the colours)
+set chams_material 3
+set chams_anim_speed 1
+place bot $dist
+wait 0.3
+mark
+wait 1
+expect chams_col_changes >= 20
+expect chams_enemy_draws > 0
+set chams_col_vis 1,0,0,1
+set chams_col_sec 0,0,1,1
+set chams_anim_speed 0
+wait 0.3
+mark
+wait 0.5
+expect chams_col_changes == 0
+expect chams_col_r == 128
+expect chams_col_g == 0
+expect chams_col_b == 128
+
+case rainbow hue cycles at speed 1; saturation 0 + brightness 0.5 = grey
+set chams_material 4
+set chams_anim_speed 1
+place bot $dist
+wait 0.3
+mark
+wait 1
+expect chams_col_changes >= 20
+expect chams_enemy_draws > 0
+set chams_rainbow_sat 0
+set chams_brightness 0.5
+wait 0.3
+expect chams_col_r == 128
+expect chams_col_g == 128
+expect chams_col_b == 128
+set chams_rainbow_sat 1
+set chams_brightness 1
+
+case rim the rim colour pulses at speed 2, steady at speed 0
+set chams_material 7
+set chams_anim_speed 2
+wait 0.3
+mark
+wait 1
+expect chams_col_changes >= 20
+expect chams_passes == 2
+set chams_col_sec 0,1,1,1
+set chams_anim_speed 0
+wait 0.3
+mark
+wait 0.5
+expect chams_col_changes == 0
+expect chams_col_r == 0
+expect chams_col_g == 255
+expect chams_col_b == 255
+
+case remake new speed / scale / rim width: the layer materials are made again and still draw
+set chams_material 5
+set chams_anim_speed 1
+wait 1
+mark
+set chams_anim_speed 2.5
+wait 1.2
+expect chams_remade >= 2
+expect chams_style_ok == 1
+expect chams_passes == 3
+set chams_material 6
+mark
+set chams_anim_scale 2
+wait 1.2
+expect chams_remade >= 1
+expect chams_style_ok == 1
+set chams_material 7
+mark
+set chams_rim_width 5
+wait 1.2
+expect chams_remade >= 1
+expect chams_style_ok == 1
+place bot $dist
+mark
+wait 0.5
+expect chams_enemy_draws > 0
+
+case wall the bot behind the thin wall, Galaxy (3 passes) through walls: the XQZ passes draw
+set chams_material 5
+set chams_xqz 1
+wallspot thin $min $max $thinyaw
+place bot wall
+aim bot chest
+wait 0.4
+mark
+wait 1
+expect bot_visible == 0
+expect chams_enemy_draws > 0
+expect chams_xqz_draws > 0
+
+case off chams off: nothing drawn
+set chams_enabled 0
+wait 0.3
+mark
+wait 1
+expect chams_active == 0
+expect chams_enemy_draws == 0
+expect chams_xqz_draws == 0
