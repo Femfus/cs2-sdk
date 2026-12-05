@@ -533,9 +533,9 @@ namespace Tests {
                   "(one a tick) avg/max; aw = autowall calls; f>p = ticks from the target found to the press avg/max; "
                   "kept = presses the ragebot kept on a tick it was turned off)",
                   ShotLog::g_hitsBySignal[0], ShotLog::g_hitsBySignal[1], ShotLog::kHeadDrop);
-            // nofire ceiling: quick 5 % (the press-tick release fixed), the full run 25 %; nofire_max=X
-            float nofireMax = r.ParamF("nofire_max", quick ? 5.f : 25.f);
-            float decCap = r.ParamF("dec_cap", 150.f);   // us per decision, average over the case
+            // nofire ceiling 3 % (measured 0 after the press-tick release fix; before: 1 a case = 5-14 %); nofire_max=X
+            float nofireMax = r.ParamF("nofire_max", 3.f);
+            float decCap = r.ParamF("dec_cap", 75.f);    // us per decision, average over the case (measured 24-32)
             for (size_t k = 0; k < st->results.size(); ++k) {
                 const auto& x = st->results[k];
                 const RageCase& c = *st->cases[k];

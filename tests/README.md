@@ -183,8 +183,8 @@ Parameters: `cases=ak300,ak800,...` (default all but `ssg1500`), `shots=N` (all 
 (default 1 = head), `multipoint=1`, `spot=nuke|here`, `verbose=1` (one line per shot),
 `timescale=X` (default 1; **2 broke the hit rate**: client prediction and the server
 disagree, so don't use it for measurements), `nofire_max=X` (% of presses that may not fire:
-default 5 for `rage_quick`, 25 for `rage`), `dec_cap=X` (us per decision, average, default
-150), `offpress=1` (the ragebot is turned off on every press tick and back on the next: it
+default 3; measured 0, the old press-tick release gave 1 a case), `dec_cap=X` (us per decision,
+average, default 75; measured 24-32), `offpress=1` (the ragebot is turned off on every press tick and back on the next: it
 must keep those presses itself; checks `kept` >= 1), `cfg.dbg.hc_verify=1` (every hit chance
 computed in 2D and 3D: the largest difference <= 2 points; the cost check is skipped then).
 
@@ -237,7 +237,7 @@ be told apart exactly.
 
 ### Thresholds
 
-Checks per case: all shots fired and resolved; at most 25 % of presses did not fire;
+Checks per case: all shots fired and resolved; at most 3 % of presses did not fire;
 press-to-hit latency <= 8 ticks (or the hit pairing above can't be trusted); the camera
 moved < 0.05 deg during the case (the ragebot aims silently: only the sent command); and,
 with `rcs=1`:
