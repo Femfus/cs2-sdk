@@ -4,8 +4,6 @@
 #include "../Config.hpp"
 #include "../memory/Memory.hpp"
 #include "../offsets/offsets.hpp"
-#include "../offsets/Runtime.hpp"
-#include "../interfaces/CUserCMD.hpp"
 #include "EntityList.hpp"
 #include "Skeleton.hpp"
 #include "EntityCache.hpp"

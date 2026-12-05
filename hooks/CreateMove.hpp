@@ -6,7 +6,6 @@
 #include "../debug/Profile.hpp"
 #include "../memory/Pattern.hpp"
 #include "../offsets/patterns.hpp"
-#include "../interfaces/CUserCMD.hpp"
 #include "../features/Movement.hpp"
 #include "../features/AntiAim.hpp"
 #include "../features/Aimbot.hpp"

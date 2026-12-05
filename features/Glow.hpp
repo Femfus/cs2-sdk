@@ -1,7 +1,6 @@
 #pragma once
 #include "../Config.hpp"
 #include "../memory/Memory.hpp"
-#include "../offsets/offsets.hpp"
 #include "EntityList.hpp"
 #include "EntityCache.hpp"
 

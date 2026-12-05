@@ -20,8 +20,6 @@
 #include "../Config.hpp"
 #include "../config/ConfigIO.hpp"
 #include "../input/Input.hpp"
-#include "../features/EntityList.hpp"
-#include "../features/EntityCache.hpp"
 #include "../features/ShotLog.hpp"
 #include "../features/Movement.hpp"
 #include "../engine/Console.hpp"

@@ -6,7 +6,6 @@
 #include <cstdio>
 #include "Log.hpp"
 #include "../Config.hpp"
-#include "../features/EntityList.hpp"
 #include "../features/Skeleton.hpp"
 #include "../features/EntityCache.hpp"
 #include "../features/Glow.hpp"

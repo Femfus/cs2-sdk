@@ -3,7 +3,6 @@
 #include <cmath>
 #include <cstring>
 #include "../debug/Log.hpp"
-#include "../debug/Profile.hpp"
 #include "../memory/Memory.hpp"
 #include "../interfaces/Schema.hpp"
 #include "EntityList.hpp"

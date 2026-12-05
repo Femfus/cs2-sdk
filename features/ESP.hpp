@@ -5,7 +5,6 @@
 #include "../Config.hpp"
 #include "../render/Draw.hpp"
 #include "../math/W2S.hpp"
-#include "../offsets/offsets.hpp"
 #include "EntityList.hpp"
 #include "EntityCache.hpp"
 #include "Skeleton.hpp"
