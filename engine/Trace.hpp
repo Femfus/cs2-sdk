@@ -79,19 +79,6 @@ namespace Trace {
         inline int32_t Disp(uintptr_t a) { return Read<int32_t>(a); }
         inline uintptr_t RelAt(uintptr_t a, int off, int len) { return a + len + Disp(a + off); }
 
-        inline uintptr_t FindIn(uintptr_t start, size_t len, const char* sig) {
-            std::vector<int> b = Pattern::Parse(sig);
-            if (b.empty() || b.size() > len) return 0;
-            auto* p = reinterpret_cast<const uint8_t*>(start);
-            for (size_t i = 0; i + b.size() <= len; ++i) {
-                bool ok = true;
-                for (size_t j = 0; j < b.size(); ++j)
-                    if (b[j] != -1 && p[i + j] != (uint8_t)b[j]) { ok = false; break; }
-                if (ok) return start + i;
-            }
-            return 0;
-        }
-
         // SEH-guarded, POD only. Returns fraction in [0,1]; 1 when nothing was hit.
         // *hitEnt gets the entity the trace stopped on (0 if none or unknown offset).
         inline float RawFraction(uintptr_t skip, const Vector3* start, const Vector3* end,
@@ -143,7 +130,7 @@ namespace Trace {
 
         uintptr_t m = Pattern::Find("client.dll", kSigCamTrace);
         if (!m) { Log::Warn("[trace] CAM_Think trace block not found: tracing off"); return false; }
-        uintptr_t it = FindIn(m - 0x100, 0x100, kSigInitTrace);
+        uintptr_t it = Pattern::FindIn(m - 0x100, 0x100, kSigInitTrace);
         if (!it) { Log::Warn("[trace] InitTraceResult call not found: tracing off"); return false; }
 
         fInitRay    = reinterpret_cast<tInitRay>(RelAt(m + kTrInitRay, 1, 5));

@@ -327,16 +327,9 @@ namespace Movement {
     // pool-capped: a plan with fewer segments than wanted because the command slot had too
     // few spare step objects (the strafer never allocates: the game sizes the pool from its
     // own steps, so an unfocused test run with only W / jump steps keeps it at 1-4)
-    inline int          g_strafePool   = 0;     // spare objects for the last applied plan (freeAfter)
+    inline int           g_strafePool   = 0;    // spare objects for the last applied plan (freeAfter)
     inline int           g_strafeWant   = 0;     // segments it wanted then
     inline bool          g_strafeCapped = false; // the last applied plan was pool-capped
-
-    inline float NormDeg(float a) {
-        if (!std::isfinite(a)) return 0.f;
-        a = fmodf(a + 180.f, 360.f);
-        if (a < 0.f) a += 360.f;
-        return a - 180.f;
-    }
 
     // The plan for n segments from the tick-start state (pure: the same n gives the same plan
     // on every call of the tick). Returns the predicted velocity after the tick.
@@ -357,7 +350,7 @@ namespace Movement {
             float wish = g_sWish;                                 // too slow to strafe: straight at it
             if (sp > dstar + 1.f) {
                 float head = atan2f(vy, vx) / kRad;
-                float d = NormDeg(g_sWish - head);
+                float d = AntiAim::Normalize(g_sWish - head);
                 if (d > kStrafeSideTol) side = 1;
                 else if (d < -kStrafeSideTol) side = -1;
                 else side = -side;
@@ -367,7 +360,7 @@ namespace Movement {
             float add = cap - (vx * wx + vy * wy);
             if (add > 0.f) { float s = a < add ? a : add; vx += wx * s; vy += wy * s; }
             p.when[k] = w;
-            p.yaw[k]  = NormDeg(wish - g_sKeyAng);                // the held key's angle is added back by the game
+            p.yaw[k]  = AntiAim::Normalize(wish - g_sKeyAng);   // the held key's angle is added back by the game
         }
         g_sSideEnd = side;
         vxOut = vx; vyOut = vy;
@@ -417,7 +410,7 @@ namespace Movement {
 
         // wish direction: the real view yaw + the player's keys (none: along the view)
         float f, l, ang = 0.f;
-        g_sWish = NormDeg(ctx.view.y + (KeyDir(g_rawKeys, f, l, ang) ? ang : 0.f));
+        g_sWish = AntiAim::Normalize(ctx.view.y + (KeyDir(g_rawKeys, f, l, ang) ? ang : 0.f));
         // the key held: what the last command left held if it has a direction, else A
         uint64_t prev = ctx.cmd.PrevSentKeys();
         if (KeyDir(prev, f, l, ang)) { g_sKeys = prev; g_sKeyAng = ang; }

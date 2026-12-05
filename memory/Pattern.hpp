@@ -101,6 +101,20 @@ namespace Pattern {
         return c;
     }
 
+    // First match inside [start, start+len) (unguarded: the range must be readable), or 0.
+    inline uintptr_t FindIn(uintptr_t start, size_t len, const char* sig) {
+        std::vector<int> b = Parse(sig);
+        if (b.empty() || b.size() > len) return 0;
+        auto* p = reinterpret_cast<const uint8_t*>(start);
+        for (size_t i = 0; i + b.size() <= len; ++i) {
+            bool ok = true;
+            for (size_t j = 0; j < b.size(); ++j)
+                if (b[j] != -1 && p[i + j] != (uint8_t)b[j]) { ok = false; break; }
+            if (ok) return start + i;
+        }
+        return 0;
+    }
+
     // Resolve a RIP-relative operand: instruction at addr, rel32 at addr+offset, length len.
     inline uintptr_t Rel(uintptr_t addr, int offset = 3, int len = 7) {
         if (!addr) return 0;

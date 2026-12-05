@@ -859,7 +859,7 @@ namespace Tests { namespace Script {
                 const float kRad = 0.017453292f;
                 float f = 0.f, l = 0.f, ang = 0.f;
                 float intent = ViewAngles(r.client).y + (Movement::KeyDir(g_condKeys, f, l, ang) ? ang : 0.f);
-                float e = fabsf(Movement::NormDeg(atan2f(vel.y, vel.x) / kRad - intent));
+                float e = fabsf(AntiAim::Normalize(atan2f(vel.y, vel.x) / kRad - intent));
                 ++s.adirN; s.adirSum += e; s.adirMax = fmaxf(s.adirMax, e);
             }
         }

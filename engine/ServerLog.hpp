@@ -8,6 +8,7 @@
 #include <cmath>
 #include "../debug/Log.hpp"
 #include "Console.hpp"
+#include "Seed.hpp"
 
 // Server truth: every line the game logs, read through tier0's logging system. Offline the
 // listen server runs in this process, so the server's own per-shot lines arrive here too.
@@ -172,12 +173,7 @@ namespace ServerLog {
         inline bool g_pendAny = false;
         inline int  g_pendTick = -1;
 
-        inline float AngAbs(float a) {
-            a = fmodf(a, 360.f);
-            if (a > 180.f) a -= 360.f;
-            if (a < -180.f) a += 360.f;
-            return fabsf(a);
-        }
+        inline float AngAbs(float a) { return fabsf(Seed::AngleNormalize(a)); }
         inline bool After(const char* s, const char* key, float& v) {
             const char* p = strstr(s, key);
             if (!p) return false;

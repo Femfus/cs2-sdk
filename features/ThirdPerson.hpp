@@ -8,7 +8,6 @@
 #include <cstring>
 #include <atomic>
 #include <algorithm>
-#include <vector>
 
 #include "../Config.hpp"
 #include "../debug/Log.hpp"
@@ -139,20 +138,6 @@ namespace ThirdPerson {
             if (!g_client) return false;
             auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(g_client + reinterpret_cast<IMAGE_DOS_HEADER*>(g_client)->e_lfanew);
             return p >= g_client && p < g_client + nt->OptionalHeader.SizeOfImage;
-        }
-
-        // masked scan of [start, start+len)
-        inline uintptr_t FindIn(uintptr_t start, size_t len, const char* sig) {
-            std::vector<int> b = Pattern::Parse(sig);
-            if (b.empty() || b.size() > len) return 0;
-            auto* p = reinterpret_cast<const uint8_t*>(start);
-            for (size_t i = 0; i + b.size() <= len; ++i) {
-                bool ok = true;
-                for (size_t j = 0; j < b.size(); ++j)
-                    if (b[j] != -1 && p[i + j] != (uint8_t)b[j]) { ok = false; break; }
-                if (ok) return start + i;
-            }
-            return 0;
         }
 
         inline bool ResolveText() {
@@ -311,7 +296,7 @@ namespace ThirdPerson {
 
         // 2) OverrideView (ClientModeCSNormal vtable[16] on build 2000951)
         uintptr_t ov = Pattern::Find("client.dll", OVERRIDEVIEW_PATTERN);
-        if (!ov || !FindIn(ov, 0x120, kSigOvBody)) {
+        if (!ov || !Pattern::FindIn(ov, 0x120, kSigOvBody)) {
             Log::Error("[tp] OverrideView %s: third person disabled", ov ? "body check failed" : "not found");
             return false;
         }
