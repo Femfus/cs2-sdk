@@ -85,6 +85,10 @@ namespace AntiAim {
     inline volatile LONG g_tolRestores = 0;            // restores by the tolerance rule (mouse delta on a fake)
     inline volatile LONG g_leakFrames = 0;             // frames Present saw a sent fake in the camera
     inline volatile LONG g_viewFixes  = 0;             // restores in OverrideView (a fake about to be drawn)
+    // the angles each frame is drawn with (CViewSetup after OverrideView): a sent fake, the
+    // real view, or something else (a mouse move since CreateMove, an aim)
+    inline volatile LONG g_drawnLeaks = 0, g_drawnReal = 0, g_drawnOther = 0;
+    constexpr uintptr_t kViewSetupAngles = 0x4B8;      // CViewSetup angles (QAngle)
     // the newest fake of any sender (the classic strafer turns the base yaw a few degrees)
     inline float     g_newFakeX = 0.f, g_newFakeY = 0.f;
     inline ULONGLONG g_newFakeMs = 0;
@@ -166,6 +170,23 @@ namespace AntiAim {
         Vector3 v = Read<Vector3>(client_base + offsets::client::dwViewAngles);
         if (!g_viewKnown || SameAngles(v.x, v.y, g_viewX, g_viewY)) return;
         if (MatchFake(v.x, v.y) >= 0) InterlockedIncrement(&g_leakFrames);
+    }
+
+    // OverrideView, after the original (game thread): the angles this frame is drawn with.
+    // CViewSetup +0x4B8 = angles: ClientModeShared::OverrideView (client+0xD004A0, build
+    // 2000951) writes sv_freeze_camera_origin to +0x4A0 and sv_freeze_camera_angles to +0x4B8.
+    // Present (SampleCamera, g_leakFrames) reads the camera after the frame is drawn: online
+    // the game copies the sent angles into it after the view setup and the next CreateMove
+    // puts it back (log of 2026-12-05 14:38: 259 such frames, 0 seen in OverrideView), so
+    // those are not what the screen shows. g_drawnReal > 0 also shows the offset is right.
+    inline void SampleDrawn(const void* viewSetup) {
+        ULONGLONG lf = g_lastFakeMs.load(std::memory_order_relaxed);
+        if (!viewSetup || !g_viewKnown || !lf || GetTickCount64() - lf > 2000) return;
+        Vector3 a = Read<Vector3>(reinterpret_cast<uintptr_t>(viewSetup) + kViewSetupAngles);
+        if (!std::isfinite(a.x) || !std::isfinite(a.y)) return;
+        if (MatchFake(a.x, a.y) >= 0) InterlockedIncrement(&g_drawnLeaks);
+        else if (SameAngles(a.x, a.y, g_viewX, g_viewY)) InterlockedIncrement(&g_drawnReal);
+        else InterlockedIncrement(&g_drawnOther);
     }
 
     // Forget the remembered fakes (anti-aim / silent aim off, eject, map change).

@@ -73,7 +73,8 @@ expect stab_drop_max <= 20
 expect stab_dir_p95 <= 10
 expect stab_wish_p95 <= 5
 expect ground_ticks_max <= 1
-expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
 case dir_cvar0 Directional configured, cvar 0: classic fallback
 arena $arena $reach
 set strafe_mode 1
@@ -96,7 +97,8 @@ expect stab_drop_max <= 20
 expect stab_dir_p95 <= 10
 expect stab_wish_p95 <= 5
 expect ground_ticks_max <= 1
-expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
 case aa_cvar0 Subtick + anti-aim jitter $jitter, cvar 0: classic from the sent yaw
 arena $arena $reach
 set strafe_mode 2
@@ -124,7 +126,8 @@ expect stab_drop_max <= 20
 expect stab_dir_p95 <= 10
 expect stab_wish_p95 <= 5
 expect ground_ticks_max <= 1
-expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
 case sub_cvar1 cvar back to 1: subtick again
 cmd sv_subtick_movement_view_angles 1
 wait 0.2

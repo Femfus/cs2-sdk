@@ -145,19 +145,21 @@ namespace Debug {
                       Trace::HasHitEntity() ? "yes" : "no (distance rule)");
             // what the visibility traces stopped on (cumulative), and the last hidden one
             const Visibility::HitInfo h = Visibility::g_lastHidden;
-            Log::Info("vis hits: target=%ld clear=%ld world=%ld local=%ld player=%ld other=%ld (%s) noent=%ld  last hidden: %s idx=%d frac=%.3f at %.0f of %.0fu",
+            Log::Info("vis hits: target=%ld clear=%ld world=%ld local=%ld player=%ld other=%ld (%s) noent=%ld  last hidden: %s idx=%d frac=%.3f at %.0f of %.0fu  bullet_filter=%s compared=%ld seen_only_with_it=%ld",
                       Visibility::g_hitKinds[Visibility::HkTarget].load(), Visibility::g_hitKinds[Visibility::HkClear].load(),
                       Visibility::g_hitKinds[Visibility::HkWorld].load(), Visibility::g_hitKinds[Visibility::HkLocal].load(),
                       Visibility::g_hitKinds[Visibility::HkPlayer].load(), Visibility::g_hitKinds[Visibility::HkOther].load(),
                       Visibility::g_lastOther[0] ? Visibility::g_lastOther : "-",
                       Visibility::g_hitKinds[Visibility::HkNoEnt].load(),
                       h.kind >= 0 && h.kind < Visibility::HkCount ? Visibility::kHitKindNames[h.kind] : "-",
-                      h.index, h.frac, h.dist, h.len);
+                      h.index, h.frac, h.dist, h.len,
+                      Trace::HasShotFilter() ? "on" : "OFF", Visibility::g_cmpN.load(), Visibility::g_cmpSaved.load());
         }
-        Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f  view_restores=%ld stale_cmds=%ld leak_frames=%ld before_draw=%ld same_cmd=%ld tol=%ld  |  aimbot=%s%s aimed_ticks=%ld target=%d",
+        Log::Info("antiaim=%s  active=%s  sent pitch=%.1f yaw=%.1f  view_restores=%ld stale_cmds=%ld leak_frames=%ld before_draw=%ld same_cmd=%ld tol=%ld drawn fake=%ld real=%ld other=%ld  |  aimbot=%s%s aimed_ticks=%ld target=%d",
                   g_cfg.aa_enabled ? "on" : "off", AntiAim::g_active ? "yes" : "no",
                   AntiAim::g_sentPitch, AntiAim::g_sentYaw, (long)AntiAim::g_restores, (long)AntiAim::g_staleFixes,
                   (long)AntiAim::g_leakFrames, (long)AntiAim::g_viewFixes, (long)AntiAim::g_camLeaks, (long)AntiAim::g_tolRestores,
+                  (long)AntiAim::g_drawnLeaks, (long)AntiAim::g_drawnReal, (long)AntiAim::g_drawnOther,
                   g_cfg.aimbot_enabled ? "on" : "off", g_cfg.aimbot_silent ? " (silent)" : "",
                   (long)Aimbot::g_aimTicks, Aimbot::g_target);
         float awAvg = 0.f, awMax = 0.f; long awN = 0;

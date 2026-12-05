@@ -9,7 +9,8 @@
 #   lag80_jit:   Jitter 90 + bhop + Subtick strafe, net_fakelag 80
 #   lag150_loss: Spin 30, W held, net_fakelag 150 + net_fakeloss 5
 # Each: the view pitch stays within 1 deg of level on every sampled tick (view_pitch_absmax) and
-# Present never saw a sent angle in the camera (aa_leak_frames == 0). aa_restores / aa_cam_leaks
+# Present never saw a sent angle in the camera (aa_leak_frames == 0), no frame was drawn with one
+# (aa_drawn_leaks == 0; aa_drawn_real >= 1 shows the CViewSetup angles are read right). aa_restores / aa_cam_leaks
 # (camera put back on a later call of the same command: the online case) are printed.
 # Run: python tests/run.py scripts/aa_camera.txt [secs=3 lag=80]
 param secs 3
@@ -38,6 +39,8 @@ move off
 set aa_enabled 0
 expect view_pitch_absmax <= 1
 expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
 expect aa_restores >= 0
 expect aa_cam_leaks >= 0
 case lag80 anti-aim Backward, W, net_fakelag $lag
@@ -54,6 +57,8 @@ move off
 set aa_enabled 0
 expect view_pitch_absmax <= 1
 expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
 expect aa_restores >= 0
 expect aa_cam_leaks >= 0
 case lag80_jit anti-aim Jitter 90, bhop + Subtick strafe, net_fakelag $lag
@@ -73,6 +78,8 @@ set aa_enabled 0
 set strafe_mode 0
 expect view_pitch_absmax <= 1
 expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
 expect aa_restores >= 0
 expect aa_cam_leaks >= 0
 case lag150_loss anti-aim Spin 30, W, net_fakelag $biglag + net_fakeloss 5
@@ -91,5 +98,7 @@ set aa_enabled 0
 cmd net_fakelag 0; net_fakeloss 0
 expect view_pitch_absmax <= 1
 expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
 expect aa_restores >= 0
 expect aa_cam_leaks >= 0

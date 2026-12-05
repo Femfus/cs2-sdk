@@ -572,6 +572,7 @@ namespace Hooks {
         // the camera back on the real view before each frame is set up from it (online the
         // game copies sent anti-aim / strafe angles into it after CreateMove)
         ThirdPerson::g_beforeView = [] { AntiAim::RestoreCamera(g_client_base); };
+        ThirdPerson::g_afterView  = [](const void* vs) { AntiAim::SampleDrawn(vs); };
         if (!ThirdPerson::Install()) Log::Warn("third person unavailable");
         CreateMove::Install();
         if (!Chams::Install()) Log::Warn("chams unavailable");

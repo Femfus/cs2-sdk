@@ -64,6 +64,9 @@ namespace ThirdPerson {
     // off), before the view is set up from the camera angles: anti-aim puts the camera back
     // on the real view there if the game copied sent angles into it (hooks/Hooks.hpp).
     inline void (*g_beforeView)() = nullptr;
+    // ... and after the original, with the finished CViewSetup (what this frame draws):
+    // anti-aim counts the frames drawn with a sent angle (hooks/Hooks.hpp).
+    inline void (*g_afterView)(const void* viewSetup) = nullptr;
 
     namespace detail {
         // signatures (byte-verified unique in build 2000951 client.dll)
@@ -260,6 +263,7 @@ namespace ThirdPerson {
             if (g_beforeView) g_beforeView();
             if (g_ready) { Profile::Scope z(pzView); OnOverrideView(); }
             oOverrideView(clientMode, viewSetup);
+            if (g_afterView && viewSetup) g_afterView(viewSetup);
         }
     } // namespace detail
 
