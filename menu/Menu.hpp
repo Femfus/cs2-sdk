@@ -144,9 +144,22 @@ namespace Menu {
         ImGui::TextUnformatted("Planned - see ROADMAP.md");
     }
 
+    // Two side-by-side columns for a tab's sections. If the table can't open, the
+    // sections just stack in one column as before.
+    inline bool BeginColumns() {
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, { 12.f, 0.f });
+        const bool open = ImGui::BeginTable("##cols", 2, ImGuiTableFlags_SizingStretchSame);
+        ImGui::PopStyleVar();
+        if (open) ImGui::TableNextColumn();
+        return open;
+    }
+    inline void NextColumn(bool open) { if (open) ImGui::TableNextColumn(); }
+    inline void EndColumns(bool open) { if (open) ImGui::EndTable(); }
+
     // ---- Rage ----
     inline void TabRage() {
         ImGui::Spacing();
+        const bool cols = BeginColumns();
         SectionLabel("Anti-aim");
         ImGui::Checkbox("Enable anti-aim", &g_cfg.aa_enabled);
         ImGui::BeginDisabled(!g_cfg.aa_enabled);
@@ -187,7 +200,10 @@ namespace Menu {
         ImGui::SetNextItemWidth(220.f);
         ImGui::SliderFloat("Max FOV", &g_cfg.rage_fov, 1.f, 180.f, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Checkbox("Team check##rage", &g_cfg.rage_team_check);
+        ImGui::EndDisabled();
 
+        NextColumn(cols);
+        ImGui::BeginDisabled(!g_cfg.rage_enabled);
         SectionLabel("Hitboxes");
         for (int i = 0; i < Ragebot::HbCount; ++i) {
             if (i % 4) ImGui::SameLine(0.f, 16.f);
@@ -233,6 +249,7 @@ namespace Menu {
         if (g_cfg.rage_autowall && !Autowall::Ok())
             ImGui::TextDisabled("Autowall unavailable in this build: visible points only.");
         ImGui::EndDisabled();
+        EndColumns(cols);
     }
 
     // ---- Legit (current aimbot) ----
@@ -268,6 +285,7 @@ namespace Menu {
     // ---- Visuals (ESP + Glow) ----
     inline void TabVisuals() {
         ImGui::Spacing();
+        const bool cols = BeginColumns();
         SectionLabel("Player ESP");
         ImGui::Checkbox("Enable ESP", &g_cfg.esp_enabled);
         ImGui::BeginDisabled(!g_cfg.esp_enabled);
@@ -321,10 +339,7 @@ namespace Menu {
         ImGui::ColorEdit4("Team##g",  g_cfg.glow_col_team,  ImGuiColorEditFlags_NoInputs);
         ImGui::EndDisabled();
 
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::Spacing();
-
+        NextColumn(cols);
         SectionLabel("Local player");
         ImGui::Checkbox("Third person", &g_cfg.thirdperson_enabled);
         ImGui::BeginDisabled(!g_cfg.thirdperson_enabled);
@@ -379,6 +394,7 @@ namespace Menu {
         ImGui::EndDisabled();
         if (g_cfg.pen_enabled && !Autowall::Ok())
             ImGui::TextDisabled("Autowall unavailable in this build: crosshair hidden.");
+        EndColumns(cols);
         ImGui::Spacing();
     }
 
@@ -465,6 +481,7 @@ namespace Menu {
     // ---- Misc ----
     inline void TabMisc() {
         ImGui::Spacing();
+        const bool cols = BeginColumns();
         SectionLabel("Movement");
         ImGui::Checkbox("Bunny hop (hold space)", &g_cfg.bhop_enabled);
         ImGui::TextDisabled("Presses jump on the tick you land (CreateMove).");
@@ -502,15 +519,14 @@ namespace Menu {
         ImGui::TextDisabled("Preview only: sending to the game is not wired up yet.");
         ImGui::EndDisabled();
 
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::Spacing();
+        NextColumn(cols);
         ConfigSection();
 
         ImGui::Spacing();
         ImGui::Separator();
         ComingSoon("Planned");
         ImGui::BulletText("Watermark, FPS/ping");
+        EndColumns(cols);
     }
 
     // ---- Lua ----
@@ -523,7 +539,8 @@ namespace Menu {
     inline void Render() {
         if (!g_open) return;
 
-        ImGui::SetNextWindowSize({ 440.f, 0.f }, ImGuiCond_Always);
+        // Two columns of ~408 px each (the old single-column content width) plus a 24 px gap.
+        ImGui::SetNextWindowSize({ 880.f, 0.f }, ImGuiCond_Always);
         ImGui::SetNextWindowPos({ 80.f, 80.f }, ImGuiCond_FirstUseEver);
         ImGui::Begin("##molly_sdk", nullptr,
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
