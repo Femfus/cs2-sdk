@@ -30,17 +30,13 @@ namespace EntityCache {
 
     inline CachedPlayer g_players[64];
     inline int          g_count           = 0;   // other players that have a pawn
-    inline uintptr_t    g_localController = 0;
     inline uintptr_t    g_localPawn       = 0;
     inline int          g_localTeam       = -1;
-    inline uint64_t     g_frame           = 0;
 
     inline std::atomic<uintptr_t> g_slotPawn[65] = {};
 
     inline void Update(uintptr_t client_base) {
-        ++g_frame;
         g_count = 0;
-        g_localController = GetLocalController(client_base);
         g_localPawn       = GetLocalPawn(client_base);
         g_localTeam       = g_localPawn ? Read<uint8_t>(g_localPawn + EO::m_iTeamNum) : -1;
 

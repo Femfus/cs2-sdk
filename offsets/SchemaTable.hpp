@@ -67,7 +67,6 @@ namespace SchemaTable {
 
     inline int g_resolved = 0;
     inline int g_changed  = 0;
-    inline bool g_ran     = false;
 
     // Call after Schema::Init(). Safe to call when the schema is unavailable: every
     // field then keeps its default and the console says so.
@@ -92,7 +91,6 @@ namespace SchemaTable {
             }
             *f.slot = (uintptr_t)off;
         }
-        g_ran = true;
         if (!Schema::Ready())
             Log::Warn("[schema] unavailable: all %d field offsets use built-in defaults", kCount);
         else if (g_resolved == kCount && g_changed == 0)

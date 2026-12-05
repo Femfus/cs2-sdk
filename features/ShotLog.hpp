@@ -170,7 +170,6 @@ namespace ShotLog {
     inline bool      g_enabled = false;
     inline bool      g_noSpread = false;       // the script set weapon_accuracy_nospread 1 (prediction: no spread)
     inline int       g_truthExtra = 0;         // server records no press took (other shooters, late)
-    inline int       g_lateHits = 0;
     inline int       g_seedLogs = 0;           // seed mismatch diagnostics printed
     inline int       g_tag     = 0;
     inline Shot      g_shots[kMax];
@@ -230,7 +229,7 @@ namespace ShotLog {
 
     inline void Reset() {
         g_count = 0; g_hitsBySignal[0] = g_hitsBySignal[1] = 0;
-        g_truthExtra = g_lateHits = g_seedLogs = 0;
+        g_truthExtra = g_seedLogs = 0;
         memset(g_jumpTick, 0, sizeof(g_jumpTick));
         g_lastTick = -1; g_lastSeq = Ragebot::g_shotSeq; g_lastHits = -1; g_lastWeapon = 0;
         memset(g_hp, 0, sizeof(g_hp)); memset(g_hpPawn, 0, sizeof(g_hpPawn));
@@ -464,7 +463,7 @@ namespace ShotLog {
             if (pass == 0 && (s.state != Pending || !s.fired || s.in.tick >= tick)) continue;
             // pass 1: nothing pending took it: a miss resolved early on server truth
             if (pass == 1 && (s.state != Miss || !s.truth || tick - s.resolveTick > kLateTicks || s.in.tick >= tick)) continue;
-            if (pass == 1) { s.lateHit = true; s.reason = RNone; s.tclass = TNone; s.wallMiss = false; ++g_lateHits; }
+            if (pass == 1) { s.lateHit = true; s.reason = RNone; s.tclass = TNone; s.wallMiss = false; }
             s.state = Hit; --k;
             s.latency = tick - s.in.tick;
             int slot = s.in.slot >= 1 && s.in.slot <= 64 ? s.in.slot : 0;

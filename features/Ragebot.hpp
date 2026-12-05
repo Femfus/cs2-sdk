@@ -1339,7 +1339,6 @@ namespace Ragebot {
     // This tick's shot-tick prediction into g_acc (ok = false: HitChanceOk falls back to
     // GetInaccuracy). Call after the movement plan (g_plan / g_stopLeft) is known.
     // pspeed: the predicted horizontal speed after this tick's move.
-    inline AccNums g_accNums{};   // the weapon's numbers of the current mode (last prediction)
     inline void PredictAcc(TickContext& ctx, uintptr_t weapon, float pspeed, bool walkHeld) {
         Acc& a = g_acc;
         a = {};
@@ -1355,7 +1354,6 @@ namespace Ragebot {
         uintptr_t vd = AccVData(weapon, mode, spread, vmax);
         AccNums n{};
         if (!vd || !ReadAccNums(vd, mode, n)) return;
-        g_accNums = n;
         float P = m_fAccuracyPenalty ? Read<float>(weapon + m_fAccuracyPenalty) : -1.f;
         a.weapon = weapon; a.now = now; a.move = move; a.air = air; a.vmax = vmax;
         a.base = now - move - air;

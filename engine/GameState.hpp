@@ -74,7 +74,6 @@ namespace GameState {
     // ---- published state ----
     inline std::atomic<int>       g_state{ MainMenu };
     inline std::atomic<int>       g_signon{ -1 };
-    inline std::atomic<bool>      g_inGame{ false };
     inline std::atomic<ULONGLONG> g_lastTickMs{ 0 };
     inline std::atomic<bool>      g_tickCtrl{ false };       // the last tick had a local controller
     inline std::atomic<bool>      g_gameRel{ true };         // the game wants relative mouse
@@ -257,7 +256,6 @@ namespace GameState {
         // (the menu loads "<empty>": never a real map, Loading or not)
         if (shortName[0] && (s == MainMenu || shortName[0] == '<')) { snprintf(bg, sizeof(bg), "%s", shortName); shortName[0] = 0; }
         g_signon = signon;
-        g_inGame = inGame;
         AcquireSRWLockExclusive(&g_mapLock);
         bool mapChanged = strcmp(g_map, shortName) != 0;
         if (mapChanged) snprintf(g_map, sizeof(g_map), "%s", shortName);

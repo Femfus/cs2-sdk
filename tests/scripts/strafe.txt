@@ -10,7 +10,7 @@
 #            segments). Segments per tick are limited by the command slot's spare step objects:
 #            the strafer never allocates, and an unfocused test run (only W / jump steps from the
 #            game) keeps the pool at 1-4 objects, so a plan with fewer segments than wanted is an
-#            environment limit there ("pool-capped", features/Movement.hpp g_strafePoolCapped).
+#            environment limit there ("pool-capped", features/Movement.hpp g_strafeCapped).
 #            Checked: no tick that was NOT pool-capped planned fewer than $steps segments
 #            (strafe_uncapped_short == 0), and the pool used whole: on average the segments
 #            planned are min(spare objects, wanted) (strafe_pool_gap <= 0.05); the case end prints the
