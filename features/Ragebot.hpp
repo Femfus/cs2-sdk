@@ -1699,7 +1699,8 @@ namespace Ragebot {
         for (int i = 1; i <= 64; ++i) {
             uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
             if (!pawn || pawn == local || !IsAlive(pawn) || IsDormant(pawn)) continue;   // dormant: stale pose
-            if (g_cfg.rage_team_check && Read<uint8_t>(pawn + EO::m_iTeamNum) == localTeam) continue;
+            // team check: off by itself on a deathmatch / FFA server (mp_teammates_are_enemies 1)
+            if (g_cfg.rage_team_check && !GameState::IsEnemyTeam(Read<uint8_t>(pawn + EO::m_iTeamNum), localTeam)) continue;
             if (m_bGunGameImmunity && Read<bool>(pawn + m_bGunGameImmunity)) continue;
             Vector3 head;
             if (!Skeleton::BonePos(pawn, Skeleton::Head, head)) {

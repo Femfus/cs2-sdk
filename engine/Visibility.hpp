@@ -113,12 +113,14 @@ namespace Visibility {
         return have;
     }
 
-    // Fails closed: no tracing, or a trace that faulted (Ray then says 1 = clear), is hidden.
+    // Fails closed: no tracing, or a trace that did not run (not in a map, a bad point, a
+    // fault: Ray then says 1 = clear with traced = false), is hidden.
     inline bool PointVisible(uintptr_t local, const Vector3& eye, const Vector3& p, uintptr_t pawn) {
         if (!Trace::Ok()) return false;
         uintptr_t hit = 0;
-        float frac = Trace::Ray(local, eye, p, Trace::kMaskShot, 3, 0.f, hit);
-        if (!Trace::Ok()) return false;
+        bool traced = false;
+        float frac = Trace::Ray(local, eye, p, Trace::kMaskShot, 3, 0.f, hit, traced);
+        if (!traced) return false;
         if (Trace::HasHitEntity())
             return hit == pawn || frac >= 0.999f;
         float dist = (p - eye).Length();
@@ -150,6 +152,14 @@ namespace Visibility {
 
         uint8_t localTeam = Read<uint8_t>(local + EO::m_iTeamNum);
 
+        // a new map (or tracing back after a pause there): nothing from before counts
+        static int s_epoch = -1;
+        static long s_resumes = -1;
+        if (s_epoch != GameState::MapEpoch() || s_resumes != Trace::Resumes()) {
+            s_epoch = GameState::MapEpoch(); s_resumes = Trace::Resumes();
+            for (Slot& s : g_slots) { s.pawn.store(0, std::memory_order_relaxed); s.when.store(0); s.tick.store(-1); s.mask.store(0); }
+        }
+
         static int s_cursor = 1;   // first slot to look at this call
         int resume = 0;            // first player left over for the next call
         int checked = 0, visible = 0, traces = 0;
@@ -158,7 +168,7 @@ namespace Visibility {
             int i = 1 + (s_cursor - 1 + n) % 64;
             uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
             if (!pawn || pawn == local) continue;
-            if (!Needed(Read<uint8_t>(pawn + EO::m_iTeamNum) != localTeam)) continue;
+            if (!Needed(GameState::IsEnemyTeam(Read<uint8_t>(pawn + EO::m_iTeamNum), localTeam))) continue;
 
             Slot& s = g_slots[i];
             bool same = s.pawn.load(std::memory_order_relaxed) == pawn;

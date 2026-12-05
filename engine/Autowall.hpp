@@ -37,7 +37,9 @@
 // and cross-checked against the older standalone patterns (offsets/patterns.hpp); the struct
 // offsets (record count / array, element array, filter tweaks) are read from the same code.
 // Anything that doesn't resolve or agree: Ok() stays false with one log line, and the ragebot
-// stays visible-only. An exception inside the chain switches it off for good.
+// stays visible-only. It runs only while the engine trace may (Trace::Ok: in a map, not
+// paused); an exception inside the chain pauses it (GameState::MapPause: back at the next
+// map, or after 10 s on the same map, at most 3 faults a map), one line each way.
 //
 // Game thread only (CreateMove), like Trace: it uses static buffers and the physics query.
 namespace Autowall {
@@ -231,7 +233,9 @@ namespace Autowall {
         }
     }
 
-    inline bool Ok() { return detail::g_ok; }
+    namespace detail { inline GameState::MapPause g_pause{ "autowall", 10000, 3 }; }
+    // Resolved, not paused after a fault, and the engine trace may run (in a map).
+    inline bool Ok() { return detail::g_ok && !detail::g_pause.Paused() && Trace::Ok(); }
 
     // Resolves everything once (from Ragebot::Resolve, after Schema::Init). Safe to call again.
     inline bool Resolve() {
@@ -402,7 +406,7 @@ namespace Autowall {
     // prediction this tick (weapon data unreadable, or autowall off).
     inline bool Begin(uintptr_t localPawn, uintptr_t weapon) {
         g_cone = 0.f;
-        g_haveWeapon = detail::g_ok && localPawn && ReadWeapon(weapon, g_weapon);
+        g_haveWeapon = Ok() && localPawn && ReadWeapon(weapon, g_weapon);
         detail::g_local = localPawn;
         detail::g_team  = localPawn ? Read<uint8_t>(localPawn + EO::m_iTeamNum) : 0;
         return g_haveWeapon;
@@ -496,7 +500,8 @@ namespace Autowall {
     inline float Damage(const Vector3& eye, const Vector3& point, uintptr_t target, int& hitgroup, int& walls) {
         using namespace detail;
         hitgroup = 0; walls = 0;
-        if (!g_ok || !g_haveWeapon || !g_local || !target) return 0.f;
+        if (!g_ok || !g_haveWeapon || !g_local || !target || g_pause.paused.load()) return 0.f;
+        if (!Trace::detail::Finite(eye) || !Trace::detail::Finite(point)) return 0.f;
         Vector3 dir = (point - eye).Normalized();
         if (dir.IsZero() || !std::isfinite(dir.x) || !std::isfinite(dir.z)) return 0.f;
         Vector3 delta = dir * g_weapon.range;
@@ -514,8 +519,9 @@ namespace Autowall {
             if (us > g_usMax) g_usMax = us;
         }
         if (rc < 0) {
-            g_ok = false;
-            Log::Error("[autowall] exception inside the game's bullet code: autowall off (ragebot stays visible-only)");
+            int n = g_pause.Fault();
+            Log::Error("[autowall] exception inside the game's bullet code: autowall paused until %s (fault %d on this map; ragebot visible-only meanwhile)",
+                       g_pause.Until(), n);
             return 0.f;
         }
         walls = o.walls;

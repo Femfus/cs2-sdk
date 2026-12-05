@@ -78,6 +78,7 @@ namespace GameState {
     inline std::atomic<bool>      g_tickCtrl{ false };       // the last tick had a local controller
     inline std::atomic<bool>      g_gameRel{ true };         // the game wants relative mouse
     inline std::atomic<ULONGLONG> g_sinceMs{ 0 };            // when the state last changed
+    inline std::atomic<int>       g_mapEpoch{ 0 };           // +1 on every entry into InMap (or a map change in it)
     inline SRWLOCK                g_mapLock = SRWLOCK_INIT;
     inline char                   g_map[64] = {};            // short level name, "" when none
     // threads (logged once: console commands at the menu go through the window thread)
@@ -177,6 +178,63 @@ namespace GameState {
 
     inline bool EngineOk() { return g_engineOk; }
 
+    // ---- replicated server cvars (the client's copy) ----
+    // client.dll registers its copy of a bool cvar as
+    //   mov byte [rsp+37h], <default> ; lea rdx, "<name>" ; lea rcx, <handle> ; call
+    // (the same site features/Movement.hpp uses for sv_subtick_movement_view_angles). The
+    // game's own readers do mov rax,[handle+8] ; cmp byte [rax+58h],0 (mp_teammates_are_enemies:
+    // client+0x8D9448 and a dozen more on build 2000951). A replicated cvar follows the
+    // server's value while connected.
+    namespace detail {
+        inline uintptr_t g_cvFfa = 0;   // mp_teammates_are_enemies handle
+        inline uintptr_t FindBoolCvar(const char* name) {
+            Pattern::Range img = Pattern::Image("client.dll");
+            if (!img.begin) return 0;
+            size_t len = strlen(name) + 1;
+            uintptr_t h = 0;
+            Pattern::ForEach("client.dll", "C6 44 24 37 ? 48 8D 15 ? ? ? ? 48 8D 0D ? ? ? ? E8", [&](uintptr_t a) {
+                uintptr_t s = Pattern::Rel(a + 5);
+                if (s < img.begin || s + len > img.end) return true;
+                if (memcmp(reinterpret_cast<const void*>(s), name, len) != 0) return true;
+                h = Pattern::Rel(a + 12);
+                return false;
+            });
+            return (h >= img.begin && h < img.end) ? h : 0;
+        }
+        inline int ReadBoolCvar(uintptr_t h) {
+            if (!h) return -1;
+            uintptr_t d = Read<uintptr_t>(h + 8);
+            if (d < 0x10000) return -1;
+            return Read<uint8_t>(d + 0x58) ? 1 : 0;
+        }
+    }
+    // Once at load (Hooks Init, after Resolve).
+    inline void ResolveCvars() {
+        detail::g_cvFfa = detail::FindBoolCvar("mp_teammates_are_enemies");
+        Pattern::Range img = Pattern::Image("client.dll");
+        if (detail::g_cvFfa)
+            Log::Ok("[state] mp_teammates_are_enemies @ client+0x%llX (now %d)",
+                    (unsigned long long)(detail::g_cvFfa - img.begin), detail::ReadBoolCvar(detail::g_cvFfa));
+        else
+            Log::Warn("[state] mp_teammates_are_enemies not found: team checks assume teams (0)");
+    }
+    // mp_teammates_are_enemies (deathmatch / FFA servers): 1 = everyone is an enemy, 0 =
+    // teams, -1 unknown (treated as 0). Any thread. Logs a change once.
+    inline int TeammatesAreEnemies() {
+        int v = detail::ReadBoolCvar(detail::g_cvFfa);
+        static std::atomic<int> s_last{ -2 };
+        int was = s_last.exchange(v, std::memory_order_relaxed);
+        if (was != v && was != -2)
+            Log::Info("[state] mp_teammates_are_enemies is %d: team checks %s", v,
+                      v == 1 ? "off (everyone is an enemy)" : "on");
+        return v;
+    }
+    // Is a player of `team` an enemy of a local player of `localTeam`? (team checks of the
+    // ragebot, the aimbot and the visibility check)
+    inline bool IsEnemyTeam(int team, int localTeam) {
+        return team != localTeam || TeammatesAreEnemies() == 1;
+    }
+
     // CreateMove, every call (game thread).
     inline void OnTick(bool haveController) {
         g_lastTickMs.store(GetTickCount64(), std::memory_order_relaxed);
@@ -196,6 +254,25 @@ namespace GameState {
         return t ? GetTickCount64() - t : ~0ull;
     }
     inline bool  MenuUiOpen() { return Get() != InMap || !g_gameRel.load(std::memory_order_relaxed); }
+    // Counts the entries into InMap (a map load, a reconnect, a map change): features that
+    // switch themselves off after a fault in the game's code (engine/Trace.hpp,
+    // engine/Autowall.hpp) try again on the next one.
+    inline int   MapEpoch()   { return g_mapEpoch.load(std::memory_order_relaxed); }
+    // The signon state read now (Update() publishes it only every 100 ms): -1 without the
+    // engine part. Any thread (SEH-guarded reads). 6 = fully in game.
+    inline int   SignonNow() {
+        if (!g_engineOk) return -1;
+        uintptr_t cl = Read<uintptr_t>(g_clGlobal);
+        return cl ? Read<int32_t>(cl + g_signonOff) : 0;
+    }
+    // In a map right now: the published state is InMap and (with the engine part) the
+    // signon state is still "full". Covers the up to 100 ms before Update() sees a
+    // disconnect / map change. What the engine trace waits for (engine/Trace.hpp).
+    inline bool  InWorldNow() {
+        if (Get() != InMap) return false;
+        int so = SignonNow();
+        return so < 0 || so == 6;
+    }
     inline void  Map(char* out, size_t n) {
         AcquireSRWLockShared(&g_mapLock);
         snprintf(out, n, "%s", g_map);
@@ -261,6 +338,7 @@ namespace GameState {
         if (mapChanged) snprintf(g_map, sizeof(g_map), "%s", shortName);
         ReleaseSRWLockExclusive(&g_mapLock);
         State old = (State)g_state.exchange(s);
+        if (s == InMap && (old != InMap || mapChanged)) g_mapEpoch.fetch_add(1, std::memory_order_relaxed);
         if (old != s || mapChanged) {
             ULONGLONG since = g_sinceMs.exchange(now);
             Log::Info("[state] %s -> %s  map=%s%s%s signon=%d in_game=%d tick_age=%lldms (%.1f s in %s)",
@@ -275,4 +353,51 @@ namespace GameState {
                                                                                 : " (WARNING: window thread is not the game thread)");
         }
     }
+    // ---- pause after a fault in the game's code, per map ----
+    // For a feature that calls into the game (engine trace, autowall, penetration crosshair):
+    // an exception pauses it instead of switching it off for the rest of the injection. It
+    // comes back at the next entry into a map (MapEpoch), or after cooldownMs in the same map
+    // while that map has had fewer than maxPerMap faults. Fault() / Paused() log one line each
+    // (the caller adds its own detail to the fault line). Any thread.
+    struct MapPause {
+        const char* tag;
+        ULONGLONG   cooldownMs;
+        int         maxPerMap;
+        std::atomic<bool>      paused{ false };
+        std::atomic<int>       pauseEpoch{ -1 }, faultEpoch{ -1 }, mapFaults{ 0 };
+        std::atomic<ULONGLONG> pauseMs{ 0 };
+        std::atomic<long>      faults{ 0 }, resumes{ 0 };
+
+        MapPause(const char* t, ULONGLONG cd, int mx) : tag(t), cooldownMs(cd), maxPerMap(mx) {}
+
+        // Records a fault and pauses. Returns the faults on this map so far.
+        int Fault() {
+            int ep = MapEpoch();
+            int n = faultEpoch.exchange(ep) == ep ? mapFaults.fetch_add(1) + 1 : (mapFaults.store(1), 1);
+            faults.fetch_add(1);
+            pauseEpoch.store(ep);
+            pauseMs.store(GetTickCount64());
+            paused.store(true, std::memory_order_release);
+            return n;
+        }
+        // Until when a fault just recorded pauses (for the caller's log line).
+        const char* Until() const { return mapFaults.load() >= maxPerMap ? "the next map" : "the next map or the cooldown"; }
+        // Paused now? Resumes (one log line) when a map was entered since, or the cooldown is
+        // over in the same map. Never while not in a map.
+        bool Paused() {
+            if (!paused.load(std::memory_order_acquire)) return false;
+            if (!InWorldNow()) return true;
+            bool newMap = MapEpoch() != pauseEpoch.load(std::memory_order_relaxed);
+            bool cooled = GetTickCount64() - pauseMs.load(std::memory_order_relaxed) >= cooldownMs &&
+                          mapFaults.load(std::memory_order_relaxed) < maxPerMap;
+            if (!newMap && !cooled) return true;
+            bool expect = true;
+            if (paused.compare_exchange_strong(expect, false)) {
+                resumes.fetch_add(1);
+                char st[96]; Summary(st, sizeof(st));
+                Log::Ok("[%s] back on (%s, %s; %ld fault(s) so far)", tag, newMap ? "new map" : "cooldown over", st, faults.load());
+            }
+            return false;
+        }
+    };
 }
