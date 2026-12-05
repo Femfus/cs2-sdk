@@ -31,8 +31,12 @@
 //   the entry back as it was. Everything else goes through untouched, in the original order.
 // - Verified at load: the signature must match exactly once AND be that vtable's slot 1
 //   (found through the class's RTTI), and the body must still step 0x70 and read the
-//   material at +0x20. The owner handle in the scene object is only trusted once a draw's
-//   handle equalled a player pawn's handle (chams_owner_ok).
+//   material at +0x20 and the scene object at +0x18. At runtime (fail closed, one log line
+//   each): the owner handle in the scene object is only trusted once a draw's handle
+//   equalled a player pawn's handle (chams_owner_ok; looked for elsewhere in the object for
+//   a bounded time, then chams off), the scene object's vtable must be in scenesystem.dll,
+//   and the colour at +0x50 must read FF FF FF FF on the first player draws before we
+//   write it (chams_color_ok).
 // - Materials: KeyValues3 constructed by tier0's own constructor (signature, unique),
 //   filled by tier0's exported LoadKV3 from KV3 text, turned into a CMaterial2 by
 //   CMaterialSystem2 slot 29 (CreateMaterial; must equal the signature's match). The
@@ -43,16 +47,20 @@
 //   after it is made (params: CMaterial2 +0x18 count, +0x20 array of 0x40-byte entries,
 //   +0x28 name, +0x10 the texture's binding: +0 data, +0x18 flags, 1 loaded / 2 error, +0x1C
 //   resource type). The layout is verified once per injection with two probe materials (one
-//   texture that loads, one that does not exist) or every textured material stays off. A
-//   missing texture is logged by path and its role's next verified fallback (kTexCand) is
-//   tried; none left = the style / overlay is unavailable. One still loading gets kTexWait.
+//   texture that loads, one that does not exist; the loaded one gets kTexProbeWait to become
+//   resident) or every textured material stays off. Only the bindings we set are checked,
+//   each against its own role. A missing texture is logged by path and its role's next
+//   verified fallback (kTexCand) is tried; none left = that material is unavailable (and the
+//   styles / overlays drawing it). One still loading gets kTexWait.
 //   Measured on build 2000951: the glitter mask Galaxy used (items/.../cu_glitter_deagle_sfx_
 //   mask) is in pak01 but always binds to the error texture; see .dev-notes/chams_materials.md.
 // - Styles (kStyles): Flat / Shaded / Glow; Pulse and Rainbow animate the colour per frame
 //   (Present writes it, the hook paints it as the entry's vertex colour); Galaxy, Energy and
 //   Rim / Crystal add csgo_effects layers whose textures scroll and pan on the GPU at speeds
 //   written into the material (a changed speed / scale / rim width makes it again, debounced
-//   and capped). Shader research: .dev-notes/chams_materials.md.
+//   and capped: the new pair replaces the old one once its textures loaded, kTexWait). At
+//   most kMakesPerFrame pairs are made per frame (Present holds the render lock meanwhile).
+//   Shader research: .dev-notes/chams_materials.md.
 // - Overlays (kOverlays): an independent additive layer over the style, or over the model's
 //   own material when chams are off: Glow, Pulse glow, Rim, Rainbow glow, Galaxy, Energy.
 // - Fail closed: anything that does not check out turns the feature off with one log line;
@@ -73,11 +81,12 @@ namespace Chams {
     // Materials we make (each twice: visible + through walls). A style / overlay draws one to
     // three of them over each other ("passes"), each in a colour picked by its role. MTest /
     // MTestFb (test builds, chams_test_missing 1 / 2) point at a texture that does not exist
-    // (MTestFb's role then falls back to one that does).
+    // (MTestFb's role then falls back to one that does); MTestM (3) has it as a texture other
+    // than g_tColor / g_tMask1 (g_tMask2).
     enum Mat { MFlat = 0, MShaded, MGlow, MNebula, MStars, MCaustic, MRim, MCrystal,
-               MOvGlow, MOvRim, MOvNebula, MOvStars, MOvCaustic, MTest, MTestFb, MatCount };
+               MOvGlow, MOvRim, MOvNebula, MOvStars, MOvCaustic, MTest, MTestFb, MTestM, MatCount };
     inline const char* kMatTag[MatCount] = { "flat", "shaded", "glow", "nebula", "stars", "caustic", "rim", "crystal",
-                                             "ovglow", "ovrim", "ovnebula", "ovstars", "ovcaustic", "test", "testfb" };
+                                             "ovglow", "ovrim", "ovnebula", "ovstars", "ovcaustic", "test", "testfb", "testmask" };
     enum Role : uint8_t {
         RPrim,      // the visible / hidden colour
         RSec,       // the secondary colour
@@ -112,7 +121,8 @@ namespace Chams {
         { 2, { { MOvNebula, ROv }, { MOvStars, ROv2 } } },                      // drifting nebula + sparkles
         { 1, { { MOvCaustic, ROv } } },                                         // scrolling energy lines
     };
-    constexpr StyleDef kTestOverlay[2] = { { 1, { { MTest, ROv } } }, { 1, { { MTestFb, ROv } } } };
+    constexpr int kTestModes = 3;   // chams_test_missing 1..3
+    constexpr StyleDef kTestOverlay[kTestModes] = { { 1, { { MTest, ROv } } }, { 1, { { MTestFb, ROv } } }, { 1, { { MTestM, ROv } } } };
 
     // ---- textures: roles and their verified candidates, first that loads wins ----
     // Each path checked in pak01_dir.vpk (as <path>_c) and at runtime (build 2000951): these
@@ -142,22 +152,23 @@ namespace Chams {
         { "materials/dev/molly_chams_test_missing.vtex" },   // does not exist (test hook)
         { "materials/dev/molly_chams_test_missing.vtex", "materials/default/default_mask_tga_fde710a5.vtex" },
     };
-    // the texture roles of a material's g_tColor and g_tMask1 (every other texture is white)
-    struct MatTex { uint8_t col, mask; };
+    // the texture roles of a material's g_tColor, g_tMask1 and every other texture we set
+    struct MatTex { uint8_t col, mask, other; };
     inline const MatTex kMatTex[MatCount] = {
-        { TWhite, TWhite }, { TWhite, TWhite }, { TWhite, TWhite },
-        { TNoise, TCell }, { TSparkle, TSparkle }, { TCaustic, TNoise },
-        { TWhite, TWhite }, { TWhite, TWhite },
-        { TWhite, TWhite }, { TWhite, TWhite },
-        { TNoise, TCell }, { TSparkle, TSparkle }, { TCaustic, TNoise },
-        { TTest, TWhite }, { TTestFb, TWhite },
+        { TWhite, TWhite, TWhite }, { TWhite, TWhite, TWhite }, { TWhite, TWhite, TWhite },
+        { TNoise, TCell, TWhite }, { TSparkle, TSparkle, TWhite }, { TCaustic, TNoise, TWhite },
+        { TWhite, TWhite, TWhite }, { TWhite, TWhite, TWhite },
+        { TWhite, TWhite, TWhite }, { TWhite, TWhite, TWhite },
+        { TNoise, TCell, TWhite }, { TSparkle, TSparkle, TWhite }, { TCaustic, TNoise, TWhite },
+        { TTest, TWhite, TWhite }, { TTestFb, TWhite, TWhite }, { TWhite, TWhite, TTest },
     };
+    inline bool Textured(int m) { return kMatTex[m].col != TWhite || kMatTex[m].mask != TWhite || kMatTex[m].other != TWhite; }
 
     // ---- layout (verified at load / at runtime, see above) ----
     inline uintptr_t kStride   = 0x70;   // mesh draw entry
     inline uintptr_t kObj      = 0x18;   // CSceneAnimatableObject*
     inline uintptr_t kMat      = 0x20;   // CMaterial2*
-    inline uintptr_t kColor    = 0x50;   // Color (R G B A bytes, FF FF FF FF on players), painted as vertex colour
+    inline uintptr_t kColor    = 0x50;   // Color (R G B A bytes, FF FF FF FF on players: checked at runtime), painted as vertex colour
     inline std::atomic<uintptr_t> kOwner{ 0xC0 };   // CSceneAnimatableObject: owner entity handle
     // CMaterial2 parameters / resource bindings (verified by VerifyTexCheck)
     constexpr uintptr_t kParamCount = 0x18, kParamArr = 0x20, kParamSize = 0x40;
@@ -169,14 +180,18 @@ namespace Chams {
     inline bool g_ok        = false;     // hook + functions resolved
     inline bool g_installed = false;
     inline bool g_matTried  = false;
-    inline std::atomic<int>  g_matOk{ 0 };      // 1 materials made (at least Flat), -1 failed, 0 not yet
+    inline std::atomic<int>  g_matOk{ 0 };      // 1 a style or overlay available, -1 none (all settled), 0 not yet
     inline std::atomic<bool> g_active{ false }; // the hook draws (config on, materials ok)
     inline std::atomic<bool> g_ownerOk{ false };
+    inline std::atomic<bool> g_ownerFail{ false };   // owner handle never confirmed (bounded probe): chams off
+    inline std::atomic<int>  g_colorOk{ 0 };    // the entry colour at kColor read FF FF FF FF on players: 1 yes, -1 no (chams off), 0 not yet
     inline std::atomic<bool> g_styleOk[StyleCount] = {};     // every material of the style ready (menu: "unavailable")
     inline std::atomic<bool> g_ovOk[OverlayCount] = {};      // the same for the overlays
     inline std::atomic<bool> g_texCheck{ false };            // texture bindings readable (VerifyTexCheck)
 #if SDK_TESTS
-    inline std::atomic<int>  g_testMissing{ 0 };    // test hook: the overlay draws MTest (1: a missing texture) / MTestFb (2: one with a fallback)
+    inline std::atomic<int>  g_testMissing{ 0 };    // test hook: the overlay draws MTest (1: a missing texture) / MTestFb (2: one with a fallback) / MTestM (3: a missing g_tMask2)
+    inline std::atomic<int>  g_testNoFlat{ 0 };     // test hook: the Flat material counts as unavailable (its styles off, overlays still draw)
+    inline std::atomic<int>  g_testSlow{ 0 };       // test hook: a remade pair's textures read "still loading" for kTestSlowT
 #endif
 
     // counters (tests / debug): entries we drew, by kind; xqz passes
@@ -190,7 +205,12 @@ namespace Chams {
     inline std::atomic<long> g_colChanges{ 0 };     // frames where g_colShown changed
     inline std::atomic<uint32_t> g_ovColShown{ 0 }; // the overlay's first visible colour this frame
     inline std::atomic<long> g_ovColChanges{ 0 };
-    inline std::atomic<long> g_remade{ 0 };         // materials made again for new baked settings (speed, scale, rim width)
+    inline std::atomic<long> g_remade{ 0 };         // material pairs made again for new baked settings (speed, scale, rim width); every one counts toward kMaxRemade
+    inline std::atomic<long> g_remakeLive{ 0 };     // remade pairs that replaced the drawn one (their textures loaded)
+    inline std::atomic<int>  g_remakePending{ 0 };  // remade pairs waiting for their textures now
+    inline std::atomic<long> g_pairsMade{ 0 };      // material pairs made (or begun) this injection, any reason
+    inline std::atomic<int>  g_layers{ 0 }, g_views{ 0 };   // distinct layer / view arguments of the draws we painted last frame
+    inline std::atomic<int>  g_layersOther{ 0 };            // of those layers, ones not the colour pass (CsgoForward): 0 with the layer filter
     inline std::atomic<int>  g_passes{ 0 };         // passes the current style draws
     inline std::atomic<int>  g_ovPasses{ 0 };       // passes the current overlay draws
     inline std::atomic<long> g_texMissing{ 0 };     // textures found missing (logged, fallback tried)
@@ -210,18 +230,23 @@ namespace Chams {
         inline void*      g_matSys   = nullptr;
         inline Pattern::Range g_scene{}, g_matImg{};
 
-        // [material][0 vis, 1 xqz]: the resource binding (CStrongHandle) and the CMaterial2 behind
-        // it (render thread only: Present); the hook reads the published passes below
+        // A material's two copies [0 vis, 1 xqz]: the resource binding (CStrongHandle) and the
+        // CMaterial2 behind it, the baked settings (BakedKey) and the role candidates it was made with.
+        struct Pair { void* bind[2]; uintptr_t mat[2]; int key; int8_t idx[TexRoleCount]; };
+        // per material (render thread only: Present); the hook reads the published passes below
         enum MState { MNotMade = 0, MPending, MReady, MFailed = -1 };
-        inline void*     g_bind[MatCount][2] = {};
-        inline uintptr_t g_mat[MatCount][2]  = {};
+        inline Pair      g_live[MatCount]    = {};   // the pair drawn
         inline int       g_mState[MatCount]  = {};   // MState
         inline double    g_mPendT[MatCount]  = {};   // made, textures still loading since
         inline double    g_mCheckT[MatCount] = {};   // textures last checked
         inline int       g_mTries[MatCount]  = {};
-        inline int       g_mKey[MatCount]    = {};   // the baked settings it was made with (BakedKey)
+        inline Pair      g_rem[MatCount]     = {};   // a remade pair waiting for its textures
+        inline bool      g_remOn[MatCount]   = {};
+        inline double    g_remT[MatCount]    = {};   // made at
+        inline int       g_remBad[MatCount]  = {};   // a key whose remake failed (not tried again); 0 none
         inline int       g_roleIdx[TexRoleCount] = {};   // the candidate in use per texture role
         inline uint16_t  g_texType = 0;              // resource type of a texture binding (VerifyTexCheck)
+        inline int       g_makeBudget = 0;           // pairs that may still be made this frame
 
         // the passes the hook draws this frame: material + colour, [pass][0 vis, 1 xqz]
         inline std::atomic<uintptr_t> g_passMat[kMaxPass][2] = {};
@@ -247,9 +272,41 @@ namespace Chams {
         constexpr double kTexWait    = 2.0;    // s a texture may stay "loading" before it counts as missing
         constexpr double kTexRecheck = 1.0;    // s between texture checks of a ready material
         constexpr int    kMaxTries   = 6;      // makes per material (fallbacks) per injection
+        constexpr int    kMakesPerFrame = 2;   // material pairs made per frame at most (Present holds the render lock)
+        constexpr double kTexProbeWait  = 3.0; // s the texture check's loaded probe may take to become resident
+        constexpr double kTexProbeRemake = 1.0;// s between new loaded probes while it is not
+        constexpr double kTestSlowT  = 1.0;    // s a remade pair reads "still loading" (test hook g_testSlow)
 
-        // owner offset check: a draw whose handle at kOwner is a player pawn's
+        // owner offset check: a draw whose handle at kOwner is a player pawn's. Until it is
+        // confirmed, at most kProbePerFrame entries a frame are searched for a snapshot handle,
+        // for at most kProbeGiveUp s of frames with players in the snapshot (then chams off).
         inline std::atomic<int> g_probeLeft{ 0 };
+        inline std::atomic<int> g_probeBudget{ 0 };
+        constexpr int    kProbePerFrame = 16;
+        constexpr double kProbeGiveUp   = 120.0;
+        inline double    g_probeTime = 0.0;    // s spent unconfirmed with players in the snapshot (Present)
+
+        // entry colour check (kColor): player entries read before we first write one
+        inline std::atomic<int> g_colGood{ 0 }, g_colBad{ 0 };
+        constexpr int kColNeed = 4, kColBadMax = 32;
+
+        // layers / views the player draws came in this frame (test metrics chams_layers / chams_views)
+        constexpr int kLayerSlots = 16;
+        inline std::atomic<uintptr_t> g_layerSeen[kLayerSlots] = {}, g_viewSeen[kLayerSlots] = {};
+        inline std::atomic<long>      g_layerN[kLayerSlots] = {};
+        inline std::atomic<uint32_t>  g_layerMode[kLayerSlots] = {};   // its mode when drawn (layers are reused: read later it may be another)
+        inline void NoteSeen(std::atomic<uintptr_t>* tab, std::atomic<long>* cnt, uintptr_t v, uint32_t mode = 0) {
+            if (!v) return;
+            for (int i = 0; i < kLayerSlots; ++i) {
+                uintptr_t cur = tab[i].load(std::memory_order_relaxed);
+                if (!cur) {
+                    uintptr_t expect = 0;
+                    if (tab[i].compare_exchange_strong(expect, v)) { if (cnt) g_layerMode[i] = mode; cur = v; }
+                    else cur = expect;
+                }
+                if (cur == v) { if (cnt) cnt[i].fetch_add(1, std::memory_order_relaxed); return; }
+            }
+        }
 
         constexpr const char* kSigDraw  = "48 8B C4 48 89 50 10 48 89 48 08 53 56 41 57 48 81 EC ? ? ? ? 49 63 F1 49 8B D8 4C 8B FA 83 FE 01";
         constexpr const char* kSigMat   = "48 89 5C 24 ? 48 89 6C 24 ? 48 89 74 24 ? 48 89 7C 24 ? 41 56 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 8B F2 BA E0 07 00 00";
@@ -298,9 +355,33 @@ namespace Chams {
             int n = g_snapN.load(std::memory_order_acquire);
             for (int i = 0; i < n; ++i) {
                 uint64_t s = g_snap[i].load(std::memory_order_relaxed);
-                if ((uint32_t)(s >> 8) == h) return (int)(s & 0xFF);
+                if ((uint32_t)(s >> 8) != h) continue;
+                if (!In(g_scene, Read<uintptr_t>(obj))) return 0;   // kObj: a scene object (vtable in scenesystem.dll)
+                return (int)(s & 0xFF);
             }
             return 0;
+        }
+
+        // Players are drawn in several layers a frame (measured on build 2000951: depth prepass,
+        // shadow / "Default" layers, ...); only the colour pass is ours to paint. The layer's
+        // +0x30 is the material mode it asks each material for (the draw passes it to the
+        // material's slot 5): MurmurHash2 of the mode name, seed 0x31415926. Other layers pass
+        // through untouched.
+        constexpr uintptr_t kLayerMode = 0x30;
+        constexpr uint32_t  kModeCsgoForward = 0xBD79F698;   // "CsgoForward"
+        inline uint32_t LayerMode(void* layer) { return layer ? Read<uint32_t>((uintptr_t)layer + kLayerMode) : 0; }
+
+        // kColor: until the first player entries read FF FF FF FF there (as measured), we
+        // write no colour and draw nothing of ours; anything else at first = chams off.
+        inline bool ColorVerified(uint8_t* e) {
+            int cs = g_colorOk.load(std::memory_order_relaxed);
+            if (cs) return cs == 1;
+            int expect = 0;
+            if (Read<uint32_t>((uintptr_t)e + kColor) == 0xFFFFFFFFu) {
+                if (g_colGood.fetch_add(1) + 1 >= kColNeed) g_colorOk.compare_exchange_strong(expect, 1);
+            } else if (g_colBad.fetch_add(1) + 1 >= kColBadMax && g_colGood.load() < kColNeed)
+                g_colorOk.compare_exchange_strong(expect, -1);
+            return false;
         }
 
         // Until the owner offset is confirmed: look for a snapshot pawn handle anywhere in the
@@ -343,6 +424,8 @@ namespace Chams {
             if (!g_active.load(std::memory_order_acquire) || !arr || n <= 0 || n > 4096 ||
                 g_snapN.load(std::memory_order_relaxed) == 0)
                 return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);
+            const uint32_t mode = LayerMode(layer);
+            if (mode != kModeCsgoForward) return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);   // depth / shadow / ...: not ours
             g_calls.fetch_add(1, std::memory_order_relaxed);
             int np = g_passN.load(std::memory_order_acquire);
             int no = g_ovN.load(std::memory_order_acquire);
@@ -367,10 +450,14 @@ namespace Chams {
             int start = 0;
             for (int i = 0; i < n; ++i) {
                 uint8_t* e = arr + (size_t)i * kStride;
-                if (!g_ownerOk.load(std::memory_order_relaxed) && g_probeLeft.load(std::memory_order_relaxed) > 0) Probe(e);
+                if (!g_ownerOk.load(std::memory_order_relaxed) && g_probeLeft.load(std::memory_order_relaxed) > 0 &&
+                    g_probeBudget.fetch_sub(1, std::memory_order_relaxed) > 0) Probe(e);
                 int kind = Classify(e);
                 if (!kind) continue;
                 g_ownerOk.store(true, std::memory_order_relaxed);
+                if (!ColorVerified(e)) continue;
+                NoteSeen(g_layerSeen, g_layerN, (uintptr_t)layer, mode);
+                NoteSeen(g_viewSeen, nullptr, (uintptr_t)view);
                 if (i > start) oDrawArray(desc, ctx, arr + (size_t)start * kStride, i - start, view, layer, a7, a8);
                 if (xqz) {
                     for (int p = 0; p < np; ++p) DrawWith(desc, ctx, e, view, layer, a7, a8, mat[p][1], col[p][1]);
@@ -489,6 +576,45 @@ namespace Chams {
             }
         }
 
+        // The KV3 lines of material m (before the numbers are filled in): which textures we set
+        inline const char* MatTemplate(int m) {
+            switch (m) {
+            case MFlat: case MShaded: case MGlow: return kBase[m];
+            case MCrystal: return kCrystal;
+            default: return kFx;
+            }
+        }
+        // The texture role of parameter `name` of material m if we set it, else -1 (a binding
+        // the shader added with its own default: not ours to check or blame)
+        inline int ParamRole(int m, const char* name) {
+            char key[64]; sprintf_s(key, "  %s = ", name);
+            const char* t = MatTemplate(m);
+            const char* f = strstr(t, key);
+            while (f && f != t && f[-1] != '\n') f = strstr(f + 1, key);
+            if (!f) return -1;
+            if (!strcmp(name, "g_tColor")) return kMatTex[m].col;
+            if (!strcmp(name, "g_tMask1")) return kMatTex[m].mask;
+            return kMatTex[m].other;
+        }
+        // Every texture line we set other than g_tColor / g_tMask1 points at role r's texture
+        inline void OtherTex(char* body, size_t n, int r) {
+            char res[160], out[3072]; size_t o = 0;
+            RoleRes(r, res, sizeof(res));
+            for (const char* p = body; *p; ) {
+                const char* eol = strchr(p, '\n');
+                size_t len = eol ? (size_t)(eol - p) + 1 : strlen(p);
+                const char* eq = strstr(p, " = resource:");
+                bool mine = eq && eq < p + len && strncmp(p, "  g_tColor ", 11) && strncmp(p, "  g_tMask1 ", 11);
+                size_t keep = mine ? (size_t)(eq - p) + 3 : len;
+                if (o + keep + strlen(res) + 2 >= sizeof(out)) break;
+                memcpy(out + o, p, keep); o += keep;
+                if (mine) { memcpy(out + o, res, strlen(res)); o += strlen(res); out[o++] = '\n'; }
+                p += len;
+            }
+            out[o] = 0;
+            strcpy_s(body, n, out);
+        }
+
         // KV3 text of material m from its key's settings and its roles' textures
         inline void BuildText(int m, int z, const Config& c, char* out, size_t outN) {
             char body[3072], tc[160], tm[160], tw[160];
@@ -523,11 +649,12 @@ namespace Chams {
             case MOvRim:    // narrow bright outline
                 sprintf_s(body, kFx, 2.5, tw, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, tw, 1.0, 1.0, 0.0, 0.0, 3.0, 1.0, 0.0);
                 break;
-            case MTest: case MTestFb:   // a glow whose colour texture does not exist: must be found missing, never drawn
+            case MTest: case MTestFb: case MTestM:   // a glow with a texture that does not exist: must be found missing, never drawn
                 sprintf_s(body, kFx, 1.6, tc, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, tw, 1.0, 1.0, 0.0, 0.0, 1.2, 1.0, 0.2);
                 break;
             default: body[0] = 0;
             }
+            if (kMatTex[m].other != TWhite) OtherTex(body, sizeof(body), kMatTex[m].other);
             sprintf_s(out, outN, "%s{\n%s%s}\n", kHeader, body, z ? kXqz : "");
         }
 
@@ -576,15 +703,16 @@ namespace Chams {
             }
             return 0;
         }
-        // Every texture of a material: 1 all loaded, 0 one still loading, -1 one missing (the
-        // error binding), -2 not the layout VerifyTexCheck saw (fail closed). `bad` = the first
-        // parameter not loaded.
-        inline int TexState(uintptr_t mat, char* bad, size_t badN) {
+        // The textures we set in material m (ParamRole): 1 all loaded, 0 one still loading, -1
+        // one missing (the error binding), -2 not the layout VerifyTexCheck saw (fail closed).
+        // `bad` = the first of ours not loaded. Bindings the shader added itself are only
+        // checked for the layout.
+        inline int TexState(int m, uintptr_t mat, char* bad, size_t badN) {
             bad[0] = 0;
             int cnt = Read<int>(mat + kParamCount);
             uintptr_t arr = Read<uintptr_t>(mat + kParamArr);
             if (!mat || cnt <= 0 || cnt > 512 || !arr) return -2;
-            int res = 1, tex = 0;
+            int res = 1, ours = 0;
             for (int i = 0; i < cnt; ++i) {
                 uintptr_t e = arr + i * kParamSize;
                 uintptr_t bd = Read<uintptr_t>(e + kParamTex);
@@ -592,63 +720,102 @@ namespace Chams {
                 char nm[48]; ReadStr(Read<uintptr_t>(e + kParamName), nm, sizeof(nm));
                 if (strncmp(nm, "g_t", 3) && strncmp(nm, "Texture", 7)) return -2;   // a binding where we know none
                 if (Read<uint16_t>(bd + kBindType) != g_texType) return -2;
+                if (ParamRole(m, nm) < 0) continue;
                 uint16_t fl = Read<uint16_t>(bd + kBindFlags);
                 uintptr_t data = Read<uintptr_t>(bd + kBindData);
-                ++tex;
+                ++ours;
                 if ((fl & kBindError) || ((fl & kBindLoaded) && !data)) { strcpy_s(bad, badN, nm); return -1; }
                 if (!(fl & kBindLoaded) && res == 1) { res = 0; strcpy_s(bad, badN, nm); }
             }
-            return tex ? res : -2;
+            return ours ? res : -2;
         }
 
-        // Both copies of material m from the config's baked settings (not published). One log
-        // line on failure.
+        // Both copies of material m from the config's baked settings (not published), counted in
+        // g_pairsMade (a pair that fails halfway too: its first copy cannot be released). One
+        // log line on failure.
         inline unsigned g_tag = 0;
         inline int g_serial = 0;
-        inline bool MakePair(int m, const Config& c, void* bind[2], uintptr_t mat[2]) {
+        inline bool MakePair(int m, const Config& c, Pair& out) {
             int serial = g_serial++;
+            out = {};
+            out.key = BakedKey(m, c);
+            for (int r = 0; r < TexRoleCount; ++r) out.idx[r] = (int8_t)g_roleIdx[r];
+            g_pairsMade.fetch_add(1);
+            --g_makeBudget;
             for (int z = 0; z < 2; ++z) {
                 char name[112], text[4096], err[192];
                 sprintf_s(name, "materials/dev/molly_chams_%s_%s_%06x_%d.vmat", kMatTag[m], z ? "xqz" : "vis", g_tag, serial);
                 BuildText(m, z, c, text, sizeof(text));
-                mat[z] = CreateOne(name, text, &bind[z], err, sizeof(err));
-                if (!mat[z]) { Log::Warn("[chams] material %s: %s", name, err); return false; }
+                out.mat[z] = CreateOne(name, text, &out.bind[z], err, sizeof(err));
+                if (!out.mat[z]) { Log::Warn("[chams] material %s: %s", name, err); return false; }
             }
             return true;
         }
-        inline int g_mColIdx[MatCount] = {}, g_mMaskIdx[MatCount] = {};   // the role candidates it was made with
-        inline void Commit(int m, const Config& c, void* bind[2], uintptr_t mat[2]) {
-            for (int z = 0; z < 2; ++z) { g_bind[m][z] = bind[z]; g_mat[m][z] = mat[z]; }
-            g_mKey[m] = g_pendKey[m] = BakedKey(m, c);
-            g_mColIdx[m] = g_roleIdx[kMatTex[m].col];
-            g_mMaskIdx[m] = g_roleIdx[kMatTex[m].mask];
+        // The materials behind a pair's handles (a reload may move them): false if one is gone
+        inline bool Refresh(Pair& p) {
+            uintptr_t q[2];
+            for (int z = 0; z < 2; ++z) {
+                q[z] = p.bind[z] ? Read<uintptr_t>((uintptr_t)p.bind[z]) : 0;
+                if (!q[z] || !In(g_matImg, Read<uintptr_t>(q[z]))) return false;
+            }
+            p.mat[0] = q[0]; p.mat[1] = q[1];
+            return true;
         }
         // worst texture state of both copies
-        inline int PairTex(const uintptr_t mat[2], char* bad, size_t badN) {
+        inline int PairTex(int m, const Pair& pr, char* bad, size_t badN) {
             int ts = 1;
             for (int z = 0; z < 2 && ts >= 0; ++z) {
-                char b[48]; int t = TexState(mat[z], b, sizeof(b));
+                char b[48]; int t = TexState(m, pr.mat[z], b, sizeof(b));
                 if (t < ts) { ts = t; strcpy_s(bad, badN, b); }
             }
             return ts;
         }
 
+        // The hook's published passes: a material that moved is swapped in place, one that is
+        // gone takes its pass list away (the next Frame publishes again)
+        inline void Republish(uintptr_t from, uintptr_t to) {
+            if (!from || from == to) return;
+            for (auto* tab : { &g_passMat, &g_ovMat }) {
+                std::atomic<int>& n = tab == &g_passMat ? g_passN : g_ovN;
+                for (int p = 0; p < kMaxPass; ++p)
+                    for (int z = 0; z < 2; ++z) {
+                        uintptr_t cur = from;
+                        if ((*tab)[p][z].load(std::memory_order_relaxed) != from) continue;
+                        if (!to) n.store(0, std::memory_order_release);
+                        else (*tab)[p][z].compare_exchange_strong(cur, to);
+                    }
+            }
+        }
+
         // Once per injection: a material whose texture loads and one whose texture does not
         // exist must show the layout above (the loaded / error flags, the same resource type).
-        // Not as expected: no texture can be checked, so every textured material stays off.
-        inline void VerifyTexCheck() {
+        // The loaded one may need a moment to become resident: re-read each frame, made again
+        // every kTexProbeRemake, for kTexProbeWait. Not as expected: no texture can be checked,
+        // so every textured material stays off.
+        enum { TcNone = 0, TcWait, TcOk, TcFailed };
+        inline int       g_tcState = TcNone;
+        inline Pair      g_tcProbe = {};     // [0] loaded probe, [1] missing probe
+        inline double    g_tcT0 = 0.0, g_tcMadeT = 0.0;
+        inline int       g_tcMakes = 0;
+        inline bool MakeProbe(int k) {
             char tw[160], body[3072], text[4096], err[192], name[112];
             RoleRes(TWhite, tw, sizeof(tw));
             const char* miss = "resource:\"materials/dev/molly_chams_texprobe_missing.vtex\"";
-            uintptr_t pm[2] = {};
-            for (int k = 0; k < 2; ++k) {
-                sprintf_s(body, kFx, 1.0, k ? miss : tw, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, tw, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0);
-                sprintf_s(text, "%s{\n%s}\n", kHeader, body);
-                sprintf_s(name, "materials/dev/molly_chams_texprobe_%s_%06x.vmat", k ? "missing" : "ok", g_tag);
-                void* b = nullptr;
-                pm[k] = CreateOne(name, text, &b, err, sizeof(err));
-                if (!pm[k]) { Log::Warn("[chams] texture probe %s: %s: textured styles / overlays off", name, err); return; }
-            }
+            sprintf_s(body, kFx, 1.0, k ? miss : tw, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, tw, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+            sprintf_s(text, "%s{\n%s}\n", kHeader, body);
+            sprintf_s(name, "materials/dev/molly_chams_texprobe_%s_%06x_%d.vmat", k ? "missing" : "ok", g_tag, g_tcMakes++);
+            g_tcProbe.mat[k] = CreateOne(name, text, &g_tcProbe.bind[k], err, sizeof(err));
+            if (!g_tcProbe.mat[k]) { Log::Warn("[chams] texture probe %s: %s: textured styles / overlays off", name, err); g_tcState = TcFailed; return false; }
+            return true;
+        }
+        inline void VerifyTexCheck(double now) {
+            g_tcState = TcWait; g_tcT0 = g_tcMadeT = now;
+            for (int k = 0; k < 2; ++k) if (!MakeProbe(k)) return;
+        }
+        inline void TexCheckStep(double now) {
+            if (g_tcState != TcWait) return;
+            if (!Refresh(g_tcProbe)) { Log::Warn("[chams] texture probe no longer valid: textured styles / overlays off"); g_tcState = TcFailed; return; }
+            const uintptr_t* pm = g_tcProbe.mat;
             char sh[48]; uintptr_t arr = Read<uintptr_t>(pm[0] + kParamArr);
             ReadStr(Read<uintptr_t>(arr + kParamName), sh, sizeof(sh));
             char shv[48]; ReadStr(Read<uintptr_t>(arr + kParamStr), shv, sizeof(shv));
@@ -656,16 +823,24 @@ namespace Chams {
             uint16_t okF = Read<uint16_t>(okB + kBindFlags), msF = Read<uint16_t>(msB + kBindFlags);
             uint16_t okT = Read<uint16_t>(okB + kBindType), msT = Read<uint16_t>(msB + kBindType);
             uintptr_t okD = Read<uintptr_t>(okB + kBindData), msD = Read<uintptr_t>(msB + kBindData);
-            bool ok = !strcmp(sh, "shader") && !strcmp(shv, "csgo_effects.vfx") && okB && msB && okB != msB &&
-                      (okF & kBindLoaded) && !(okF & kBindError) && okD && (msF & kBindError) && !msD && okT && okT == msT;
-            if (!ok) {
-                Log::Warn("[chams] texture bindings not as expected (param0 \"%s\" = \"%s\", loaded %p flags 0x%X type %u, missing %p flags 0x%X type %u): textured styles / overlays off",
-                          sh, shv, (void*)okB, okF, okT, (void*)msB, msF, msT);
+            bool layout = !strcmp(sh, "shader") && !strcmp(shv, "csgo_effects.vfx") && okB && msB && okB != msB;
+            bool loaded = (okF & kBindLoaded) && !(okF & kBindError) && okD;
+            bool missErr = (msF & kBindError) && !msD;
+            if (layout && loaded && missErr && okT && okT == msT) {
+                g_texType = okT;
+                g_texCheck = true;
+                g_tcState = TcOk;
+                Log::Ok("[chams] texture check verified after %.1f s: loaded binding flags 0x%X, missing (error texture) 0x%X, type %u",
+                        now - g_tcT0, okF, msF, okT);
                 return;
             }
-            g_texType = okT;
-            g_texCheck = true;
-            Log::Ok("[chams] texture check verified: loaded binding flags 0x%X, missing (error texture) 0x%X, type %u", okF, msF, okT);
+            if (layout && now - g_tcT0 < kTexProbeWait) {   // not resident yet: wait, now and then a new loaded probe
+                if ((okF & kBindError) && now - g_tcMadeT >= kTexProbeRemake) { g_tcMadeT = now; MakeProbe(0); }
+                return;
+            }
+            Log::Warn("[chams] texture bindings not as expected after %.1f s (param0 \"%s\" = \"%s\", loaded %p flags 0x%X type %u, missing %p flags 0x%X type %u): textured styles / overlays off",
+                      now - g_tcT0, sh, shv, (void*)okB, okF, okT, (void*)msB, msF, msT);
+            g_tcState = TcFailed;
         }
 
         inline double Now() {
@@ -698,9 +873,15 @@ namespace Chams {
         uintptr_t slot = vt ? Read<uintptr_t>(vt + kDrawSlot * 8) : 0;
         static const uint8_t kStep[]   = { 0x48, 0x83, 0xC7, 0x70 };   // add rdi, 0x70 (next draw)
         static const uint8_t kReadMat[] = { 0x48, 0x8B, 0x4F, 0x20 };  // mov rcx, [rdi+0x20] (its material)
-        if (!fn || cnt != 1 || !vt || slot != fn ||
+        // the other loops over the same array (rbx): add rbx, 0x70 and the scene object at +0x18
+        static const uint8_t kStepB[]  = { 0x48, 0x83, 0xC3, 0x70 };   // add rbx, 0x70
+        static const uint8_t kObjA[]   = { 0x48, 0x8B, 0x43, 0x18 };   // mov rax, [rbx+0x18]
+        static const uint8_t kObjC[]   = { 0x48, 0x8B, 0x4B, 0x18 };   // mov rcx, [rbx+0x18]
+        bool objOk = kObj == 0x18 && BodyHas(fn, 0x600, kStepB, sizeof(kStepB)) &&
+                     BodyHas(fn, 0x600, kObjA, sizeof(kObjA)) && BodyHas(fn, 0x600, kObjC, sizeof(kObjC));
+        if (!fn || cnt != 1 || !vt || slot != fn || !objOk ||
             !BodyHas(fn, 0x600, kStep, sizeof(kStep)) || !BodyHas(fn, 0x600, kReadMat, sizeof(kReadMat))) {
-            Log::Warn("[chams] scene draw not verified (sig=%p x%d, vtable=%p slot1=%p): chams off", (void*)fn, cnt, (void*)vt, (void*)slot);
+            Log::Warn("[chams] scene draw not verified (sig=%p x%d, vtable=%p slot1=%p, object read %d): chams off", (void*)fn, cnt, (void*)vt, (void*)slot, (int)objOk);
             return false;
         }
 
@@ -733,99 +914,162 @@ namespace Chams {
     }
 
     // Render thread (Present), once, the first time chams or the overlay are switched on: the
-    // clock and the texture check. The materials are made by Pump (this frame on).
+    // clock and the texture check's probes. The materials are made by Pump once the check
+    // settled (normally this frame).
     inline void CreateMaterials() {
         using namespace detail;
         g_matTried = true;
         g_tag = (unsigned)(GetTickCount64() & 0xFFFFFF);   // a new name per injection
         QueryPerformanceFrequency(&g_qpf); QueryPerformanceCounter(&g_qp0);
-        VerifyTexCheck();
+        VerifyTexCheck(Now());
     }
 
     namespace detail {
+        // Material m can be drawn now (test hook g_testNoFlat: Flat counts as unavailable)
+        inline bool Usable(int m) {
+#if SDK_TESTS
+            if (m == MFlat && g_testNoFlat.load()) return false;
+#endif
+            return g_mState[m] == MReady;
+        }
+        inline bool DefReady(const StyleDef* d) {
+            if (!d) return false;
+            for (int p = 0; p < d->n; ++p) if (!Usable(d->p[p].mat)) return false;
+            return true;
+        }
+        // m stops being drawable: out of the hook's passes now, not at the next publish
+        inline void Unpublish(int m) { for (int z = 0; z < 2; ++z) Republish(g_live[m].mat[z], 0); }
         inline void Fail(int m, const char* why) {
             if (g_mState[m] != MFailed) Log::Warn("[chams] material %s unavailable: %s", kMatTag[m], why);
+            Unpublish(m);
             g_mState[m] = MFailed;
+            g_remOn[m] = false;
         }
-        // A texture of material m is missing (logged with its path): its role's next candidate
-        // is tried (the material is made again), or the material is unavailable when none is left.
+        // A texture we set in material m is missing (logged with its path): its own role's next
+        // candidate is tried (the material is made again), or, none left, only this material is
+        // unavailable (the role keeps its last candidate for the others).
         inline void Missing(int m, const char* param, bool loading) {
-            bool isCol = !strcmp(param, "g_tColor"), isMask = !strcmp(param, "g_tMask1");
-            int role = isCol ? kMatTex[m].col : isMask ? kMatTex[m].mask : TWhite;
-            int used = isCol ? g_mColIdx[m] : isMask ? g_mMaskIdx[m] : 0;
+            int role = ParamRole(m, param);
+            if (role < 0) { Fail(m, "a texture binding not ours reported missing"); return; }   // TexState reports only ours
+            int used = g_live[m].idx[role];
             const char* path = used >= 0 && used < kMaxCand ? kTexCand[role][used] : nullptr;
-            if (g_roleIdx[role] == used) {   // first to see it: log, count, next candidate
+            if (g_roleIdx[role] == used) {   // first to see it: log, count, next candidate if any
                 g_texMissing.fetch_add(1);
-                Log::Warn("[chams] texture missing%s: %s (%s of %s): never drawn", loading ? " (still not loaded)" : "",
-                          path ? path : "?", param, kMatTag[m]);
-                ++g_roleIdx[role];
-                if (const char* next = RolePath(role)) Log::Info("[chams] %s texture: trying fallback %s", kRoleName[role], next);
+                Log::Warn("[chams] texture missing%s: %s (%s of %s, %s): never drawn", loading ? " (still not loaded)" : "",
+                          path ? path : "?", param, kMatTag[m], kRoleName[role]);
+                if (used + 1 < kMaxCand && kTexCand[role][used + 1]) {
+                    ++g_roleIdx[role];
+                    Log::Info("[chams] %s texture: trying fallback %s", kRoleName[role], RolePath(role));
+                }
             }
-            if (RolePath(role)) g_mState[m] = MNotMade;
+            Unpublish(m);
+            if (g_roleIdx[role] != used) { g_mState[m] = MNotMade; g_remOn[m] = false; }
             else Fail(m, "no texture of its role loads");
         }
 
-        // Each frame (Present): make what is not made yet, check the textures of what is (every
-        // kTexRecheck once ready), publish which styles / overlays can draw.
+        // Each frame (Present): settle the texture check, make what is not made yet (at most
+        // g_makeBudget pairs), check the textures of what is (every kTexRecheck once ready),
+        // publish which styles / overlays can draw.
         inline bool g_summary = false;
         inline void Pump(double now, int wantTest) {
             const Config& c = g_cfg;
+            TexCheckStep(now);
+            if (g_tcState == TcWait) return;   // nothing made until the texture check settled (normally the first frame)
             for (int m = 0; m < MatCount; ++m) {
-                if ((m == MTest && wantTest != 1) || (m == MTestFb && wantTest != 2)) continue;
+                if (m >= MTest && m - MTest + 1 != wantTest) continue;
                 int& st = g_mState[m];
                 if (st == MFailed) continue;
-                if (st != MNotMade) {   // the material behind each handle (a reload may move it)
-                    bool bad = false;
-                    for (int z = 0; z < 2 && !bad; ++z) {
-                        uintptr_t p = Read<uintptr_t>((uintptr_t)g_bind[m][z]);
-                        if (!p || !In(g_matImg, Read<uintptr_t>(p))) bad = true; else g_mat[m][z] = p;
-                    }
-                    if (bad) { Fail(m, "no longer valid"); continue; }
+                if (st != MNotMade) {   // the material behind each handle (a reload may move it): republished at once
+                    uintptr_t old[2] = { g_live[m].mat[0], g_live[m].mat[1] };
+                    if (!Refresh(g_live[m])) { Fail(m, "no longer valid"); continue; }
+                    for (int z = 0; z < 2; ++z) Republish(old[z], g_live[m].mat[z]);
                 }
-                bool textured = kMatTex[m].col != TWhite || kMatTex[m].mask != TWhite;
                 if (st == MNotMade) {
-                    if (textured && !g_texCheck) { Fail(m, "its textures cannot be checked"); continue; }
-                    if (!RolePath(kMatTex[m].col) || !RolePath(kMatTex[m].mask)) { Fail(m, "no texture of its role loads"); continue; }
+                    if (Textured(m) && !g_texCheck) { Fail(m, "its textures cannot be checked"); continue; }
+                    if (g_makeBudget <= 0) continue;   // next frame
                     if (++g_mTries[m] > kMaxTries) { Fail(m, "made too often"); continue; }
-                    void* b[2] = {}; uintptr_t mm[2] = {};
-                    if (!MakePair(m, c, b, mm)) { Fail(m, "material did not make"); continue; }
-                    Commit(m, c, b, mm);
+                    Pair np;
+                    if (!MakePair(m, c, np)) { Fail(m, "material did not make"); continue; }
+                    g_live[m] = np; g_pendKey[m] = np.key; g_remOn[m] = false;
                     st = MPending; g_mPendT[m] = now; g_mCheckT[m] = -1e9;
                 }
                 if (!g_texCheck) { st = MReady; continue; }   // white only (textured ones failed above)
                 if (st == MReady && now - g_mCheckT[m] < kTexRecheck) continue;
                 g_mCheckT[m] = now;
                 char bad[48] = {};
-                int ts = PairTex(g_mat[m], bad, sizeof(bad));
+                int ts = PairTex(m, g_live[m], bad, sizeof(bad));
                 if (ts == 1) st = MReady;
                 else if (ts == 0) {
-                    if (st == MReady) { st = MPending; g_mPendT[m] = now; }
+                    if (st == MReady) { st = MPending; g_mPendT[m] = now; Unpublish(m); }
                     else if (now - g_mPendT[m] > kTexWait) Missing(m, bad, true);
                 }
                 else if (ts == -1) Missing(m, bad, false);
                 else Fail(m, "its texture bindings are not as expected");
             }
-            auto ready = [](const StyleDef& d) {
-                for (int p = 0; p < d.n; ++p) if (g_mState[d.p[p].mat] != MReady) return false;
-                return true;
-            };
-            for (int s = 0; s < StyleCount; ++s) g_styleOk[s] = ready(kStyles[s]);
-            for (int o = 0; o < OverlayCount; ++o) g_ovOk[o] = ready(kOverlays[o]);
-            g_matOk = g_mState[MFlat] == MReady ? 1 : g_mState[MFlat] == MFailed ? -1 : 0;
+            int styles = 0, ovs = 0, made = 0, wait = 0;
+            for (int s = 0; s < StyleCount; ++s) styles += (g_styleOk[s] = DefReady(&kStyles[s])) ? 1 : 0;
+            for (int o = 0; o < OverlayCount; ++o) ovs += (g_ovOk[o] = DefReady(&kOverlays[o])) ? 1 : 0;
+            for (int m = 0; m < MTest; ++m) { made += g_mState[m] == MReady; wait += g_mState[m] == MNotMade || g_mState[m] == MPending; }
+            g_matOk = styles || ovs ? 1 : wait ? 0 : -1;   // per style / overlay: one material failing takes only its own away
 
-            if (!g_summary) {   // once everything settled: one line
-                int made = 0, wait = 0, styles = 0, ovs = 0;
-                for (int m = 0; m < MTest; ++m) { made += g_mState[m] == MReady; wait += g_mState[m] == MNotMade || g_mState[m] == MPending; }
-                if (wait) return;
+            if (!g_summary && !wait) {   // once everything settled: one line
                 g_summary = true;
-                for (int s = 0; s < StyleCount; ++s) styles += g_styleOk[s].load();
-                for (int o = 0; o < OverlayCount; ++o) ovs += g_ovOk[o].load();
                 for (int s = 0; s < StyleCount; ++s) if (!g_styleOk[s]) Log::Warn("[chams] style %s unavailable (a material did not make or a texture is missing)", kStyleNames[s]);
                 for (int o = 0; o < OverlayCount; ++o) if (!g_ovOk[o]) Log::Warn("[chams] overlay %s unavailable (a material did not make or a texture is missing)", kOverlayNames[o]);
-                if (g_matOk == -1) Log::Warn("[chams] the base material did not make: chams off");
+                if (g_matOk == -1) Log::Warn("[chams] no style or overlay material made: chams off");
                 Log::Ok("[chams] %d/%d materials ready (visible + through walls, textures checked: %s), %d/%d styles, %d/%d overlays available",
                         made, (int)MTest, g_texCheck ? "yes" : "no", styles, StyleCount, ovs, OverlayCount);
             }
+        }
+
+        // A baked setting of a drawn material changed: made again once it stays put (kSettle),
+        // as a pending pair that replaces the drawn one once its textures loaded (kTexWait; until
+        // then the old one draws and keeps its key). Not loaded in time / missing: dropped, that
+        // key not tried again. Every pair made counts toward kMaxRemade (none can be released).
+        inline bool g_capLogged = false;
+        inline void RemakeStep(const StyleDef* sd, const StyleDef* od, double now) {
+            const Config& c = g_cfg;
+            int pending = 0;
+            for (int m = 0; m < MatCount; ++m) {   // pending pairs
+                if (!g_remOn[m]) continue;
+                Pair& r = g_rem[m];
+                // the drawn pair is being made again anyway / the setting went back to the drawn one
+                if (g_mState[m] != MReady || BakedKey(m, c) == g_live[m].key) { g_remOn[m] = false; continue; }
+                char bad[48] = {};
+                int ts = !Refresh(r) ? -2 : g_texCheck ? PairTex(m, r, bad, sizeof(bad)) : 1;
+#if SDK_TESTS
+                if (ts == 1 && g_testSlow.load() && now - g_remT[m] < kTestSlowT) ts = 0;
+#endif
+                if (ts == 1) {
+                    g_live[m] = r; g_remOn[m] = false; g_mCheckT[m] = now;   // published by Frame below
+                    g_remakeLive.fetch_add(1);
+                } else if (ts == 0 && now - g_remT[m] <= kTexWait) ++pending;
+                else {
+                    Log::Warn("[chams] material %s made again but texture %s %s: kept the old one", kMatTag[m], bad[0] ? bad : "?",
+                              ts == 0 ? "still not loaded" : ts == -1 ? "missing" : "not as expected");
+                    g_remBad[m] = r.key; g_remOn[m] = false;
+                }
+            }
+            for (const StyleDef* d : { sd, od }) {
+                if (!d) continue;
+                for (int p = 0; p < d->n; ++p) {
+                    int m = d->p[p].mat, key = BakedKey(m, c);
+                    if (g_mState[m] != MReady || key == g_live[m].key) { g_pendKey[m] = g_live[m].key; continue; }
+                    if (key == g_remBad[m] || (g_remOn[m] && key == g_rem[m].key)) { g_pendKey[m] = key; g_pendT[m] = now; continue; }
+                    if (key != g_pendKey[m]) { g_pendKey[m] = key; g_pendT[m] = now; continue; }
+                    if (now - g_pendT[m] < kSettle || g_remOn[m]) continue;   // settling / one pending at a time (this key next)
+                    if (g_remade.load() >= kMaxRemade) {
+                        if (!g_capLogged) { Log::Warn("[chams] %d material remakes this injection: new speed / scale / rim width apply after a reinject", kMaxRemade); g_capLogged = true; }
+                        continue;
+                    }
+                    if (g_makeBudget <= 0) continue;   // next frame
+                    g_remade.fetch_add(1);
+                    Pair np;
+                    if (!MakePair(m, c, np)) { g_remBad[m] = key; continue; }   // keep the old one, don't retry this key
+                    g_rem[m] = np; g_remOn[m] = true; g_remT[m] = now; ++pending;
+                }
+            }
+            g_remakePending = pending;
         }
 
         // Live: every texture of the passes' materials loaded right now (tests: chams_textures_ok)
@@ -833,9 +1077,9 @@ namespace Chams {
             if (!d) return true;
             for (int p = 0; p < d->n; ++p) {
                 int m = d->p[p].mat;
-                if (g_mState[m] != MReady) return false;
+                if (!Usable(m)) return false;
                 char bad[48];
-                if (g_texCheck && PairTex(g_mat[m], bad, sizeof(bad)) != 1) return false;
+                if (g_texCheck && PairTex(m, g_live[m], bad, sizeof(bad)) != 1) return false;
             }
             return true;
         }
@@ -855,8 +1099,8 @@ namespace Chams {
         switch (role) {
         case RSec: for (int k = 0; k < 4; ++k) o[k] = c.chams_col_sec[k]; break;
         case RStar: o[0] = o[1] = o[2] = 1.f; break;
-        case RPulse: {                       // speed = pulses per second
-            float w = 0.5f + 0.5f * (float)sin(ph * 6.283185307);
+        case RPulse: {                       // speed = pulses per second; the primary colour at speed 0
+            float w = c.chams_anim_speed > 0.f ? 0.5f + 0.5f * (float)sin(ph * 6.283185307) : 0.f;
             for (int k = 0; k < 4; ++k) o[k] = base[k] + (c.chams_col_sec[k] - base[k]) * w;
             break;
         }
@@ -897,25 +1141,79 @@ namespace Chams {
         long total = g_enemyDraws.load() + g_teamDraws.load();
         g_drawsFrame = total - g_lastTotal;
         g_lastTotal = total;
+        {   // layers / views the player draws came in since the last frame
+            int nl = 0, nv = 0, no = 0;
+            for (int i = 0; i < kLayerSlots; ++i) {
+                uintptr_t l = g_layerSeen[i].load();
+                bool on = l && g_layerN[i].load() > 0;
+                nl += on;
+                no += on && g_layerMode[i].load() != kModeCsgoForward;
+                nv += g_viewSeen[i].load() != 0;
+            }
+#if SDK_TESTS
+            static double s_layerLogT = -1e9;
+            double t = Now();
+            if ((nl != g_layers.load() || nv != g_views.load()) && nl && t - s_layerLogT > 5.0) {   // what the layers are (test builds)
+                s_layerLogT = t;
+                char line[512]; int o = 0;
+                for (int i = 0; i < kLayerSlots && o < 440; ++i) {
+                    uintptr_t l = g_layerSeen[i].load();
+                    if (!l) continue;
+                    o += sprintf_s(line + o, sizeof(line) - o, " [%p n=%ld mode %08X, now +30=%08X +48=%08X]", (void*)l, g_layerN[i].load(),
+                                   g_layerMode[i].load(), Read<uint32_t>(l + kLayerMode), Read<uint32_t>(l + 0x48));
+                }
+                Log::Info("[chams] player draws last frame: %d layer(s), %d view(s):%s", nl, nv, o ? line : "");
+            }
+#endif
+            g_layers = nl; g_views = nv; g_layersOther = no;
+            for (int i = 0; i < kLayerSlots; ++i) { g_layerSeen[i] = 0; g_layerN[i] = 0; g_layerMode[i] = 0; g_viewSeen[i] = 0; }
+        }
 
         const bool base = g_cfg.chams_enabled, ov = g_cfg.chams_ov_enabled;
         if (!g_ok || (!base && !ov)) { g_active = false; g_snapN = 0; g_entities = 0; g_texturesOk = 0; return; }
         if (!g_matTried) CreateMaterials();
         double now = Now();
+        g_makeBudget = kMakesPerFrame;
+
+        // fail closed: the owner handle never confirmed (bounded search), or the entry colour
+        // not the layout we write (one log line each)
+        static double s_last = 0.0;
+        double dt = now - s_last; s_last = now;
+        g_probeBudget.store(kProbePerFrame, std::memory_order_relaxed);
+        if (!g_ownerOk.load() && !g_ownerFail.load() && g_snapN.load() > 0 && g_active.load() && dt > 0.0 && dt < 1.0) {
+            g_probeTime += dt;
+            if (g_probeTime > kProbeGiveUp) {
+                g_ownerFail = true;
+                Log::Warn("[chams] owner handle not found in %.0f s of drawing with players in the snapshot (scene object +0x%llX and the search around it): chams off",
+                          g_probeTime, (unsigned long long)kOwner.load());
+            }
+        }
+        static bool s_colLogged = false;
+        if (g_colorOk.load() == -1 && !s_colLogged) {
+            s_colLogged = true;
+            Log::Warn("[chams] draw entry colour at +0x%llX not FF FF FF FF on players (%d of %d): layout changed, chams off",
+                      (unsigned long long)kColor, g_colBad.load(), g_colBad.load() + g_colGood.load());
+        } else if (g_colorOk.load() == 1 && !s_colLogged) {
+            s_colLogged = true;
+            Log::Ok("[chams] draw entry colour at +0x%llX verified on %d player draws", (unsigned long long)kColor, g_colGood.load());
+        }
+        if (g_ownerFail.load() || g_colorOk.load() == -1) { g_active = false; g_snapN = 0; g_passN = 0; g_ovN = 0; g_texturesOk = 0; return; }
+
 #if SDK_TESTS
         int test = g_testMissing.load();
-        test = test == 1 || test == 2 ? test : 0;
+        test = test >= 1 && test <= kTestModes ? test : 0;
         static int s_testWas = 0;
         if (test && test != s_testWas) {   // each time it is set: found again
-            int m = test == 1 ? MTest : MTestFb, r = test == 1 ? TTest : TTestFb;
-            g_mState[m] = MNotMade; g_mTries[m] = 0; g_roleIdx[r] = 0;
+            const int ms[kTestModes] = { MTest, MTestFb, MTestM }, rs[kTestModes] = { TTest, TTestFb, TTest };
+            int m = ms[test - 1];
+            Unpublish(m);
+            g_mState[m] = MNotMade; g_mTries[m] = 0; g_roleIdx[rs[test - 1]] = 0;
         }
         s_testWas = test;
 #else
         const int test = 0;
 #endif
         Pump(now, test);
-        if (g_matOk.load() != 1) { g_active = false; g_texturesOk = 0; return; }
 
         int st = g_cfg.chams_material;
         st = st < 0 ? 0 : st >= StyleCount ? StyleCount - 1 : st;
@@ -923,31 +1221,7 @@ namespace Chams {
         ot = ot < 0 ? 0 : ot >= OverlayCount ? OverlayCount - 1 : ot;
         const StyleDef* sd = base ? &kStyles[st] : nullptr;
         const StyleDef* od = ov ? (test ? &kTestOverlay[test - 1] : &kOverlays[ot]) : nullptr;
-
-        // a baked setting of the drawn materials changed: made again once it stays put. The new
-        // pair replaces the old one only when its textures loaded.
-        static bool s_capLogged = false;
-        for (const StyleDef* d : { sd, od }) {
-            if (!d) continue;
-            for (int p = 0; p < d->n; ++p) {
-                int m = d->p[p].mat, key = BakedKey(m, g_cfg);
-                if (g_mState[m] != MReady || key == g_mKey[m]) { g_pendKey[m] = g_mKey[m]; continue; }
-                if (key != g_pendKey[m]) { g_pendKey[m] = key; g_pendT[m] = now; continue; }
-                if (now - g_pendT[m] < kSettle) continue;
-                if (g_remade.load() >= kMaxRemade) {
-                    if (!s_capLogged) { Log::Warn("[chams] %d material remakes this injection: new speed / scale / rim width apply after a reinject", kMaxRemade); s_capLogged = true; }
-                    continue;
-                }
-                void* b[2] = {}; uintptr_t mm[2] = {}; char bad[48] = {};
-                if (!MakePair(m, g_cfg, b, mm)) { g_mKey[m] = g_pendKey[m] = key; continue; }   // keep the old one, don't retry this key
-                int ts = g_texCheck ? PairTex(mm, bad, sizeof(bad)) : 1;
-                if (ts == 1) { Commit(m, g_cfg, b, mm); g_remade.fetch_add(1); }
-                else {
-                    Log::Warn("[chams] material %s made again but texture %s not loaded (%d): kept the old one", kMatTag[m], bad, ts);
-                    g_mKey[m] = g_pendKey[m] = key;
-                }
-            }
-        }
+        if (g_tcState != TcWait) RemakeStep(sd, od, now);
 
         int n = 0, en = 0, tm = 0;
         if (local_pawn) {
@@ -966,18 +1240,14 @@ namespace Chams {
         g_ovXqz = g_cfg.chams_ov_xqz;
 
         // the passes: materials first, then the count (the hook never sees a pass without one).
-        // Only ready materials (every texture loaded) are published.
-        auto ready = [](const StyleDef* d) {
-            if (!d) return false;
-            for (int p = 0; p < d->n; ++p) if (g_mState[d->p[p].mat] != MReady) return false;
-            return true;
-        };
+        // Only usable materials (every texture loaded) are published; the style and the overlay
+        // each on their own (one unavailable: the other still draws).
         auto publish = [&](const StyleDef* d, std::atomic<uintptr_t> (*pm)[2], std::atomic<uint32_t> (*pc)[2],
                            std::atomic<int>& pn, const float* vis, const float* hid) {
-            if (!ready(d)) { pn.store(0, std::memory_order_release); return 0; }
+            if (!DefReady(d)) { pn.store(0, std::memory_order_release); return 0; }
             for (int p = 0; p < d->n; ++p)
                 for (int z = 0; z < 2; ++z) {
-                    pm[p][z].store(g_mat[d->p[p].mat][z], std::memory_order_relaxed);
+                    pm[p][z].store(g_live[d->p[p].mat].mat[z], std::memory_order_relaxed);
                     pc[p][z].store(RoleColor(d->p[p].role, z ? hid : vis, now), std::memory_order_relaxed);
                 }
             pn.store(d->n, std::memory_order_release);

@@ -2,6 +2,8 @@
 # Checked from its counters (draw entries it drew per kind since the case start / mark):
 #   load:    hook verified + installed, the 6 materials made (material_ok 1), active once on
 #   visible: enemy bot in front: its draws go through our material, no team draws, no XQZ pass
+#   layers:  the draw entry colour verified (FF FF FF FF), the owner handle found, and the bot's
+#            draws we paint are all in the colour pass (CsgoForward), not shadow / depth layers
 #   mate:    a team-mate bot in view: not drawn with chams_team 0, drawn with chams_team 1
 #   styles:  flat / shaded / glow each draw
 #   wall:    the bot behind the thin wall (no hitbox point visible), through walls on: XQZ pass draws
@@ -42,6 +44,16 @@ expect chams_enemy_draws > 0
 expect chams_draws_frame > 0
 expect chams_team_draws == 0
 expect chams_xqz_draws == 0
+
+case layers the bot's draws we paint: only the colour pass (shadow / depth layers pass through), colour layout verified
+place bot $dist
+wait 0.5
+expect chams_color_ok == 1
+expect chams_owner_fail == 0
+expect chams_views >= 1
+expect chams_layers >= 1
+expect chams_layers_other == 0     # measured: the bot comes in 5-7 layers (depth, shadow, ...); only CsgoForward is painted
+expect chams_draws_frame > 0
 
 case mate a team mate in view: not drawn with chams_team 0, drawn with chams_team 1
 mate 300 -96

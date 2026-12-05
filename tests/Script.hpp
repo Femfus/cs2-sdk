@@ -71,6 +71,7 @@ namespace Tests { namespace Script {
         long chE0 = 0, chT0 = 0, chX0 = 0;   // chams draw counters at the case start / mark
         long chCC0 = 0, chR0 = 0;            // chams colour changes / material remakes at the case start / mark
         long chO0 = 0, chOX0 = 0, chOr0 = 0, chOC0 = 0, chTM0 = 0;   // chams overlay draws (visible / xqz), original-material draws, overlay colour changes, missing textures
+        long chRL0 = 0, chPM0 = 0;           // chams remade pairs gone live, material pairs made
         // slow walk: speed on ticks with the plan on for 10+ ticks in a row
         int slowStreak = 0, slowSpTicks = 0; float slowSpMax = 0.f;
         // movement direction vs the held keys (anti-aim sweep): ticks >= 50 u/s on the ground
@@ -159,6 +160,7 @@ namespace Tests { namespace Script {
         c.penRuns0 = PenCrosshair::g_runs.load();
         c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
         c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load(); c.chO0 = Chams::g_ovDraws.load(); c.chOX0 = Chams::g_ovXqzDraws.load(); c.chOr0 = Chams::g_origDraws.load(); c.chOC0 = Chams::g_ovColChanges.load(); c.chTM0 = Chams::g_texMissing.load();
+        c.chRL0 = Chams::g_remakeLive.load(); c.chPM0 = Chams::g_pairsMade.load();
         c.selfTp0 = Ragebot::g_selfTpWaits;
         c.spCalls0 = Tests::g_spareCalls; c.spObjs0 = Tests::g_spareObjs; c.spStale0 = Tests::g_spareStale;
         c.spStaleCalls0 = Tests::g_spareStaleCalls;
@@ -489,6 +491,15 @@ namespace Tests { namespace Script {
         return true;
     }
 
+    // chams test hooks set like settings (`set chams_test_missing 1`): not in the config, off at
+    // every script start. nullptr = not a test hook.
+    inline std::atomic<int>* ChamsTestHook(const std::string& name) {
+        if (name == "chams_test_missing") return &Chams::g_testMissing;   // the overlay is a material with a missing texture (1; 2 with a fallback; 3 a missing g_tMask2)
+        if (name == "chams_test_noflat")  return &Chams::g_testNoFlat;    // the Flat material counts as unavailable
+        if (name == "chams_test_slow")    return &Chams::g_testSlow;      // remade pairs read "still loading" for 1 s
+        return nullptr;
+    }
+
     // chams (features/Chams.hpp): draws since the case start / mark, state now
     inline bool MetricChams(const State& S, const std::string& m, double& v) {
         const CaseRun& c = S.cur;
@@ -527,6 +538,16 @@ namespace Tests { namespace Script {
         else if (m == "chams_tex_check") v = Chams::g_texCheck.load() ? 1.0 : 0.0;
         else if (m == "chams_test_missing") v = Chams::g_testMissing.load();
         else if (m == "strafe_yaw_ref") v = Movement::g_testYawRef;
+        else if (m == "chams_test_noflat") v = Chams::g_testNoFlat.load();
+        else if (m == "chams_test_slow") v = Chams::g_testSlow.load();
+        else if (m == "chams_remake_live") v = Chams::g_remakeLive.load() - c.chRL0;
+        else if (m == "chams_remake_pending") v = Chams::g_remakePending.load();
+        else if (m == "chams_pairs_made") v = Chams::g_pairsMade.load() - c.chPM0;
+        else if (m == "chams_layers") v = Chams::g_layers.load();
+        else if (m == "chams_views") v = Chams::g_views.load();
+        else if (m == "chams_layers_other") v = Chams::g_layersOther.load();
+        else if (m == "chams_color_ok") v = Chams::g_colorOk.load();
+        else if (m == "chams_owner_fail") v = Chams::g_ownerFail.load() ? 1.0 : 0.0;
         else return false;
         return true;
     }
@@ -1881,9 +1902,9 @@ namespace Tests { namespace Script {
                 r.Out("set strafe_yaw_ref = %d (test hook)", Movement::g_testYawRef);
                 return Next;
             }
-            if (a[1] == "chams_test_missing") {   // test hook, not a setting: the chams overlay draws a material with a missing texture (1; 2 with a fallback)
-                Chams::g_testMissing = atoi(in.tail2.c_str());
-                r.Out("set chams_test_missing = %d (test hook)", Chams::g_testMissing.load());
+            if (std::atomic<int>* hook = ChamsTestHook(a[1])) {   // test hook, not a setting (ChamsTestHook)
+                *hook = atoi(in.tail2.c_str());
+                r.Out("set %s = %d (test hook)", a[1].c_str(), hook->load());
                 return Next;
             }
             if (!CfgSet(g_cfg, a[1].c_str(), in.tail2.c_str(), err)) return r.Failf("set: %s", err.c_str());
@@ -2264,6 +2285,7 @@ namespace Tests { namespace Script {
             c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0;
             c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
             c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load(); c.chO0 = Chams::g_ovDraws.load(); c.chOX0 = Chams::g_ovXqzDraws.load(); c.chOr0 = Chams::g_origDraws.load(); c.chOC0 = Chams::g_ovColChanges.load(); c.chTM0 = Chams::g_texMissing.load();
+            c.chRL0 = Chams::g_remakeLive.load(); c.chPM0 = Chams::g_pairsMade.load();
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);
@@ -2404,7 +2426,7 @@ namespace Tests { namespace Script {
 
         auto S = std::make_shared<State>();
         S->file = name;
-        Chams::g_testMissing = 0;   // test hook: off unless the script sets it
+        Chams::g_testMissing = 0; Chams::g_testNoFlat = 0; Chams::g_testSlow = 0;   // test hooks: off unless the script sets them
         Movement::g_testYawRef = 0; // test hook: this command's base yaw unless the script sets it
         std::string err;
         SetCheck check = [](const std::string& field, const std::string& value, std::string& e) {
@@ -2413,9 +2435,10 @@ namespace Tests { namespace Script {
                 if (value == "0" || value == "1") return true;
                 e = "strafe_yaw_ref takes 0 or 1"; return false;
             }
-            if (field == "chams_test_missing") {   // test hook (VSet)
-                if (value == "0" || value == "1" || value == "2") return true;
-                e = "chams_test_missing takes 0, 1 or 2"; return false;
+            if (ChamsTestHook(field)) {   // test hook (VSet)
+                int maxV = field == "chams_test_missing" ? Chams::kTestModes : 1;
+                if (value.size() == 1 && value[0] >= '0' && value[0] <= '0' + maxV) return true;
+                e = field + " takes 0.." + std::to_string(maxV); return false;
             }
             return CfgSet(c, field.c_str(), value.c_str(), e);
         };

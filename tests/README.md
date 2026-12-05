@@ -633,7 +633,18 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
   layout verified), `chams_textures_ok` (every texture of the drawn materials loaded now, no error
   texture), `chams_tex_missing` (textures found missing since the mark). Test hook (not a setting):
   `set chams_test_missing 1` makes the overlay a material whose texture does not exist (must be
-  found missing and never drawn), `2` the same with a fallback that loads (the fallback draws).
+  found missing and never drawn), `2` the same with a fallback that loads (the fallback draws),
+  `3` a missing texture other than `g_tColor` / `g_tMask1` (`g_tMask2`: only that material is
+  unavailable). More test hooks: `chams_test_noflat 1` (the Flat material counts as unavailable:
+  its styles off, the overlay still draws), `chams_test_slow 1` (remade material pairs read "still
+  loading" for 1 s). All three are 0 at every script start. Remakes: `chams_remake_live` (remade
+  pairs that replaced the drawn one) and `chams_pairs_made` (material pairs made) since the mark,
+  `chams_remake_pending` (remade pairs waiting for their textures now). Layout checks:
+  `chams_color_ok` (1 the draw entry colour read FF FF FF FF on players, -1 not: chams off),
+  `chams_owner_fail` (the owner handle not found in time: chams off), `chams_layers` /
+  `chams_views` (distinct layer / view arguments of the draws we painted, last frame),
+  `chams_layers_other` (of those, layers not the colour pass CsgoForward: 0; a player is drawn in
+  5-7 layers a frame, depth / shadow ones pass through).
 
 ### Movement stability (`stability.txt`, `[stab]` lines)
 
@@ -686,8 +697,8 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (no fewer than 8 segments on a tick the step pool did not cap, >= 1.5 on average, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
 | `chams.txt` | chams: hook verified and materials made; an enemy bot in front drawn with our material (no team / XQZ draws); a team mate in view not drawn with `chams_team` 0, drawn with 1; flat / shaded / glow each draw; the bot behind the thin wall (`bot_visible` 0) drawn by the XQZ pass; still drawn after `bot_kill` + respawn; nothing drawn when off | ~30 entries a frame per bot (9,400-9,600 in 1 s), the same through the wall |
 | `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
-| `chams_mats.txt` | chams materials: all 9 styles available and each draws the enemy bot; Flat paints the set colour; Pulse / Rainbow / Rim colour changes every frame when animated, stands still at speed 0 (pulse half way, rainbow grey at saturation 0 + brightness 0.5, rim = the rim colour); a new speed / scale / rim width remakes the layer materials and they still draw; Galaxy's three passes through the wall (XQZ); nothing drawn when off | ~300 colour changes a second animated |
-| `chams_overlay.txt` | chams textures and overlays: texture check verified, all 9 styles and 6 overlays available with every texture loaded; chams off + each overlay: the model's own material, then the overlay; each overlay over each style; pulse / rainbow overlay colour changes every frame, steady at speed 0, glow = colour x intensity; a new overlay speed remakes the galaxy / energy overlay materials; overlay through walls (chams off) draws the bot behind the thin wall; overlay off = no overlay draws; test hook: a missing texture found and never drawn (the style still draws), with a fallback the fallback draws | 390 checks pass in ~75 s |
+| `chams_mats.txt` | chams materials: all 9 styles available and each draws the enemy bot; Flat paints the set colour; Pulse / Rainbow / Rim colour changes every frame when animated, stands still at speed 0 (pulse the primary colour, rainbow grey at saturation 0 + brightness 0.5, rim = the rim colour); a new speed / scale / rim width remakes the layer materials and they still draw; a remake still loading (test hook) replaces the drawn pair only once loaded, one pending per material; Galaxy's three passes through the wall (XQZ); nothing drawn when off | ~300 colour changes a second animated |
+| `chams_overlay.txt` | chams textures and overlays: texture check verified, all 9 styles and 6 overlays available with every texture loaded; chams off + each overlay: the model's own material, then the overlay; each overlay over each style; pulse / rainbow overlay colour changes every frame, steady at speed 0, glow = colour x intensity; a new overlay speed remakes the galaxy / energy overlay materials; overlay through walls (chams off) draws the bot behind the thin wall; overlay off = no overlay draws; test hook: a missing texture found and never drawn (the style still draws), with a fallback the fallback draws; a missing `g_tMask2` takes only its own material away; Flat unavailable (test hook): the overlay still draws | 390 checks pass in ~75 s |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
 

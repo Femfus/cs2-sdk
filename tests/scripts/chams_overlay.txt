@@ -15,6 +15,11 @@
 #   missing:  test hook chams_test_missing 1: the overlay is a material whose texture does not
 #             exist; it is found missing (one log line) and never drawn, the style still is
 #   fallback: chams_test_missing 2: the same texture with a fallback that loads: the fallback draws
+#   missingmask: chams_test_missing 3: a missing texture we set other than g_tColor / g_tMask1
+#             (g_tMask2): only that material unavailable; every style / overlay still is, and a
+#             material made after it (2: white mask) still makes and draws
+#   noflat:   test hook chams_test_noflat 1 (Flat unavailable): Flat / Galaxy off, the overlay
+#             still draws over the model's own material; back on: the style draws again
 # Run: python tests/run.py scripts/chams_overlay.txt [dist=800 min=150 max=1200 thinyaw=-90.7]
 param dist 800
 param min 150
@@ -246,3 +251,67 @@ expect chams_ov_draws > 0
 expect chams_orig_draws > 0
 expect chams_textures_ok == 1
 set chams_test_missing 0
+
+case missingmask a missing texture we set other than g_tColor / g_tMask1: only that material unavailable
+set chams_enabled 1
+set chams_material 0
+set chams_ov_enabled 1
+set chams_ov_type 0
+set chams_ov_xqz 0
+place bot $dist
+wait 0.3
+mark
+set chams_test_missing 3
+wait 0.5
+expect chams_test_missing == 3
+expect chams_tex_missing >= 1
+expect chams_ov_passes == 0
+mark
+wait 0.5
+expect chams_ov_draws == 0
+expect chams_enemy_draws > 0
+expect chams_passes == 1
+expect chams_styles_ok == 9
+expect chams_ovs_ok == 6
+set chams_test_missing 2           # a material made after it (white mask): the white role still loads
+wait 0.5
+mark
+wait 0.5
+expect chams_ov_passes == 1
+expect chams_ov_draws > 0
+expect chams_textures_ok == 1
+set chams_test_missing 0
+
+case noflat the Flat material unavailable (test hook): its styles off, the overlay still draws over the model's own material
+set chams_enabled 1
+set chams_material 0
+set chams_ov_enabled 1
+set chams_ov_type 0
+set chams_ov_xqz 0
+place bot $dist
+set chams_test_noflat 1
+wait 0.3
+mark
+wait 0.5
+expect chams_material_ok == 1
+expect chams_styles_ok == 7
+expect chams_style_ok == 0
+expect chams_ovs_ok == 6
+expect chams_active == 1
+expect chams_passes == 0
+expect chams_ov_passes == 1
+expect chams_orig_draws > 0
+expect chams_ov_draws > 0
+expect chams_enemy_draws > 0
+set chams_ov_enabled 0             # nothing left to draw: off, not broken
+wait 0.3
+expect chams_active == 0
+set chams_test_noflat 0
+set chams_ov_enabled 1
+wait 0.3
+mark
+wait 0.5
+expect chams_styles_ok == 9
+expect chams_passes == 1
+expect chams_ov_draws > 0
+expect chams_orig_draws == 0
