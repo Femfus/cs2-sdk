@@ -48,25 +48,38 @@ namespace Movement {
     // third of a tick earlier than predicted; with this mask no such miss was seen.
     constexpr uint64_t kMaskMove = Trace::kMaskCamera | 0x10;
 
-    // Landing inside the coming tick: the fraction of the tick at which the player's hull,
-    // moved along this tick's velocity, hits something, or -1. Gravity is applied half
-    // before and half after the move, so within one tick the path is a straight line with
-    // vertical speed vz - g*dt/2. The sweep follows the horizontal motion too: a trace
-    // straight down missed landings on rising ground by up to a third of a tick.
+    // Landing ahead: the time (in ticks from now) at which the player's hull, moved along
+    // its velocity, hits something, or -1 if not within `horizon` ticks. Gravity is applied
+    // half before and half after the move, so within one tick the path is a straight line
+    // with vertical speed vz - g*dt/2 (the next tick starts lower and g*dt slower). The sweep
+    // follows the horizontal motion too: a trace straight down missed landings on rising
+    // ground by up to a third of a tick.
     // Measured: the game's landing time (quantized to 1/64 tick) came out about 0.1 tick
-    // before the predicted one.
-    inline float PredictLandFrac(uintptr_t pawn) {
+    // (kLandBias) before the predicted one. So a prediction in [1, 1.1) is a landing inside
+    // THIS tick: a sweep of one tick only (-1 there) let the strafer steer through it and
+    // the bhop release the jump (review finding 1); the callers look kLandHorizon ahead.
+    constexpr float kLandBias    = 0.1f;   // ticks: the game lands this much before the prediction
+    constexpr float kLandHorizon = 1.3f;   // ticks the callers look ahead
+    inline float PredictLandFrac(uintptr_t pawn, float horizon = 1.f) {
         if (!Trace::Ok()) return -1.f;
         Vector3 o = GetAbsOrigin(pawn);
         Vector3 v = Read<Vector3>(pawn + m_vecAbsVelocity);
         const float dt = 1.f / 64.f, g = 800.f, half = 15.9f;
-        float vmid = v.z - g * dt * 0.5f;
-        if (vmid >= 0.f) return -1.f;
         // cube centred half a hull above the feet (its bottom just above the origin)
         Vector3 a{ o.x, o.y, o.z + half + 0.1f };
-        Vector3 b{ a.x + v.x * dt, a.y + v.y * dt, a.z + vmid * dt };
-        float f = Trace::Fraction(pawn, a, b, kMaskMove, 4, half);
-        return f < 1.f ? f : -1.f;
+        float vz = v.z;
+        for (float t0 = 0.f; t0 < horizon; t0 += 1.f) {
+            float span = horizon - t0 < 1.f ? horizon - t0 : 1.f;   // the part of this tick swept
+            float vmid = vz - g * dt * 0.5f;
+            if (vmid < 0.f) {
+                Vector3 b{ a.x + v.x * dt * span, a.y + v.y * dt * span, a.z + vmid * dt * span };
+                float f = Trace::Fraction(pawn, a, b, kMaskMove, 4, half);
+                if (f < 1.f) return t0 + f * span;
+            }
+            a = { a.x + v.x * dt, a.y + v.y * dt, a.z + vmid * dt };   // the next tick's start
+            vz -= g * dt;
+        }
+        return -1.f;
     }
 
     inline bool OnGround(uintptr_t pawn) {
@@ -85,9 +98,14 @@ namespace Movement {
     // the start of the first grounded tick is only inside that window when L is in the
     // last quarter of the previous tick. Landings earlier in a tick (measured above
     // 245 u/s: 6 of 22) jumped at L + 1 tick and lost a third of their speed to ground
-    // friction. So when PredictLandFrac says the landing is inside this tick (before 0.9
-    // of it), the press goes into this air tick at f - 0.1 (the measured bias of the
-    // prediction), and the grounded-tick press is skipped. If the pawn is still on the
+    // friction. So when PredictLandFrac puts the landing before kBhopAirPress (1.2 ticks:
+    // with the 0.1 bias that is a landing up to ~0.1 into the next tick, and a press at the
+    // end of this one is still inside its window), the press goes into this air tick at
+    // f - 0.1 (the measured bias of the prediction, at most 0.99), and the grounded-tick
+    // press is skipped. (The cutoff used to be 0.9 of this tick on a one-tick sweep, which
+    // left out the landings at 0.8-1.1 the bias puts inside the tick: review finding 6.)
+    // Pressed in the last air tick too (the landing came later than predicted): the key is
+    // let go at 0 first, so this press is a fresh one. If the pawn is still on the
     // ground on the next tick (no jump at L, e.g. too slow), the key is released and
     // pressed again at the start of that tick, which jumps at L + 1 tick as before.
     // Measured with strafing above 245 u/s: 11 of 11 mid-tick landings jumped at L
@@ -97,6 +115,8 @@ namespace Movement {
     inline int   g_mode = Release;
     inline float g_when = 0.f;
     inline bool  g_airPressed = false;   // last tick pressed in the air for a predicted landing
+    inline bool  g_airRepress = false;   // PressAir with the last tick's air press still held: release at 0 first
+    constexpr float kBhopAirPress = 1.2f; // ticks: press in this air tick when the landing is predicted before this
     inline int   g_groundPresses = 0;    // grounded ticks in a row that pressed jump
 
     // Writes the jump decision into the finished command.
@@ -135,10 +155,11 @@ namespace Movement {
                 g_airPressed = false;
             } else {
                 g_groundPresses = 0;
-                float f = PredictLandFrac(ctx.pawn);
-                if (f >= 0.f && f < 0.9f) {
+                float f = PredictLandFrac(ctx.pawn, kLandHorizon);
+                if (f >= 0.f && f < kBhopAirPress) {
                     g_mode = PressAir;
-                    g_when = f - 0.1f < 0.f ? 0.f : (f - 0.1f > 0.99f ? 0.99f : f - 0.1f);
+                    g_when = f - kLandBias < 0.f ? 0.f : (f - kLandBias > 0.99f ? 0.99f : f - kLandBias);
+                    g_airRepress = g_airPressed;
                     g_airPressed = true;
                 } else {
                     g_mode = Release;
@@ -169,6 +190,7 @@ namespace Movement {
                 break;
             case PressAir:
                 cmd.RemoveSteps(IN_JUMP);
+                if (g_airRepress) cmd.AddStep(IN_JUMP, false, 0.f);
                 cmd.AddStep(IN_JUMP, true, g_when);
                 break;
             case Repress:
@@ -221,7 +243,8 @@ namespace Movement {
     //
     // Directional (StrafeDirectional): one segment per tick. The wish direction goes to the
     //   side of the velocity heading where the player wants to go (view yaw + the held WASD
-    //   keys; no keys: along the view), at the angle above (90 deg when a >= 30 - margin).
+    //   keys, none: along the view; strafe_follow 1: the view only), at the angle above, or
+    //   the angle that turns exactly onto the far edge of a +-turn/2 band around it (PlanStrafe).
     //   Done with per-step view angles: one movement key held all tick and ONE angle-only
     //   step at when = 1.0 whose running yaw puts that key along the wish direction. The
     //   base angles stay what aim / anti-aim sent.
@@ -241,8 +264,11 @@ namespace Movement {
     //   which strips the step angles with ViewStrip): nothing strips them after it, and it
     //   never touches the base angles, so aim / anti-aim stay free. It yields (the command
     //   goes out as the others left it) on a tick where the ragebot owns the movement (ground
-    //   auto-stop, air stop, slow walk), presses attack / attack2, lands (the jump press of
-    //   the bhop lies in it), or is on the ground.
+    //   auto-stop, air stop, slow walk), presses attack / attack2, or is on the ground. A tick
+    //   with a landing ahead (PredictLandFrac, 1.3 ticks) steers only up to 0.15 tick before
+    //   it and lets the keys go there (StrafeDecide); with less than 2/64 of the tick left
+    //   before it, it yields. A plan is made once per tick and the command edited only when
+    //   it fits (UserCmd::StepSnap).
     enum StrafeMode : int { StrafeOff = 0, StrafeDirectional, StrafeSubtick, StrafeCount };
     inline const char* kStrafeNames = "Off\0Directional\0Subtick\0";
 
@@ -254,6 +280,8 @@ namespace Movement {
     constexpr float kStrafeSideTol  = 0.1f;    // deg: closer to the wish direction = alternate sides
     constexpr int   kStrafeMaxTotal = 11;      // steps per command in all (ours + the others')
     constexpr int   kStrafeMinSteps = 2, kStrafeMaxSteps = 11;
+    constexpr float kStrafeLandLead = 0.15f;   // ticks: the plan ends this far before a predicted landing (its 0.1 bias + 0.05)
+    constexpr float kStrafeMinEnd   = 2.f / 64.f;   // less of the tick than this before the landing: no strafe
 
     // ---- sv_subtick_movement_view_angles ----
     // Its ConVar handle (client.dll) is found by its registration:
@@ -300,7 +328,8 @@ namespace Movement {
 
     // ---- state ----
     // decided on the first call of a tick (later calls of the tick see a partly predicted
-    // pawn), applied on every call (the game rebuilds the step list each call)
+    // pawn); the plan is made once per tick too and applied on every call (the game rebuilds
+    // the step list each call), so every call of a tick sends the same segments and sides
     inline int      g_sTick   = -1;
     inline bool     g_sOn     = false;        // strafing this tick
     inline float    g_sVx = 0.f, g_sVy = 0.f; // velocity at the tick start
@@ -309,9 +338,15 @@ namespace Movement {
     inline float    g_sFric   = kStrafeFric;
     inline uint64_t g_sKeys   = 0;            // movement keys held this tick
     inline float    g_sKeyAng = 90.f;         // their direction relative to the step yaw (deg)
-    inline int      g_sSide0  = 1, g_sSideEnd = 1;   // side at the tick start / after the last segment planned
+    inline float    g_sEnd    = 1.f;          // the steered plan ends here (< 1: a landing follows, a neutral tail to 1)
+    inline int      g_sSide0  = 1, g_sSideEnd = 1;   // side at the tick start / after the last segment applied
     inline float    g_sPrevV2 = 0.f;          // speed^2 at the start of the last strafed tick
     inline int      g_sPrevTick = -1;
+    // the plan of this tick (g_sPlanTick): reused on the tick's later calls
+    inline int             g_sPlanTick = -1;
+    inline UserCmd::YawPlan g_sPlan;
+    inline float           g_sPlanVx = 0.f, g_sPlanVy = 0.f;
+    inline int             g_sPlanSide = 1;
     // debug / tests (game thread writes, render thread reads)
     inline const char*   g_strafeWhy   = "off";  // why it did not strafe (or "air")
     inline int           g_strafeSegs  = 0;      // segments of the last applied plan
@@ -324,6 +359,13 @@ namespace Movement {
     inline float         g_strafePredSpeed = 0.f;// predicted speed after g_strafeApplied
     inline float         g_strafeModelErr = 0.f; // |predicted - read| speed of the last strafed tick
     inline volatile LONG g_strafeTicks = 0, g_strafeYields = 0, g_strafeStarved = 0, g_strafeGateFails = 0;
+    inline volatile LONG g_strafeReplans = 0;    // a later call of a tick could not fit the tick's plan: fewer segments
+    inline volatile LONG g_strafeRestores = 0;   // no plan fit after the command was edited: put back as it was
+    inline volatile LONG g_strafeCuts = 0;       // ticks whose plan ended before a predicted landing (keys let go there)
+    // the last tick's final state (the last call's command is the one sent), for the velocity graph
+    inline int           g_strafeDoneTick = -1;
+    inline bool          g_strafeDone = false;   // that tick was strafed
+    inline const char*   g_strafeWhyDone = "off";
     // pool-capped: a plan with fewer segments than wanted because the command slot had too
     // few spare step objects (the strafer never allocates: the game sizes the pool from its
     // own steps, so an unfocused test run with only W / jump steps keeps it at 1-4)
@@ -331,16 +373,50 @@ namespace Movement {
     inline int           g_strafeWant   = 0;     // segments it wanted then
     inline bool          g_strafeCapped = false; // the last applied plan was pool-capped
     inline float         g_strafePlanWish = 0.f; // world yaw of the last segment's wish direction (tests: measured vs the velocity change)
-    // Tests (tests/Script.hpp test hook "strafe_yaw_ref"): which yaw the server's running sum
-    // of step yaw deltas starts from. 0: this command's base yaw; 1: the previous sent command's.
+    // Tests (tests/Script.hpp test hook "strafe_yaw_ref"): which yaw the running sum of step yaw
+    // deltas starts from. 0: this command's base yaw (what the server does: tests/scripts/
+    // yawref.txt); 1: the previous sent command's (the control that shows the difference).
     inline int           g_testYawRef = 0;
     inline int           g_sBaseTick = -1;          // tick of g_sBaseYaw
     inline float         g_sBaseYaw = 0.f;          // base yaw at the last call (what the command is sent with: nothing after us changes it)
     inline float         g_sPrevBaseYaw = NAN;      // the previous tick's sent base yaw (NaN: unknown)
 
-    // The plan for n segments from the tick-start state (pure: the same n gives the same plan
-    // on every call of the tick). Returns the predicted velocity after the tick.
-    inline void PlanStrafe(int n, UserCmd::YawPlan& p, float& vxOut, float& vyOut) {
+    // The turn (deg) of a segment that moves with the wish direction phi (rad) off the heading:
+    // the velocity (speed sp along the heading) gets s = min(a, cap - sp cos phi) along it.
+    inline float SegTurn(float sp, float a, float cap, float phi) {
+        float s = cap - sp * cosf(phi);
+        if (s > a) s = a;
+        if (s <= 0.f) return 0.f;
+        return atan2f(s * sinf(phi), sp + s * cosf(phi)) / 0.017453292f;
+    }
+    // The wish angle (rad, in [no gain, phiMax]) whose segment turns the velocity by `want` deg
+    // (0 <= want <= SegTurn(phiMax)): the turn grows with the angle there, so a bisection.
+    inline float SolveTurn(float sp, float a, float cap, float phiMax, float want) {
+        float lo = acosf(cap / sp < 1.f ? cap / sp : 1.f), hi = phiMax;
+        if (lo > hi) lo = hi;
+        for (int i = 0; i < 24; ++i) {
+            float mid = 0.5f * (lo + hi);
+            if (SegTurn(sp, a, cap, mid) < want) lo = mid; else hi = mid;
+        }
+        return hi;
+    }
+
+    // The plan for n segments over [0, end] from the tick-start state (pure: the same inputs
+    // give the same plan). `splits`: the times of the steps the command keeps (buttons): the
+    // server ends a segment at each of them too, with the same angles, so the speed model runs
+    // those parts apart (the 30 u/s cap holds per part). Returns the predicted velocity after
+    // the plan and the side of its last turn.
+    //
+    // Each segment's wish direction: d = the wish direction - the velocity heading; thMax = the
+    // turn of the best-gain angle (acos(d* / |v|)). The heading is steered to the far edge of a
+    // band thMax / 2 wide on each side of the wish direction: turn d + side x thMax / 2 (side:
+    // toward the wish, or across it when on it), at most thMax, with the angle that turns
+    // exactly that much. Once settled every segment turns thMax across the wish (full gain) and
+    // the heading swings +-thMax / 2 around it. (Before: always thMax, the side only flipping
+    // within 0.1 deg, so one segment per tick zigzagged and overshot 2-8 deg a tick: review
+    // finding 4.)
+    inline void PlanStrafe(int n, float end, const float* splits, int ns, UserCmd::YawPlan& p,
+                           float& vxOut, float& vyOut, int& sideOut) {
         const float kRad = 0.017453292f;
         float vx = g_sVx, vy = g_sVy, prev = 0.f;
         float accel = kStrafeAccel * g_sW * g_sFric;              // u/s per second
@@ -348,9 +424,8 @@ namespace Movement {
         int side = g_sSide0;
         p.n = n;
         for (int k = 0; k < n; ++k) {
-            float w = (k == n - 1) ? 1.f : roundf(64.f * (float)(k + 1) / (float)n) / 64.f;
+            float w = (k == n - 1) ? end : roundf(64.f * end * (float)(k + 1) / (float)n) / 64.f;
             float a = accel * (w - prev) / 64.f;                  // this segment's share of the tick
-            prev = w;
             float sp = sqrtf(vx * vx + vy * vy);
             float dstar = cap - a - kStrafeMargin;
             if (dstar < 0.f) dstar = 0.f;
@@ -358,18 +433,33 @@ namespace Movement {
             if (sp > dstar + 1.f) {
                 float head = atan2f(vy, vx) / kRad;
                 float d = AntiAim::Normalize(g_sWish - head);
+                float phiMax = acosf(dstar / sp);
+                float thMax = SegTurn(sp, a, cap, phiMax);
                 if (d > kStrafeSideTol) side = 1;
                 else if (d < -kStrafeSideTol) side = -1;
                 else side = -side;
-                wish = head + (float)side * acosf(dstar / sp) / kRad;
+                float t = d + (float)side * 0.5f * thMax;
+                if (t > thMax) t = thMax;
+                if (t < -thMax) t = -thMax;
+                side = t >= 0.f ? 1 : -1;
+                float at = fabsf(t);
+                float phi = at >= thMax - 1e-4f ? phiMax : SolveTurn(sp, a, cap, phiMax, at);
+                wish = head + (float)side * phi / kRad;
             }
             float wr = wish * kRad, wx = cosf(wr), wy = sinf(wr);
-            float add = cap - (vx * wx + vy * wy);
-            if (add > 0.f) { float s = a < add ? a : add; vx += wx * s; vy += wy * s; }
+            auto part = [&](float len) {
+                float add = cap - (vx * wx + vy * wy), ap = accel * len / 64.f;
+                if (add > 0.f && ap > 0.f) { float s = ap < add ? ap : add; vx += wx * s; vy += wy * s; }
+            };
+            float t0 = prev;
+            for (int i = 0; i < ns; ++i)
+                if (splits[i] > t0 + 1e-6f && splits[i] < w - 1e-6f) { part(splits[i] - t0); t0 = splits[i]; }
+            part(w - t0);
+            prev = w;
             p.when[k] = w;
             p.yaw[k]  = AntiAim::Normalize(wish - g_sKeyAng);   // the held key's angle is added back by the game
         }
-        g_sSideEnd = side;
+        sideOut = side;
         vxOut = vx; vyOut = vy;
     }
 
@@ -380,6 +470,14 @@ namespace Movement {
         if (f == 0.f && l == 0.f) return false;
         ang = atan2f(l, f) / 0.017453292f;
         return true;
+    }
+
+    // The direction the strafer speeds up toward (world yaw): the view yaw, plus the player's
+    // movement keys with strafe_follow 0 (none held: along the view), or the view alone with 1.
+    inline float StrafeWishYaw(float viewYaw, uint64_t rawKeys) {
+        float f, l, ang = 0.f;
+        bool keys = g_cfg.strafe_follow == 0 && KeyDir(rawKeys, f, l, ang);
+        return AntiAim::Normalize(viewYaw + (keys ? ang : 0.f));
     }
 
     // The decision of a new tick.
@@ -402,7 +500,25 @@ namespace Movement {
         uint8_t mt = Read<uint8_t>(ctx.pawn + AntiAim::m_MoveType);
         if (mt == AntiAim::MOVETYPE_NOCLIP || mt == AntiAim::MOVETYPE_OBSERVER || mt == AntiAim::MOVETYPE_LADDER) { g_strafeWhy = "movetype"; return; }
         if (OnGround(ctx.pawn)) { g_strafeWhy = "ground"; return; }
-        if (PredictLandFrac(ctx.pawn) >= 0.f) { g_strafeWhy = "landing"; return; }
+        // A landing ahead (kLandHorizon ticks): the game lands ~kLandBias before the prediction,
+        // so the steered plan ends kStrafeLandLead before it; the rest of the tick (the landing,
+        // the bhop's jump at it) is one neutral segment whose angle points the held key along the
+        // velocity: no air acceleration (v . wish > 30) and none on the ground (v . wish > the
+        // wishspeed), only what the game does to a landing anyway. (Letting the key go there
+        // instead cost the next air tick a key press step, more than the unfocused test runs'
+        // step pool has.)
+        // (Before: the sweep saw one tick only, so a landing in the last ~0.1 of the tick was
+        // steered through, and its ground part ran with the side key held: review finding 1.)
+        // Too little of the tick left before it: no strafe this tick.
+        g_sEnd = 1.f;
+        float lf = PredictLandFrac(ctx.pawn, kLandHorizon);
+        if (lf >= 0.f) {
+            float e = floorf((lf - kStrafeLandLead) * 64.f) / 64.f;
+            if (e < 1.f) {
+                if (e < kStrafeMinEnd) { g_strafeWhy = "landing"; return; }
+                g_sEnd = e;
+            }
+        }
 
         Vector3 v = Read<Vector3>(ctx.pawn + m_vecAbsVelocity);
         if (!std::isfinite(v.x) || !std::isfinite(v.y)) { g_strafeWhy = "velocity"; return; }
@@ -415,10 +531,9 @@ namespace Movement {
         }
         g_sPrevV2 = v2; g_sPrevTick = ctx.tick;
 
-        // wish direction: the real view yaw + the player's keys (none: along the view)
-        float f, l, ang = 0.f;
-        g_sWish = AntiAim::Normalize(ctx.view.y + (KeyDir(g_rawKeys, f, l, ang) ? ang : 0.f));
+        g_sWish = StrafeWishYaw(ctx.view.y, g_rawKeys);
         // the key held: what the last command left held if it has a direction, else A
+        float f, l, ang = 0.f;
         uint64_t prev = ctx.cmd.PrevSentKeys();
         if (KeyDir(prev, f, l, ang)) { g_sKeys = prev; g_sKeyAng = ang; }
         else { g_sKeys = UserCmd::IN_MOVELEFT; g_sKeyAng = 90.f; }
@@ -428,7 +543,7 @@ namespace Movement {
         if (Read<uint32_t>(ctx.pawn + m_fFlags) & (1u << 1)) vmax *= kStrafeDuck;   // FL_DUCKING
         g_sW = vmax;
         g_sFric = kStrafeFric;
-        g_strafeWhy = "air";
+        g_strafeWhy = g_sEnd < 1.f ? "air (landing cut)" : "air";
         g_sOn = true;
     }
 
@@ -444,6 +559,11 @@ namespace Movement {
     //   rageOwns: the ragebot drives the movement this tick (auto-stop, air stop, slow walk)
     //   fric:     the movement services' surface friction (<= 0: unknown)
     //   vmaxFn(float&): the weapon's max speed, false if unknown
+    //
+    // The command is edited only for a plan that fits: it is saved first (UserCmd::StepSnap)
+    // and put back as it was when no plan fits (before, the keys were already forced and the
+    // mouse steps stripped then, so the tick went out with the side key held and no angle
+    // step: a sideways push; review finding 2).
     template<typename VmaxFn>
     inline void Strafe(TickContext& ctx, bool rageOwns, float fric, VmaxFn&& vmaxFn) {
         if (ctx.tick < 0) return;
@@ -454,7 +574,11 @@ namespace Movement {
             if (have) { g_sBaseYaw = va.y; g_sBaseTick = ctx.tick; }
         }
         if (ctx.tick != g_sTick) {
+            g_strafeDoneTick = g_sTick;
+            g_strafeDone     = g_sTick >= 0 && g_strafeApplied == g_sTick;
+            g_strafeWhyDone  = g_strafeWhy;
             g_sTick = ctx.tick;
+            g_sPlanTick = -1;
             StrafeDecide(ctx, vmaxFn);
             if (g_sOn && std::isfinite(fric) && fric > 0.01f && fric <= 1.f) g_sFric = fric;
         }
@@ -465,62 +589,103 @@ namespace Movement {
             StrafeSkip(ctx.tick, g_strafeYields);
             return;
         }
+        bool cut = g_sEnd < 1.f;
+        UserCmd::StepSnap snap;
+        // a landing tick that cannot fit its cut plan yields as a landing tick always did (the
+        // command as the others left it); any other tick is starved
+        if (!cmd.SaveSteps(snap)) { g_strafeWhy = cut ? "landing" : "no steps"; StrafeSkip(ctx.tick, cut ? g_strafeYields : g_strafeStarved); return; }
+        auto giveUp = [&]() {
+            cmd.RestoreSteps(snap);
+            InterlockedIncrement(&g_strafeRestores);
+            g_strafeWhy = cut ? "landing" : "no steps";
+            StrafeSkip(ctx.tick, cut ? g_strafeYields : g_strafeStarved);
+        };
         // objects: the key change from the previous command (none when it is the same key)
-        // costs a step each; the player's key steps are freed by SetMoveKeys
-        // (the mouse deltas go first: a mouse step is then a free object for the key change too)
+        // costs a step each, and a landing cut's neutral tail one angle step; the player's key
+        // steps are freed by SetMoveKeys (the mouse deltas go first: a mouse step is then a free
+        // object for the key change too)
         cmd.StripViewDeltas();
         int kept = 0, avail = 0, moveSteps = 0;
-        if (!cmd.YawBudget(kept, avail, moveSteps)) { g_strafeWhy = "no steps"; StrafeSkip(ctx.tick, g_strafeStarved); return; }
+        if (!cmd.YawBudget(kept, avail, moveSteps)) { giveUp(); return; }
         uint64_t prev = cmd.PrevSentKeys() & UserCmd::kMoveKeys;
         uint64_t diff = prev ^ g_sKeys;
-        int keyEv = 0;
+        int keyEv = 0, tail = cut ? 1 : 0;
         for (uint64_t d = diff; d; d &= d - 1) ++keyEv;
-        int keptAfter = kept - moveSteps + keyEv, freeAfter = avail + moveSteps - keyEv;
+        int keptAfter = kept - moveSteps + keyEv + tail, freeAfter = avail + moveSteps - keyEv - tail;
         int want = g_cfg.strafe_mode == StrafeDirectional ? 1
                  : (g_cfg.strafe_steps < kStrafeMinSteps ? kStrafeMinSteps : (g_cfg.strafe_steps > kStrafeMaxSteps ? kStrafeMaxSteps : g_cfg.strafe_steps));
+        int ends = (int)(g_sEnd * 64.f + 0.5f);                  // distinct 1/64 segment ends there are
         int n = want;
         if (n > freeAfter) n = freeAfter;
         if (n > kStrafeMaxTotal - keptAfter) n = kStrafeMaxTotal - keptAfter;
-        if (n > UserCmd::kMaxYawSegs) n = UserCmd::kMaxYawSegs;
-        if (n < 1) { g_strafeWhy = "no steps"; StrafeSkip(ctx.tick, g_strafeStarved); return; }
+        if (n > UserCmd::kMaxYawSegs - tail) n = UserCmd::kMaxYawSegs - tail;
+        if (n > ends) n = ends;
+        if (n < 1) { giveUp(); return; }
         // the most segments the step limits allow without the spare-object limit
         int nNoPool = want;
         if (nNoPool > kStrafeMaxTotal - keptAfter) nNoPool = kStrafeMaxTotal - keptAfter;
         if (nNoPool > UserCmd::kMaxYawSegs) nNoPool = UserCmd::kMaxYawSegs;
+        if (nNoPool > ends) nNoPool = ends;
         int nTried = n;
 
         float f = 0.f, l = 0.f, ang = 0.f;
         KeyDir(g_sKeys, f, l, ang);
         cmd.SetMoveKeys(g_sKeys, f, l);
+        float splits[UserCmd::kMaxSteps];
+        int ns = cmd.KeptStepTimes(splits, UserCmd::kMaxSteps);
+        float ref = g_testYawRef == 1 ? g_sPrevBaseYaw : NAN;
 
-        // the plan, one segment fewer each time it does not fit (a step the estimate missed)
+        // the plan: the tick's own when an earlier call made one, else one segment fewer each
+        // time it does not fit (a step the estimate missed)
         UserCmd::YawPlan p;
         float vx = 0.f, vy = 0.f;
-        int added = -1;
-        for (; n >= 1 && added < 0; --n) {
-            PlanStrafe(n, p, vx, vy);
-            added = cmd.ApplyYawPlan(p, kStrafeMaxTotal, g_testYawRef == 1 ? g_sPrevBaseYaw : NAN);
-            if (added >= 0) break;
+        int added = -1, side = g_sSide0;
+        if (g_sPlanTick == ctx.tick) {
+            p = g_sPlan; vx = g_sPlanVx; vy = g_sPlanVy; side = g_sPlanSide;
+            added = cmd.ApplyYawPlan(p, kStrafeMaxTotal, ref);
+            if (added < 0) {
+                InterlockedIncrement(&g_strafeReplans);
+                int had = cut ? p.n - 1 : p.n;
+                if (n > had - 1) n = had - 1;
+            }
         }
-        if (added < 0) { g_strafeWhy = "no steps"; StrafeSkip(ctx.tick, g_strafeStarved); return; }
+        for (; added < 0 && n >= 1; --n) {
+            PlanStrafe(n, g_sEnd, splits, ns, p, vx, vy, side);
+            if (cut) {   // the neutral tail: the held key along the velocity the plan ends with
+                p.when[n] = 1.f;
+                p.yaw[n]  = AntiAim::Normalize(atan2f(vy, vx) / 0.017453292f - g_sKeyAng);
+                p.n = n + 1;
+            }
+            added = cmd.ApplyYawPlan(p, kStrafeMaxTotal, ref);
+            if (added >= 0) {
+                g_sPlanTick = ctx.tick; g_sPlan = p; g_sPlanVx = vx; g_sPlanVy = vy; g_sPlanSide = side;
+                break;
+            }
+        }
+        if (added < 0) { giveUp(); return; }
+        g_sSideEnd = side;
 
         int total = 0;
         if (!cmd.GateOk(total)) InterlockedIncrement(&g_strafeGateFails);
         // pool-capped: fewer than the step limits allow, because of the spare objects (freeAfter
         // under it, or a bigger plan did not fit the objects ApplyYawPlan found)
-        bool capped = p.n < nNoPool && (freeAfter < nNoPool || p.n < nTried);
-        if (g_strafeApplied != ctx.tick) InterlockedIncrement(&g_strafeTicks);
+        bool capped = (cut ? p.n - 1 : p.n) < nNoPool && (freeAfter < nNoPool || (cut ? p.n - 1 : p.n) < nTried);
+        if (g_strafeApplied != ctx.tick) {
+            InterlockedIncrement(&g_strafeTicks);
+            if (cut) InterlockedIncrement(&g_strafeCuts);
+        }
         g_strafeCapped   = capped;
         g_strafePool     = freeAfter;
         g_strafeWant     = want;
         g_strafeApplied  = ctx.tick;
-        g_strafeSegs     = p.n;
+        int steered = cut ? p.n - 1 : p.n;            // the neutral tail is no strafe segment
+        g_strafeSegs     = steered;
         g_strafeAdded    = added;
         g_strafeTotal    = total;
         if (total > g_strafeTotalMax) g_strafeTotalMax = total;
         g_strafePredSpeed = sqrtf(vx * vx + vy * vy);
         g_strafePredGain  = vx * vx + vy * vy - (g_sVx * g_sVx + g_sVy * g_sVy);
-        g_strafePlanWish  = AntiAim::Normalize(p.yaw[p.n - 1] + g_sKeyAng);
-        g_strafeWhy = n < want ? "air (capped)" : "air";
+        g_strafePlanWish  = AntiAim::Normalize(p.yaw[steered - 1] + g_sKeyAng);
+        g_strafeWhy = cut ? "air (landing cut)" : (p.n < want ? "air (capped)" : "air");
     }
 }

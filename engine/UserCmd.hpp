@@ -74,6 +74,22 @@ namespace UserCmd {
         float yaw[kMaxYawSegs]  = {};
     };
 
+    // Everything the auto-strafe edits in a command (Cmd::SaveSteps / RestoreSteps): the step
+    // list (the objects' order up to the allocated ones and each one's fields), the button
+    // state, forward / left and their has_bits, the protobuf button copy. Plain data.
+    struct StepSnap {
+        struct Fields { uint32_t has_bits; uint64_t button; bool pressed; float when, af, al, pd, yd; };
+        bool ok = false;
+        int n = 0, alloc = 0;
+        CSubtickMoveStep* el[kMaxSteps] = {};
+        Fields f[kMaxSteps] = {};
+        uint64_t value = 0, changed = 0, pb1 = 0, pb2 = 0;
+        bool pb = false;
+        float forward = 0.f, left = 0.f;
+        uint32_t baseBits = 0;
+        int64_t heldKeys = -1;
+    };
+
     // ---- raw helpers: no SEH, only call them from inside a __try ----
     namespace Raw {
         inline CSGOUserCmdPB*  Pb(uintptr_t c)      { return reinterpret_cast<CSGOUserCmdPB*>(c + kCsgoCmd); }
@@ -585,8 +601,9 @@ namespace UserCmd {
             for (int i = 0; i < live; ++i) {
                 CSubtickMoveStep* st = out[i];
                 float want = PlanYawAt(p, st->when);
+                float d = fmodf(want - cur + 540.f, 360.f) - 180.f;   // [-180, 180): the same turn, never the long way round
                 st->pitch_delta = 0.f;
-                st->yaw_delta   = want - cur;
+                st->yaw_delta   = d;
                 st->has_bits |= CSUBTICKMOVESTEP_BITS_PITCH_DELTA | CSUBTICKMOVESTEP_BITS_YAW_DELTA;
                 cur = want;
             }
@@ -615,6 +632,65 @@ namespace UserCmd {
                 }
             }
             return true;
+        }
+    }
+
+    namespace Raw {
+        inline int AllocOf(const decltype(CBaseUserCmdPB::subtick_moves)& f) {
+            int alloc = f.rep ? f.rep->allocated_size : 0;
+            if (alloc > f.total_size) alloc = f.total_size;
+            if (alloc > kMaxSteps) alloc = kMaxSteps;
+            if (alloc < f.current_size) alloc = f.current_size;
+            return alloc;
+        }
+        inline bool SaveSteps(uintptr_t c, CBaseUserCmdPB* base, StepSnap& s) {
+            s.ok = false;
+            auto& f = base->subtick_moves;
+            int n = f.current_size;
+            if (n < 0 || n > kMaxSteps || (n > 0 && !f.rep)) return false;
+            s.n = n;
+            s.alloc = f.rep ? AllocOf(f) : 0;
+            for (int i = 0; i < s.alloc; ++i) {
+                CSubtickMoveStep* st = f.rep->elements[i];
+                s.el[i] = st;
+                if (st) s.f[i] = { st->has_bits, st->button, st->pressed, st->when, st->analog_forward_delta, st->analog_left_delta, st->pitch_delta, st->yaw_delta };
+            }
+            s.value = *Value(c); s.changed = *Changed(c);
+            s.pb = base->buttons_pb != nullptr;
+            if (s.pb) { s.pb1 = base->buttons_pb->buttonstate1; s.pb2 = base->buttons_pb->buttonstate2; }
+            s.forward = base->forwardmove; s.left = base->leftmove; s.baseBits = base->has_bits;
+            s.ok = true;
+            return true;
+        }
+        inline void RestoreSteps(uintptr_t c, CBaseUserCmdPB* base, const StepSnap& s) {
+            if (!s.ok) return;
+            auto& f = base->subtick_moves;
+            if (f.rep) {
+                for (int i = 0; i < s.alloc; ++i) {
+                    CSubtickMoveStep* st = s.el[i];
+                    f.rep->elements[i] = st;
+                    if (!st) continue;
+                    const StepSnap::Fields& x = s.f[i];
+                    st->has_bits = x.has_bits; st->button = x.button; st->pressed = x.pressed; st->when = x.when;
+                    st->analog_forward_delta = x.af; st->analog_left_delta = x.al; st->pitch_delta = x.pd; st->yaw_delta = x.yd;
+                }
+                f.current_size = s.n;
+            }
+            *Value(c) = s.value; *Changed(c) = s.changed;
+            if (s.pb && base->buttons_pb) { base->buttons_pb->buttonstate1 = s.pb1; base->buttons_pb->buttonstate2 = s.pb2; }
+            base->forwardmove = s.forward; base->leftmove = s.left; base->has_bits = s.baseBits;
+        }
+        // Times (rounded to 1/64 as the server does) of the live steps an angle plan keeps (not
+        // angle-only: buttons, analog), in list order. Returns how many (at most `max`).
+        inline int KeptStepTimes(CBaseUserCmdPB* base, float* out, int max) {
+            auto& f = base->subtick_moves;
+            int n = f.current_size, k = 0;
+            if (!f.rep || n <= 0 || n > kMaxSteps) return 0;
+            for (int i = 0; i < n && k < max; ++i) {
+                CSubtickMoveStep* st = f.rep->elements[i];
+                if (st && !AngleOnly(st)) out[k++] = QuantWhen(st->when);
+            }
+            return k;
         }
     }
 
@@ -959,6 +1035,37 @@ namespace UserCmd {
                 CBaseUserCmdPB* base = Raw::Base(C());
                 return base && Raw::GateOk(base, count);
             } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        // Snapshot / restore of what the auto-strafe edits (StepSnap): it edits only once a plan
+        // is known to fit, and puts the command back as it was when the plan does not.
+        bool SaveSteps(StepSnap& s) const {
+            s.ok = false;
+            if (!cmd) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base || !Raw::SaveSteps(C(), base, s)) return false;
+                s.heldKeys = heldKeys;
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { s.ok = false; return false; }
+        }
+        bool RestoreSteps(const StepSnap& s) {
+            if (!cmd || !s.ok) return false;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base) return false;
+                Touch();
+                Raw::RestoreSteps(C(), base, s);
+                heldKeys = s.heldKeys;
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        int KeptStepTimes(float* out, int max) const {
+            if (!cmd) return 0;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                return base ? Raw::KeptStepTimes(base, out, max) : 0;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
         }
 
         // ---- other fields ----

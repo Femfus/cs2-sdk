@@ -64,6 +64,7 @@ struct Config {
     int   bhop_key          = 0x20;   // VK_SPACE (hold)
     int   strafe_mode       = 0;      // Movement::StrafeMode (0 off, 1 directional, 2 subtick), in the air with bhop / jump
     int   strafe_steps      = 8;      // subtick: segments per tick (2-11, capped by the spare step objects)
+    int   strafe_follow     = 0;      // the direction it speeds up toward: 0 view + WASD (none: the view), 1 the view only
     bool  velgraph_enabled  = false;  // velocity graph at the bottom (features/VelocityGraph.hpp)
     float velgraph_seconds  = 3.f;    // seconds of history it shows (1-4)
     bool  aimbot_draw_fov   = true;   // FOV circle at crosshair

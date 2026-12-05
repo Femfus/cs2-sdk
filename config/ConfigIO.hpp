@@ -33,7 +33,7 @@ namespace ConfigIO {
     X(chams_ov_enabled) X(chams_ov_type) X(chams_ov_col) X(chams_ov_col2) X(chams_ov_intensity) X(chams_ov_speed) X(chams_ov_xqz) \
     X(aimbot_enabled) X(aimbot_team_check) X(aimbot_no_nade) X(aimbot_fov) X(aimbot_smooth)     \
     X(aimbot_key) X(aimbot_vis_only) X(aimbot_silent) X(aimbot_draw_fov) X(aimbot_fov_col)                       \
-    X(bhop_enabled) X(bhop_key) X(strafe_mode) X(strafe_steps)                                  \
+    X(bhop_enabled) X(bhop_key) X(strafe_mode) X(strafe_steps) X(strafe_follow)                \
     X(velgraph_enabled) X(velgraph_seconds)                                                     \
     X(thirdperson_enabled) X(thirdperson_key) X(thirdperson_dist) X(thirdperson_anim)           \
     X(thirdperson_anim_speed)                                                                   \
@@ -304,6 +304,7 @@ namespace ConfigIO {
         key(c.bhop_key, def.bhop_key);
         clampI(c.strafe_mode, 0, 2);              // Movement::StrafeCount - 1
         clampI(c.strafe_steps, 2, 11);
+        clampI(c.strafe_follow, 0, 1);            // 0 view + WASD, 1 view only
         clampF(c.velgraph_seconds, 1.f, 4.f);
         key(c.thirdperson_key, def.thirdperson_key);
         clampF(c.thirdperson_dist, 50.f, 300.f);
