@@ -304,8 +304,8 @@ namespace Chams {
         }
 
         // Until the owner offset is confirmed: look for a snapshot pawn handle anywhere in the
-        // scene object. Logged once with the entry's bytes; found at the same other offset twice,
-        // that offset is taken (a game update moved it).
+        // scene object. Found at the same other offset twice, that offset is taken (a game
+        // update moved it).
         inline std::atomic<uintptr_t> g_probeLast{ 0 };
         inline void Probe(uint8_t* e) {
             uintptr_t obj = Read<uintptr_t>((uintptr_t)e + kObj);
@@ -318,12 +318,6 @@ namespace Chams {
                     if ((uint32_t)(g_snap[i].load(std::memory_order_relaxed) >> 8) != v) continue;
                     int left = g_probeLeft.fetch_sub(1);
                     if (left <= 0) return;
-                    if (left == 3) {
-                        char hex[0x70 * 3 + 1]; int o = 0;
-                        for (uintptr_t k = 0; k < kStride; ++k) o += sprintf_s(hex + o, sizeof(hex) - o, "%02X ", Read<uint8_t>((uintptr_t)e + k));
-                        Log::Info("[chams] probe: pawn handle 0x%X at scene object +0x%llX (expected +0x%llX); entry: %s", v,
-                                  (unsigned long long)off, (unsigned long long)kOwner.load(), hex);
-                    }
                     if (off != kOwner.load() && g_probeLast.exchange(off) == off) {
                         Log::Warn("[chams] owner handle found at scene object +0x%llX twice: using it", (unsigned long long)off);
                         kOwner.store(off);
