@@ -475,6 +475,12 @@ namespace Menu {
         ImGui::SliderInt("Strafe steps", &g_cfg.strafe_steps, 2, 11, "%d", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
         ImGui::TextDisabled("In the air with bhop / jump: speeds up toward WASD (none: the view).");
+        ImGui::Checkbox("Velocity graph", &g_cfg.velgraph_enabled);
+        ImGui::BeginDisabled(!g_cfg.velgraph_enabled);
+        ImGui::SetNextItemWidth(200.f);
+        ImGui::SliderFloat("Graph length", &g_cfg.velgraph_seconds, 1.f, 4.f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("Speed per tick, jumps (red: lost bhop), strafe state.");
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();

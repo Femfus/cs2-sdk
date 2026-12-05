@@ -13,6 +13,7 @@
 #include "../features/Ragebot.hpp"
 #include "../features/HitFx.hpp"
 #include "../features/PenCrosshair.hpp"
+#include "../features/VelocityGraph.hpp"
 #include "../engine/Visibility.hpp"
 #include "../engine/TickContext.hpp"
 #include "../tests/Tests.hpp"
@@ -45,6 +46,7 @@ namespace CreateMove {
         PROFILE_ZONE_PTR(pzVis,  "visibility","game");
         PROFILE_ZONE_PTR(pzHit,  "hitfx",     "game");
         PROFILE_ZONE_PTR(pzPen,  "pencross",  "game");
+        PROFILE_ZONE_PTR(pzVg,   "velgraph",  "game");
 
         // our work before + after the original, recorded as one sample (so max is per tick)
         int64_t t0 = pzTick ? Profile::Now() : 0;
@@ -111,6 +113,7 @@ namespace CreateMove {
         // Hit feedback + penetration crosshair: read the game here, the render thread draws.
         { Profile::Scope z(pzHit); HitFx::Tick(ctx); }
         { Profile::Scope z(pzPen); PenCrosshair::Tick(ctx); }
+        { Profile::Scope z(pzVg);  VelocityGraph::Tick(ctx); }   // after the auto-strafe: sees whether it acted
         if (pzTick) pzTick->Add(pre + (Profile::Now() - t1), true);
         return ret;
     }

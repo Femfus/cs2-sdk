@@ -32,6 +32,7 @@
 #include "../features/ShotLog.hpp"
 #include "../features/HitFx.hpp"
 #include "../features/PenCrosshair.hpp"
+#include "../features/VelocityGraph.hpp"
 #include "../tests/Tests.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -316,6 +317,7 @@ namespace Hooks {
         PROFILE_ZONE_PTR(pzEsp,    "esp",    "render");
         PROFILE_ZONE_PTR(pzHitFx,  "hitfx",  "render");
         PROFILE_ZONE_PTR(pzPen,    "pencross", "render");
+        PROFILE_ZONE_PTR(pzVg,     "velgraph", "render");
         PROFILE_ZONE_PTR(pzMenu,   "menu",   "render");
         PROFILE_ZONE_PTR(pzTestOv, "testoverlay", "render");
         PROFILE_ZONE_PTR(pzDraw,   "imgui",  "render");
@@ -379,6 +381,7 @@ namespace Hooks {
           Ragebot::DrawDebug([&](const Vector3& w, Vector2& o) { return W2S(w, o, vm, sw, sh); }, Draw::DL()); }
         { Profile::Scope z(pzHitFx); HitFx::Draw(vm, sw, sh); }
         { Profile::Scope z(pzPen);   PenCrosshair::Draw(sw, sh); }
+        { Profile::Scope z(pzVg);    VelocityGraph::Draw(sw, sh); }
         { Profile::Scope z(pzTestOv); TestOverlay::Draw(vm, sw, sh); }   // test runner panel + shot markers (tests/Overlay.hpp)
         { Profile::Scope z(pzMenu); Menu::Render(); }
 

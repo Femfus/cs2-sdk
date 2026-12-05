@@ -28,6 +28,7 @@
 #include "../features/HitFx.hpp"
 #include "../features/PenCrosshair.hpp"
 #include "../features/ThirdPerson.hpp"
+#include "../features/VelocityGraph.hpp"
 
 namespace Tests { namespace Script {
 
@@ -83,12 +84,20 @@ namespace Tests { namespace Script {
             int groundRun = 0, groundN = 0, groundSum = 0, groundMax = 0;
             float prevSp = 0.f, prevVz = 0.f; bool havePrev = false;
             long gate0 = 0, starved0 = 0, yields0 = 0;
+            // velocity graph (features/VelocityGraph.hpp): its sample of the last tick vs the
+            // speed read here then (the graph samples after the script in the same call)
+            int vgTick = -1, vgN = 0; float vgSp = 0.f, vgErrMax = 0.f;
+            long vgSamples0 = 0, vgJumps0 = 0, vgLost0 = 0, vgStrafed0 = 0, vgLanded = 0;
+            int vgGainN = 0; double vgGainSum = 0.0; float vgGainMin = 1e9f;
         } st;
     };
     inline void StrafeBaseline(CaseRun& c) {
         c.st = {};
         c.st.gate0 = Movement::g_strafeGateFails; c.st.starved0 = Movement::g_strafeStarved;
         c.st.yields0 = Movement::g_strafeYields;
+        c.st.vgSamples0 = VelocityGraph::g_samples.load(); c.st.vgJumps0 = VelocityGraph::g_jumps.load();
+        c.st.vgLost0 = VelocityGraph::g_lost.load(); c.st.vgStrafed0 = VelocityGraph::g_strafed.load();
+        c.st.vgLanded = VelocityGraph::g_landed.load();
     }
     inline void Baseline(CaseRun& c) {
         StrafeBaseline(c);
@@ -343,6 +352,18 @@ namespace Tests { namespace Script {
         else if (m == "gate_fail") v = Movement::g_strafeGateFails - c.st.gate0;
         else if (m == "strafe_starved") v = Movement::g_strafeStarved - c.st.starved0;
         else if (m == "strafe_yields") v = Movement::g_strafeYields - c.st.yields0;
+        // velocity graph (-1 / -9999 = no sample / landed jump)
+        else if (m == "vg_samples") v = VelocityGraph::g_samples.load() - c.st.vgSamples0;
+        else if (m == "vg_matched") v = c.st.vgN;
+        else if (m == "vg_speed_err_max") v = c.st.vgN ? c.st.vgErrMax : -1.0;
+        else if (m == "vg_jumps") v = VelocityGraph::g_jumps.load() - c.st.vgJumps0;
+        else if (m == "vg_jumps_diff") v = fabs((double)(VelocityGraph::g_jumps.load() - c.st.vgJumps0) - c.st.jumps);
+        else if (m == "vg_lost_bhops") v = VelocityGraph::g_lost.load() - c.st.vgLost0;
+        else if (m == "vg_strafed") v = VelocityGraph::g_strafed.load() - c.st.vgStrafed0;
+        else if (m == "vg_landed") v = c.st.vgGainN;
+        else if (m == "vg_gain_avg") v = c.st.vgGainN ? c.st.vgGainSum / c.st.vgGainN : -9999.0;
+        else if (m == "vg_gain_min") v = c.st.vgGainN ? c.st.vgGainMin : -9999.0;
+        else if (m == "vg_vmax") v = VelocityGraph::g_vmax.load();
         else if (m == "air_frac") v = c.aliveTicks ? (double)c.airTicks / c.aliveTicks : 0.0;
         else if (m == "duck_frac") v = c.aliveTicks ? (double)c.duckTicks / c.aliveTicks : 0.0;
         else if (m == "walking_frac") v = c.aliveTicks ? (double)c.walkingTicks / c.aliveTicks : 0.0;
@@ -606,6 +627,18 @@ namespace Tests { namespace Script {
             }
         }
         s.prevSp = sp; s.prevVz = vel.z; s.havePrev = true;
+        // velocity graph: last tick's sample vs the speed read then; each landed jump's gain
+        float gs = 0.f;
+        if (s.vgTick >= 0 && s.vgTick == r.tick - 1 && VelocityGraph::SampleAt(s.vgTick, gs)) {
+            s.vgErrMax = fmaxf(s.vgErrMax, fabsf(gs - s.vgSp)); ++s.vgN;
+        }
+        s.vgTick = r.tick; s.vgSp = sp;
+        long landed = VelocityGraph::g_landed.load();
+        if (landed != s.vgLanded) {
+            s.vgLanded = landed;
+            float g = VelocityGraph::g_lastGain.load();
+            s.vgGainSum += g; s.vgGainMin = fminf(s.vgGainMin, g); ++s.vgGainN;
+        }
     }
 
     // The case's per-tick samples of the player, the bot, the ragebot's model and the visuals.
