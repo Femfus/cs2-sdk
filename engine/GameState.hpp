@@ -1,6 +1,7 @@
 #pragma once
 #include <Windows.h>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -207,6 +208,37 @@ namespace GameState {
             if (d < 0x10000) return -1;
             return Read<uint8_t>(d + 0x58) ? 1 : 0;
         }
+        // A float cvar registers as
+        //   movss xmm2, [<default>] ; lea rdx, "<name>" ; xor ecx, ecx ; ... ; lea rcx, <handle> ; call
+        // (sv_airaccelerate: client+0xD81DA, the handle lea 66 bytes after the name's). The
+        // movement code reads it as mov rax,[handle+8] ; movss xmm0,[rax+58h] (client+0x8E5ED0,
+        // the air acceleration; build 2000951).
+        inline uintptr_t FindFloatCvar(const char* name) {
+            Pattern::Range img = Pattern::Image("client.dll");
+            if (!img.begin) return 0;
+            size_t len = strlen(name) + 1;
+            uintptr_t h = 0;
+            Pattern::ForEach("client.dll", "F3 0F 10 15 ? ? ? ? 48 8D 15 ? ? ? ? 33 C9", [&](uintptr_t a) {
+                uintptr_t s = Pattern::Rel(a + 8);
+                if (s < img.begin || s + len > img.end) return true;
+                if (memcmp(reinterpret_cast<const void*>(s), name, len) != 0) return true;
+                for (uintptr_t p = a + 15; p < a + 15 + 0x80 && p + 8 < img.end; ++p) {
+                    const uint8_t* b = reinterpret_cast<const uint8_t*>(p);
+                    if (b[0] == 0x48 && b[1] == 0x8D && b[2] == 0x0D && b[7] == 0xE8) { h = Pattern::Rel(p); break; }
+                }
+                return false;
+            });
+            return (h >= img.begin && h < img.end) ? h : 0;
+        }
+        // NaN when unknown.
+        inline float ReadFloatCvar(uintptr_t h) {
+            if (!h) return NAN;
+            uintptr_t d = Read<uintptr_t>(h + 8);
+            if (d < 0x10000) return NAN;
+            float v = Read<float>(d + 0x58);
+            return std::isfinite(v) ? v : NAN;
+        }
+        inline uintptr_t g_cvAirAccel = 0, g_cvAirCap = 0;   // sv_airaccelerate, sv_air_max_wishspeed
     }
     // Once at load (Hooks Init, after Resolve).
     inline void ResolveCvars() {
@@ -217,6 +249,32 @@ namespace GameState {
                     (unsigned long long)(detail::g_cvFfa - img.begin), detail::ReadBoolCvar(detail::g_cvFfa));
         else
             Log::Warn("[state] mp_teammates_are_enemies not found: team checks assume teams (0)");
+        detail::g_cvAirAccel = detail::FindFloatCvar("sv_airaccelerate");
+        detail::g_cvAirCap   = detail::FindFloatCvar("sv_air_max_wishspeed");
+        if (detail::g_cvAirAccel && detail::g_cvAirCap)
+            Log::Ok("[state] sv_airaccelerate @ client+0x%llX (now %.1f), sv_air_max_wishspeed @ client+0x%llX (now %.1f)",
+                    (unsigned long long)(detail::g_cvAirAccel - img.begin), detail::ReadFloatCvar(detail::g_cvAirAccel),
+                    (unsigned long long)(detail::g_cvAirCap - img.begin), detail::ReadFloatCvar(detail::g_cvAirCap));
+        else
+            Log::Warn("[state] sv_airaccelerate / sv_air_max_wishspeed not found: the strafer assumes 12 / 30");
+    }
+    // The server's air movement cvars (replicated): the value, or `def` when unknown or out of
+    // a sane range. Logs a change once.
+    inline float AirAccelerate() {
+        float v = detail::ReadFloatCvar(detail::g_cvAirAccel);
+        if (!(v > 0.f && v <= 100000.f)) v = 12.f;
+        static std::atomic<float> s_last{ -1.f };
+        float was = s_last.exchange(v, std::memory_order_relaxed);
+        if (was != v) Log::Info("[state] sv_airaccelerate %.1f", v);
+        return v;
+    }
+    inline float AirMaxWishspeed() {
+        float v = detail::ReadFloatCvar(detail::g_cvAirCap);
+        if (!(v > 0.f && v <= 10000.f)) v = 30.f;
+        static std::atomic<float> s_last{ -1.f };
+        float was = s_last.exchange(v, std::memory_order_relaxed);
+        if (was != v) Log::Info("[state] sv_air_max_wishspeed %.1f", v);
+        return v;
     }
     // mp_teammates_are_enemies (deathmatch / FFA servers): 1 = everyone is an enemy, 0 =
     // teams, -1 unknown (treated as 0). Any thread. Logs a change once.

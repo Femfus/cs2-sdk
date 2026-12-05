@@ -274,16 +274,19 @@ namespace Movement {
     //   the step angles both modes above steer with, so they do nothing there (HvH community
     //   server dm_hvh_cross_nixware, log of 2026-12-05: "strafe=subtick (cvar 0)" all session).
     //   Then one segment per tick moves with the movement keys (rounded to 8 directions,
-    //   sv_quantize_movement_input) relative to the base yaw the command is sent with (anti-aim
-    //   / aim leave it as it is): of the 8 key directions (and none) the one whose air
-    //   acceleration lands closest to the one-segment plan's velocity (PlanStrafe n = 1) is held
-    //   all tick (SetMoveKeys). No step angles (the mouse steps' deltas are stripped to free
-    //   their objects for the key change). Landing ticks yield.
+    //   sv_quantize_movement_input) relative to the BASE yaw. The one-segment plan's wish
+    //   direction (PlanStrafe n = 1, with the server's sv_airaccelerate / sv_air_max_wishspeed)
+    //   is hit exactly: the key set nearest to it relative to the view (or anti-aim's sent yaw)
+    //   is held all tick (SetMoveKeys) and the base yaw turned by the rest, at most 22.5 deg
+    //   (the only mode that edits the base angles; recorded with AntiAim::SaveFake so the camera
+    //   never shows it). Only keys when someone else set the base yaw (silent aim). No step
+    //   angles (the mouse steps' deltas are stripped to free their objects for the key change).
+    //   Landing ticks yield.
     enum StrafeMode : int { StrafeOff = 0, StrafeDirectional, StrafeSubtick, StrafeCount };
     inline const char* kStrafeNames = "Off\0Directional\0Subtick\0";
 
-    constexpr float kStrafeAccel    = 12.f;    // sv_airaccelerate
-    constexpr float kStrafeWishCap  = 30.f;    // sv_air_max_wishspeed (per segment)
+    constexpr float kStrafeAccel    = 12.f;    // sv_airaccelerate (default; the server's is read)
+    constexpr float kStrafeWishCap  = 30.f;    // sv_air_max_wishspeed (per segment; default, the server's is read)
     constexpr float kStrafeMargin   = 1.5f;    // d = 30 - a - this (the model's error)
     constexpr float kStrafeFric     = 0.25f;   // surface friction if it can't be read (bhop)
     constexpr float kStrafeDuck     = 0.34f;   // wishspeed x this while ducked
@@ -349,6 +352,8 @@ namespace Movement {
     inline float    g_sWish   = 0.f;          // wish direction (world yaw, deg)
     inline float    g_sW      = 250.f;        // wishspeed
     inline float    g_sFric   = kStrafeFric;
+    inline float    g_sAccel  = kStrafeAccel;   // sv_airaccelerate (the server's, GameState::AirAccelerate)
+    inline float    g_sCap    = kStrafeWishCap; // sv_air_max_wishspeed
     inline uint64_t g_sKeys   = 0;            // movement keys held this tick
     inline float    g_sKeyAng = 90.f;         // their direction relative to the step yaw (deg)
     inline float    g_sEnd    = 1.f;          // the steered plan ends here (< 1: a landing follows, a neutral tail to 1)
@@ -432,8 +437,8 @@ namespace Movement {
                            float& vxOut, float& vyOut, int& sideOut) {
         const float kRad = 0.017453292f;
         float vx = g_sVx, vy = g_sVy, prev = 0.f;
-        float accel = kStrafeAccel * g_sW * g_sFric;              // u/s per second
-        float cap = g_sW < kStrafeWishCap ? g_sW : kStrafeWishCap;
+        float accel = g_sAccel * g_sW * g_sFric;                  // u/s per second
+        float cap = g_sW < g_sCap ? g_sW : g_sCap;
         int side = g_sSide0;
         p.n = n;
         for (int k = 0; k < n; ++k) {
@@ -556,6 +561,8 @@ namespace Movement {
         if (Read<uint32_t>(ctx.pawn + m_fFlags) & (1u << 1)) vmax *= kStrafeDuck;   // FL_DUCKING
         g_sW = vmax;
         g_sFric = kStrafeFric;
+        g_sAccel = GameState::AirAccelerate();
+        g_sCap   = GameState::AirMaxWishspeed();
         g_strafeWhy = g_sEnd < 1.f ? "air (landing cut)" : "air";
         g_sOn = true;
     }
@@ -568,52 +575,80 @@ namespace Movement {
         if (g_strafeApplied == tick) g_strafeApplied = -1;
     }
 
-    // Classic strafe (see StrafeMode): the key set for this tick, relative to the base yaw
-    // the command is sent with. Every call of the tick (the game rebuilds the keys).
+    // Classic strafe (see StrafeMode). The server moves the whole tick with the command's
+    // base yaw and the movement keys (sv_quantize_movement_input: 8 directions, 45 deg apart),
+    // so with a fixed yaw the 8 directions cannot follow the velocity: a direction that adds
+    // speed (about 90 deg off the heading at 250 u/s) is only there for an instant, and
+    // picking the closest of the 8 lost speed online (dm_nixware_mirage_d, online_move.txt:
+    // speed max 197, dv2 -150 per air tick). Like a player turning the mouse, the base yaw
+    // turns: the wish direction of the one-segment plan (PlanStrafe n = 1) is reached exactly
+    // by the key set closest to it relative to a reference yaw, and the base yaw turned by
+    // the rest (at most 22.5 deg). The reference is the view (anti-aim off) or anti-aim's
+    // sent yaw (anti-aim on: it stays within 22.5 deg of what anti-aim wanted). A base yaw
+    // someone else set (silent aim) is left alone: only the keys then, from that yaw. The
+    // turned yaw is recorded as a sent angle (AntiAim::SaveFake) so the camera never takes it.
+    inline volatile LONG g_strafeClassicTurns = 0;   // ticks the classic strafer turned the base yaw
+    inline float         g_strafeClassicTurn  = 0.f; // its last turn (deg, debug)
     inline void StrafeClassic(TickContext& ctx) {
         UserCmd::Cmd& cmd = ctx.cmd;
         if (g_sEnd < 1.f) { g_strafeWhy = "landing"; StrafeSkip(ctx.tick, g_strafeYields); return; }
         Vector3 va{};
         if (!cmd.ViewAngles(va) || !std::isfinite(va.y)) { g_strafeWhy = "no angles"; StrafeSkip(ctx.tick, g_strafeStarved); return; }
         const float kRad = 0.017453292f;
-        // the one-segment plan: the velocity the best wish direction gives
+        // the one-segment plan: its wish direction (world yaw)
         UserCmd::YawPlan p;
         float tx = 0.f, ty = 0.f; int side = g_sSide0;
         PlanStrafe(1, 1.f, nullptr, 0, p, tx, ty, side);
-        float accel = kStrafeAccel * g_sW * g_sFric / 64.f;
-        float cap = g_sW < kStrafeWishCap ? g_sW : kStrafeWishCap;
+        float wish = AntiAim::Normalize(p.yaw[0] + g_sKeyAng);
+        // the yaw the keys are relative to
+        bool aa = AntiAim::g_active;
+        float ref = aa ? AntiAim::g_sentYaw : ctx.view.y;
+        bool free = fabsf(AntiAim::AngDiff(va.y, ref)) < 0.01f || fabsf(AntiAim::AngDiff(va.y, ctx.view.y)) < 0.01f;
+        if (AntiAim::g_stop) free = false;   // ejecting: no more sent angles of ours
+        if (!free) ref = va.y;   // someone else's yaw: keys only
         static const uint64_t kKeys[8] = {
             UserCmd::IN_FORWARD, UserCmd::IN_FORWARD | UserCmd::IN_MOVELEFT, UserCmd::IN_MOVELEFT,
             UserCmd::IN_BACK | UserCmd::IN_MOVELEFT, UserCmd::IN_BACK, UserCmd::IN_BACK | UserCmd::IN_MOVERIGHT,
             UserCmd::IN_MOVERIGHT, UserCmd::IN_FORWARD | UserCmd::IN_MOVERIGHT };
-        uint64_t best = 0;
-        float bvx = g_sVx, bvy = g_sVy;
-        float bestErr = (bvx - tx) * (bvx - tx) + (bvy - ty) * (bvy - ty);   // no key
-        for (int k = 0; k < 8; ++k) {
-            float w = (va.y + 45.f * (float)k) * kRad, wx = cosf(w), wy = sinf(w);
-            float add = cap - (g_sVx * wx + g_sVy * wy);
-            if (add <= 0.f) continue;                  // no acceleration that way: same as no key
-            float s = accel < add ? accel : add;
-            float vx = g_sVx + wx * s, vy = g_sVy + wy * s;
-            float e = (vx - tx) * (vx - tx) + (vy - ty) * (vy - ty);
-            if (e < bestErr) { bestErr = e; best = kKeys[k]; bvx = vx; bvy = vy; }
-        }
+        // key k points at ref + 45 k: the k closest to the wish, and the turn that puts it on it
+        float rel = AntiAim::Normalize(wish - ref);
+        int k = (int)floorf(rel / 45.f + 0.5f);
+        float turn = AntiAim::Normalize(rel - 45.f * (float)k);
+        k = ((k % 8) + 8) % 8;
+        uint64_t best = kKeys[k];
+        float yaw = free ? AntiAim::Normalize(ref + turn) : ref;
         float f = 0.f, l = 0.f, ang = 0.f;
         KeyDir(best, f, l, ang);
         // the key change needs step objects at when = 0: the mouse steps' angles do nothing
         // for the movement here (base angles only), so free them first, as the other modes do
         cmd.StripViewDeltas();
+        if (free && fabsf(AntiAim::AngDiff(yaw, va.y)) >= 0.01f) {
+            if (!cmd.SetViewAngles(NAN, yaw, UserCmd::ViewStrip)) { g_strafeWhy = "no command"; StrafeSkip(ctx.tick, g_strafeStarved); return; }
+            AntiAim::SaveFake(ctx.view.x, ctx.view.y, va.x, yaw);
+            if (aa) { AntiAim::g_sentYaw = yaw; AntiAim::g_aaFakeY = yaw; AntiAim::g_aaFakeMs = GetTickCount64(); }
+        }
         if (!cmd.SetMoveKeys(best, f, l)) { g_strafeWhy = "no command"; StrafeSkip(ctx.tick, g_strafeStarved); return; }
+        // what the tick does with that (one segment, the whole tick)
+        float sent = AntiAim::Normalize(yaw + ang);
+        float accel = g_sAccel * g_sW * g_sFric / 64.f;
+        float cap = g_sW < g_sCap ? g_sW : g_sCap;
+        float wx = cosf(sent * kRad), wy = sinf(sent * kRad);
+        float add = cap - (g_sVx * wx + g_sVy * wy), bvx = g_sVx, bvy = g_sVy;
+        if (add > 0.f) { float s = accel < add ? accel : add; bvx += wx * s; bvy += wy * s; }
         g_sSideEnd = side;
-        if (g_strafeApplied != ctx.tick) { InterlockedIncrement(&g_strafeTicks); InterlockedIncrement(&g_strafeClassicTicks); }
+        if (g_strafeApplied != ctx.tick) {
+            InterlockedIncrement(&g_strafeTicks); InterlockedIncrement(&g_strafeClassicTicks);
+            if (free) InterlockedIncrement(&g_strafeClassicTurns);
+        }
+        g_strafeClassicTurn = free ? turn : 0.f;
         g_strafeApplied  = ctx.tick;
         g_strafeCapped   = false;
         g_strafeSegs     = 1;
         g_strafeAdded    = 0;
         g_strafePredSpeed = sqrtf(bvx * bvx + bvy * bvy);
         g_strafePredGain  = bvx * bvx + bvy * bvy - (g_sVx * g_sVx + g_sVy * g_sVy);
-        g_strafePlanWish  = best ? AntiAim::Normalize(va.y + ang) : AntiAim::Normalize(atan2f(g_sVy, g_sVx) / kRad);
-        g_strafeWhy = "air (classic)";
+        g_strafePlanWish  = sent;
+        g_strafeWhy = free ? "air (classic)" : "air (classic, keys only)";
     }
 
     // Called LAST from hkCreateMove (after anti-aim, before the CRC refresh), every call.
