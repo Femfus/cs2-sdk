@@ -498,4 +498,46 @@ namespace Skeleton {
         }
         return n;
     }
+
+    // ---- per-tick capsule cache (game thread only) ----
+    // HitboxPoints copies the hitbox set under the model lock and reads each bone with SEH;
+    // the ragebot asks for the same pawn's capsules many times a tick (BuildPoints per phase,
+    // the hit chance per evaluation, the seed, BetterPoint, the visibility check). The
+    // capsules of one (pawn, tick, bone array) are computed once and copied out after that.
+    // The bones only move between ticks for these callers (they decide on the tick's first
+    // CreateMove call), so the cache is keyed by the tick. Not for the render thread (ESP):
+    // it reads HitboxPoints itself, with interpolated bones per frame.
+    struct TickCaps {
+        uintptr_t pawn = 0, bones = 0;
+        int       tick = -1, n = 0;
+        Capsule   caps[kMaxBoxes];
+    };
+    constexpr int kTickCaps = 16;
+    inline TickCaps      g_tickCaps[kTickCaps];
+    inline int           g_tickCapsNext = 0;
+    inline volatile LONG g_capsHits = 0, g_capsMisses = 0;   // debug: cache hits / fills
+
+    // HitboxPoints through the cache. tick < 0: no caching.
+    inline int HitboxPointsAt(uintptr_t pawn, int tick, Capsule* out, int cap) {
+        if (tick < 0 || !pawn) return HitboxPoints(pawn, out, cap);
+        uintptr_t bones = BoneArray(Node(pawn));
+        if (!bones) return 0;
+        for (TickCaps& e : g_tickCaps) {
+            if (e.pawn != pawn || e.tick != tick || e.bones != bones) continue;
+            int n = e.n < cap ? e.n : cap;
+            memcpy(out, e.caps, sizeof(Capsule) * (size_t)n);
+            InterlockedIncrement(&g_capsHits);
+            return n;
+        }
+        // a slot of an older tick first, else round robin
+        TickCaps* slot = nullptr;
+        for (TickCaps& e : g_tickCaps) if (e.tick != tick) { slot = &e; break; }
+        if (!slot) slot = &g_tickCaps[g_tickCapsNext++ % kTickCaps];
+        slot->n = HitboxPoints(pawn, slot->caps, kMaxBoxes);
+        slot->pawn = pawn; slot->tick = tick; slot->bones = bones;
+        InterlockedIncrement(&g_capsMisses);
+        int n = slot->n < cap ? slot->n : cap;
+        memcpy(out, slot->caps, sizeof(Capsule) * (size_t)n);
+        return n;
+    }
 }
