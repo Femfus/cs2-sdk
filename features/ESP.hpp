@@ -10,12 +10,57 @@
 #include "Skeleton.hpp"
 #include "../engine/Visibility.hpp"
 
+#ifndef SDK_TESTS
+#define SDK_TESTS SDK_DEBUG_CONSOLE   // as tests/Tests.hpp: the test hook below only in test builds
+#endif
+
+#if SDK_TESTS
+// Test-only read hook (tests/ScenariosMoveVis.hpp "esp_align"): what ESP::Run drew in its last
+// frame, per player (box, health bar, name, and the origin / head bone it had), with the view
+// matrix and screen size of that frame. Filled on the render thread, copied out under a lock.
+// Reads only: nothing here changes what is drawn.
+namespace ESPTest {
+    struct Rec {
+        int       slot; uintptr_t pawn;
+        float     x, y, w, h;          // the box as drawn (after smoothing)
+        bool      box, bar, name, headOk;
+        int       hp;                  // what the health bar was drawn with
+        float     nameX, nameY, nameW, nameH;
+        Vector3   origin, head;        // the cache's origin and the head bone of this frame
+    };
+    struct Frame { long frame = 0; Matrix4x4 vm{}; int sw = 0, sh = 0; int n = 0; Rec rec[64]; };
+    inline SRWLOCK g_lock = SRWLOCK_INIT;
+    inline Frame   g_cur, g_last;      // g_cur: render thread only; g_last: under g_lock
+    inline long    g_frames = 0;       // frames ESP::Run completed with ESP on (render thread writes)
+    inline void Begin(const Matrix4x4& vm, int sw, int sh) { g_cur.vm = vm; g_cur.sw = sw; g_cur.sh = sh; g_cur.n = 0; }
+    inline Rec* Add() { return g_cur.n < 64 ? &g_cur.rec[g_cur.n++] : nullptr; }
+    inline void End() {
+        AcquireSRWLockExclusive(&g_lock);
+        g_cur.frame = ++g_frames;
+        g_last.frame = g_cur.frame; g_last.vm = g_cur.vm; g_last.sw = g_cur.sw; g_last.sh = g_cur.sh; g_last.n = g_cur.n;
+        for (int k = 0; k < g_cur.n; ++k) g_last.rec[k] = g_cur.rec[k];
+        ReleaseSRWLockExclusive(&g_lock);
+    }
+    // The last complete frame (any thread).
+    inline void Snapshot(Frame& out) {
+        AcquireSRWLockShared(&g_lock);
+        out.frame = g_last.frame; out.vm = g_last.vm; out.sw = g_last.sw; out.sh = g_last.sh; out.n = g_last.n;
+        for (int k = 0; k < g_last.n; ++k) out.rec[k] = g_last.rec[k];
+        ReleaseSRWLockShared(&g_lock);
+    }
+}
+#endif
+
 namespace ESP {
 
     inline void Run(uintptr_t /*client_base*/, uintptr_t /*local_pawn*/,
                     const Matrix4x4& vm, int sw, int sh)
     {
         if (!g_cfg.esp_enabled) return;
+#if SDK_TESTS
+        ESPTest::Begin(vm, sw, sh);
+        struct EndOnExit { ~EndOnExit() { ESPTest::End(); } } espTestEnd;
+#endif
 
         for (const CachedPlayer& pl : EntityCache::Alive()) {
             const uintptr_t ent = pl.pawn;
@@ -124,6 +169,16 @@ namespace ESP {
                 float tw = ImGui::CalcTextSize(pl.name).x;
                 Draw::Text(bx + width * 0.5f - tw * 0.5f, by - 15.f, ic, "%s", pl.name);
             }
+#if SDK_TESTS
+            if (ESPTest::Rec* t = ESPTest::Add()) {
+                bool nm = g_cfg.esp_name && pl.name[0];
+                ImVec2 ts = nm ? ImGui::CalcTextSize(pl.name) : ImVec2(0.f, 0.f);
+                bool hk = bok[Skeleton::Head];   // read and projected this frame (pose is unset otherwise)
+                *t = { i, ent, bx, by, width, height, g_cfg.esp_boxes, g_cfg.esp_health_bar, nm, hk,
+                       pl.health, bx + width * 0.5f - ts.x * 0.5f, by - 15.f, ts.x, ts.y, origin,
+                       hk ? pose.pos[Skeleton::Head] : Vector3{} };
+            }
+#endif
         }
     }
 

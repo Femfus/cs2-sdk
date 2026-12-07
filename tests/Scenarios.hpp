@@ -2277,7 +2277,11 @@ namespace Tests {
         }, 4000 });
     }
 
-    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip"; }
+}
+#include "ScenariosMoveVis.hpp"   // T41: bhop_long, strafe_theory, move_env, esp_align, vis_cost
+namespace Tests {
+
+    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip, bhop_long, strafe_theory, move_env, esp_align, vis_cost"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
@@ -2293,6 +2297,11 @@ namespace Tests {
         if (r.scenario == "probe")      { BuildProbe(r); return true; }
         if (r.scenario == "cmd")        { BuildCmd(r); return true; }
         if (r.scenario == "cfg_roundtrip") { BuildCfgRoundtrip(r); return true; }
+        if (r.scenario == "bhop_long")     { MoveVis::BuildBhopLong(r); return true; }
+        if (r.scenario == "strafe_theory") { MoveVis::BuildStrafeTheory(r); return true; }
+        if (r.scenario == "move_env")      { MoveVis::BuildMoveEnv(r); return true; }
+        if (r.scenario == "esp_align")     { MoveVis::BuildEspAlign(r); return true; }
+        if (r.scenario == "vis_cost")      { MoveVis::BuildVisCost(r); return true; }
         return false;
     }
 }

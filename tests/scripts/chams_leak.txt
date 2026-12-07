@@ -1,0 +1,119 @@
+# Chams material leak (features/Chams.hpp) (T41). Chams makes its materials with the game's
+# CreateMaterial and cannot release them (they stay alive after eject: Chams.hpp, Stop), so the count
+# must stay bounded: a fixed set per injection, nothing for a style / overlay change, a fixed number
+# per baked-setting change (speed / scale / rim width), and at most kMaxRemade (64) remakes per
+# injection. Counters: chams_pairs_made (material pairs made since the case start / mark: one vis + one
+# through-walls copy each), chams_remade (remakes since the mark).
+#   load:        chams on: at most 16 pairs made (MatCount: 13 materials + 3 test ones, one pair each;
+#                provisional: a texture fallback would add one; 0 when an earlier run of this injection
+#                made them). Reinject between runs to check every injection (verification plan below).
+#   styles_N:    cycle N of 3: all 9 styles and 6 overlays switched through: no pair made (the switch
+#                only picks made materials), still drawing
+#   remake_N:    cycle N of 3: Galaxy speed 1 -> 2 -> 1: at most 4 pairs (its two layer materials,
+#                nebula + stars, per change: chams_mats.txt "remake" measured >= 2 per change), all live
+#                (none pending), the same bound every cycle (no growth)
+#   cap:         the speed toggled $capcycles times (2 x $capcycles changes, ~4 pairs each wanted):
+#                remakes stop at 64 (kMaxRemade), the style still draws
+# Eject / reinject (3 x): python tests/run.py --reinject scripts/chams_leak.txt, three times: each run's
+# "load" sees a fresh injection's count (<= 16), so 3 reinjects leave <= 3 x (16 + 64) pairs in the game.
+# Run: python tests/run.py scripts/chams_leak.txt [dist=800 capcycles=34]
+param dist 800
+param capcycles 34
+map de_nuke
+cmd sv_cheats 1
+spot nuke
+setup
+bots 1
+weapon ak47
+
+case load chams on: the materials this injection made
+set chams_enabled 1
+set chams_xqz 0
+set chams_material 0
+place bot $dist
+wait 2
+expect chams_material_ok == 1
+expect chams_pairs_made <= 16
+expect chams_enemy_draws > 0
+
+for cycle 1 2 3
+case styles_$cycle cycle $cycle: every style and overlay switched through, no material made
+set chams_anim_speed 1
+set chams_ov_speed 1
+set chams_anim_scale 1
+set chams_rim_width 2
+wait 1.5                           # an earlier remake settles before the mark
+place bot $dist
+mark
+set chams_material 0
+wait 0.2
+set chams_material 1
+wait 0.2
+set chams_material 2
+wait 0.2
+set chams_material 3
+wait 0.2
+set chams_material 4
+wait 0.2
+set chams_material 5
+wait 0.2
+set chams_material 6
+wait 0.2
+set chams_material 7
+wait 0.2
+set chams_material 8
+wait 0.2
+set chams_ov_enabled 1
+set chams_ov_type 0
+wait 0.2
+set chams_ov_type 1
+wait 0.2
+set chams_ov_type 2
+wait 0.2
+set chams_ov_type 3
+wait 0.2
+set chams_ov_type 4
+wait 0.2
+set chams_ov_type 5
+wait 0.2
+set chams_ov_enabled 0
+set chams_material 0
+wait 0.5
+expect chams_pairs_made == 0
+expect chams_remade == 0
+expect chams_enemy_draws > 0
+case remake_$cycle cycle $cycle: Galaxy speed 1 -> 2 -> 1, a bounded number of pairs, all live
+set chams_material 5
+wait 1.5
+mark
+set chams_anim_speed 2
+wait 1.2
+set chams_anim_speed 1
+wait 1.5
+expect chams_pairs_made <= 4
+expect chams_remake_pending == 0
+expect chams_style_ok == 1
+expect chams_textures_ok == 1
+end
+
+case cap remakes stop at 64 an injection (kMaxRemade); the style keeps drawing
+set chams_material 5
+wait 1
+mark
+repeat $capcycles
+set chams_anim_speed 1.5
+wait 0.6
+set chams_anim_speed 2
+wait 0.6
+end
+wait 1.5
+expect chams_remade <= 64
+expect chams_pairs_made <= 64
+expect chams_remake_pending == 0
+expect chams_style_ok == 1
+place bot $dist
+mark
+wait 0.5
+expect chams_enemy_draws > 0
+set chams_anim_speed 1
+set chams_enabled 0

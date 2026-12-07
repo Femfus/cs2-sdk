@@ -19,6 +19,9 @@
 #            angles carry the movement, the base angles stay anti-aim's)
 #   turn:    Directional, then A held (wish = view + 90) after $turnwait: the heading follows
 #            it (air_dir_err_avg <= $turn_err once settled)
+#   nokey:   (T41) Directional, a W run-up, then no direction key (bhop only): the wish direction is
+#            the view, so it keeps going straight: heading within $dir_err deg of the view on average,
+#            95th percentile <= 10 (the stability table's dir p95), every air tick still gains
 #   stability (tests/README.md "Movement stability"): none / dir / sub / dir_aa STABLE (stab_stable):
 #            jumps kept >= 95 %, lost <= 5 %, the largest one-tick loss <= 20 u/s, model +-2u >= 95 %,
 #            gain+ >= 95 %; turn: gain+ / model only (the arena cuts its one jump chain)
@@ -165,3 +168,20 @@ expect jump_gain_min > -10
 expect gate_fail == 0
 expect stab_gain_pct >= 95
 expect stab_model_pct >= 95
+case nokey Directional, no direction key after a W run-up: straight along the view (T41)
+arena $arena $reach
+set strafe_mode 1
+move w
+bhop on
+wait $skip
+move off
+wait 24t
+mark
+wait 2.5                            # as turn: one arena re-centre at most
+bhop off
+set strafe_mode 0
+expect strafe_ticks >= 50
+expect air_dir_err_avg <= $dir_err  # none held: the wish is the view (tests/README.md, air_dir_err_*)
+expect stab_dir_p95 <= 10           # the stability table's dir p95
+expect dv2_air_min > 0              # still gains every air tick: a straight line, not a coast
+expect gate_fail == 0
