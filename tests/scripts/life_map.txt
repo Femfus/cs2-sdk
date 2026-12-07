@@ -1,0 +1,8 @@
+# Lifecycle step (tests/lifecycle.py): change the map to $to (default de_dust2) and check the SDK still answers.
+param to de_dust2
+map $to
+case map changed to $to
+wait 1
+expect console_ok == 1
+expect trace_ok == 1
+expect ticks >= 32

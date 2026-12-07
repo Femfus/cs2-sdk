@@ -1,0 +1,6 @@
+# Lifecycle step (tests/lifecycle.py): disconnect to the main menu (sent as cleanup: the run needs game ticks to end).
+# The next run loads a map by itself (life_probe map=de_nuke: the reconnect).
+case disconnect the SDK answers before the disconnect
+wait 0.5
+expect console_ok == 1
+cleanup disconnect

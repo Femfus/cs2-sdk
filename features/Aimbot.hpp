@@ -16,6 +16,9 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+#ifndef SDK_TESTS
+#define SDK_TESTS SDK_DEBUG_CONSOLE   // as tests/Tests.hpp: the test hook below only in test builds
+#endif
 
 // Aimbot (ROADMAP R1): runs in CreateMove, after the original has built the command.
 //
@@ -88,6 +91,14 @@ namespace Aimbot {
         return origin + Vector3(0.f, 0.f, 64.f);
     }
 
+#if SDK_TESTS
+    // Test hook (tests/ScenariosRobust.hpp "legit"), like Movement::g_testHold: the aimbot key
+    // counts as held until this GetTickCount64() time. A run unfocuses CS2, so the real key
+    // never reads down; the run renews it every tick, so it lapses by itself 150 ms after a
+    // run stops however it stops. Release builds (SDK_TESTS 0) have none of it.
+    inline ULONGLONG g_testKeyUntil = 0;
+#endif
+
     // cmdAttack: the command being built presses attack. With the default key (left mouse)
     // that is the key too: a tap released before this CreateMove call still fires.
     // weaponDef: the active weapon's definition index (read only when needed if < -1).
@@ -96,6 +107,9 @@ namespace Aimbot {
         if (g_cfg.rage_enabled) return false;   // the ragebot replaces it while on
         bool keyDown = Input::Down(g_cfg.aimbot_key) ||                       // focus-gated
                        (cmdAttack && g_cfg.aimbot_key == VK_LBUTTON && Input::Focused());
+#if SDK_TESTS
+        if (g_testKeyUntil && GetTickCount64() < g_testKeyUntil) keyDown = true;
+#endif
         if (!keyDown) return false;
         // don't fight the throw when a grenade is out
         if (g_cfg.aimbot_no_nade) {

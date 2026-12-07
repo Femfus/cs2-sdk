@@ -808,3 +808,124 @@ keeps 1,024 presses after a `setup`.
 
 Steps run on the game thread inside CreateMove, after the ragebot: never block or sleep
 in one, return `Wait` instead.
+
+## Robustness / coverage checks (T42)
+
+C++ scenarios in `tests/ScenariosRobust.hpp` (included by `tests/Scenarios.hpp`), the lifecycle
+driver `tests/lifecycle.py` and its two scripts (`scripts/life_map.txt`, `scripts/life_disc.txt`).
+Limits marked *provisional* have not been measured in game yet: the first runs settle them (change
+the number in the code / the option default and drop the word).
+
+| Name | Time | What it checks |
+|---|---|---|
+| `sanity` | < 1 s | Everything the SDK resolved at injection, one `[PASS]` / `[FAIL]` line per item: the 5 client globals (signature, not the built-in default, inside client.dll's data), every `SchemaTable` field (resolved, the schema still says the same, 0 < offset < 0x10000), every field the modules ask the schema for themselves (ragebot, autowall, shot log, aim punch, the runner's freeze-time fields; the value the module holds = the schema's now), the tests' hard-coded `m_hMyWeapons` 0x48, the modules' signature results (trace, AimPunch wrapper + shot-time GetAimPunch, StepAlloc, ragebot spread getters / auto-stop / shot-tick accuracy, autowall, skeleton, third person, chams, console, game state), the CreateMove hook, and the interfaces (`SchemaSystem_001`, `Source2EngineToClient001`, `VMaterialSystem2_001`, asked again; the schema scope ready). Prints client.dll's PE time stamp / image size. **Run it first after every CS2 update.** |
+| `perf` | ~20 s | Our own CreateMove (`tick` profiler zone) and Present (`frame` zone) time, average and worst per call, per case: `idle` (the defaults), `visuals` (ESP, glow, chams, hit markers, pen crosshair, velocity graph), `rage` (ragebot on, no autofire). Plus every other zone's average / worst in the log line |
+| `legit` | ~20 s | The legit aimbot (`features/Aimbot.hpp`) against one still bot: acts inside its FOV, never faster than its smoothing, reaches the target, not when off / key up / outside the FOV / the ragebot on |
+| `life_probe` | ~2 s | The hooks are live (CreateMove, Present, OverrideView call counts over 1.5 s; WndProc is in our module; chams hook installed; game ticks) and a `life:` line with the process memory and our counters. Run by `lifecycle.py` |
+| `cfg_roundtrip` | < 1 s | Two more steps: `migrate` and `menu_roundtrip` (below) |
+
+Skins: **not implemented** (ROADMAP "Skins S0-S8" all open; no skin code in `features/`), so there is
+no `skins` scenario. When S2 lands: the weapon entity's paint kit / model after `give`, after
+`mp_restartgame 1` and after a drop / pick-up.
+
+### `sanity`
+
+`python tests/run.py sanity`. Reads what the modules recorded at injection (the `[offsets]`,
+`[schema]`, `[ragebot]`, `[autowall]`, `[aimpunch]`, ... lines) and asks the schema system again for
+every field. Signatures are not scanned again: a hooked function's first bytes are our jump now, and
+the record is what the features use. `StepAlloc` resolves lazily ("at the first need"); the scenario
+resolves it if nothing did yet. Every missing item FAILs, optional ones too (a missing optional field
+means a feature runs degraded: after an update that is worth knowing). The last line:
+`sanity: N items, M missing`.
+
+### `perf`
+
+Zones from `debug/Profile.hpp`, followed across its once-a-second report reset (sampled every tick: a
+counter that goes down was reset). The average is exact (calls lost at a reset are lost from both the
+sum and the count); the worst is taken from the first reset seen in the case (before that the zone's
+max may hold a spike from before the case; if no reset is seen the line says so). The test panel's
+own time (`testoverlay` zone) is taken off the frame average; `overlay=0` removes it entirely.
+Each case: `warm` seconds (default 1) after its settings go on, then `secs` (default 5) sampled.
+`cases=idle,visuals,rage`; the limits can be overridden: `tick_avg=`, `tick_max=`, `frame_avg=`,
+`frame_max=` (all cases). Needs `SDK_PROFILE` (on with the debug console) and one enemy bot (added).
+
+| Check | Limit | Why |
+|---|---|---|
+| CreateMove avg per call, idle / visuals | 100 us | ROADMAP Phase 5 / EXPECTATIONS.md budget |
+| CreateMove avg per call, rage | 150 us, provisional | decisions measured 24-32 us each (`dec us`) on top of the idle work |
+| CreateMove worst call, idle / visuals | 1000 us, provisional | 1/16 of a 15.6 ms tick: no idle feature should stall that long |
+| CreateMove worst call, rage | 4000 us, provisional | autowall scans; a quarter of a tick |
+| Present avg per frame (test panel off) | 300 us | ROADMAP Phase 5 budget |
+| Present worst frame | 4000 us, provisional | over half of a 144 Hz frame (6.9 ms) is a visible hitch |
+| calls sampled | >= 32 CreateMove/s, >= 10 frames/s | the hooks ran at all (one call per 64 Hz tick at least; the runner keeps >= 25 fps unfocused) |
+
+### `legit`
+
+Setup: one enemy bot (`bot_kick` first), `bot_stop`, `bot_dont_shoot`; from where you stand the first
+direction with `dist` + 32 units clear (the view yaw first, then 45 deg steps); the bot `dist` (default
+400) in front, still for 600 ms. Per case the view goes `off` degrees (yaw) from the aim point
+(`Aimbot::AimPoint`: the head, or the visible part) with `setang`, then the key is "held" for `ms`
+(default 1500). The key: CS2 is unfocused during a run, so the real key never reads down; the test hook
+`Aimbot::g_testKeyUntil` (`#if SDK_TESTS`, like `Movement::g_testHold`) counts the key as held until
+that time, renewed every tick, so it lapses 150 ms after a run stops however it stops.
+
+| Case | Setting | Checks |
+|---|---|---|
+| `off` | aimbot off, key held, 3 deg off | no aimed call, camera moved < 0.05 deg |
+| `nokey` | on, key up | the same |
+| `smooth1` / `smooth8` / `smooth20` | FOV 5 / 10 / 10, smooth 1 / 8 / 20, 3 / 4 / 8 deg off | starts inside the FOV; aimed; ends within 0.5 deg; never faster than the smoothing; never away from the target |
+| `outside` | FOV 5, 9 deg off | no aimed call, camera still |
+| `rage_on` | the ragebot on too (no autofire) | no aimed call, camera still: the ragebot replaces it |
+
+The smoothing bound: each CreateMove call moves the view by 1 - (1 - 1/smooth)^(64 dt) of what is left
+(dt = real time since its last call, 1/64 on a hold's first call), so after a real time T at least
+e0 x (1 - 1/smooth)^(64 T + 1) must be left. Checked every tick from the hold's start (cumulative: the
+aimbot's per-call windows do not line up with the ticks), with 5 % on the exponent and 0.1 deg for the
+head's idle sway. 0.5 deg "reached" and 0.05 deg "camera still": the bot's head sways a few hundredths
+of a degree at 400 units; setang lands within 0.2 (provisional, all of them). `cases=` picks some.
+
+### Lifecycle loop (`tests/lifecycle.py`)
+
+```
+python tests/lifecycle.py [loops=10] [home=de_nuke] [other=de_dust2] [--timeout=S]
+                          [--max-private-mb=150] [--max-ws-mb=400] [--max-slope-mb=8]
+```
+
+Drives `tests/run.py` (never injects or ejects by itself, never launches CS2). Per loop: map change
+(`scripts/life_map.txt to=<other|home>`, alternating) -> disconnect (`scripts/life_disc.txt`, the
+`disconnect` is its cleanup; then it waits until `state.txt` leaves `InMap`) -> reconnect
+(`life_probe map=<home>`: the DLL loads the map from the main menu, then the probe) -> eject
+(`run.py --eject`) -> reinject (`run.py life_probe`: run.py injects the build again, the probe checks
+the hooks) -> cs2.exe private bytes and working set, read from the script (they survive the eject).
+After every step: the same cs2.exe pid is still alive (`[FAIL] ... the game died or restarted`, exit
+code 3) and run.py's exit code is 0 (the SDK answered and the probe passed). Loop 0 (a probe before the
+first eject) is printed only. Exit code: 0 pass, 1 a check failed, 2 no CS2 / bad usage, 3 crash.
+
+| Check | Limit | Why |
+|---|---|---|
+| private bytes growth, loop 1 -> N | < 150 MB, provisional | a leaked copy of our state per reinject (ImGui context + font atlas, ~5-10 MB) over 10 loops is 50-100 MB; the game's map-load churn is the margin |
+| private bytes slope (least squares, loops 1..N) | < 8 MB per loop, provisional | about one leaked ImGui context a loop |
+| working set growth | < 400 MB, provisional | noisier: the OS trims, the game streams |
+
+The `life:` line of each probe also prints our own counters (`steps_made`: step objects StepAlloc
+made, `chams_pairs`: material pairs made, `console_cmds`); they start from 0 at every injection.
+
+### Config migration (`cfg_roundtrip` steps `migrate` and `menu_roundtrip`)
+
+`config/ConfigIO.hpp` writes `"version": 1` but never reads it: a profile loads by starting from the
+defaults and taking every known key of the right type. `migrate` writes profiles by hand and loads them:
+
+- a version 0 profile with 4 known fields, 5 unknown ones (number, array, string, bool, null) and 3 of
+  the wrong type (`"glow_range": "500"`, `"esp_boxes": 0`, a 3-value colour): the 4 set, every missing
+  field at its default, the rest ignored;
+- a version 99 profile with every current field and two unknown ones: every field as written;
+- a profile without `"version"`: loads;
+- refused whole with the current settings untouched (no half load): truncated, empty, not an object,
+  a nested object (the parser is flat-only: a future build that nests a value makes the whole file
+  unreadable here), an array of strings, trailing garbage.
+
+`menu_roundtrip`: every field in `CFG_FIELDS` changed (bool flipped, int / float moved, colour
+moved, text set), put into the menu's ranges (`Sanitize`), saved, the config reset to the defaults,
+loaded: every field back exactly (and the serialized text equal). Checks that >= half the fields
+really differ from their defaults (else the comparison says little). New fields are covered with no
+change. Both steps delete their throwaway profiles (`zz_test_migrate`, `zz_test_menu`).

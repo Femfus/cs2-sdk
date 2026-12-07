@@ -11,6 +11,7 @@
 #include "../features/Movement.hpp"
 #include "../engine/Trace.hpp"
 #include "../offsets/offsets.hpp"
+#include "ScenariosRobust.hpp"   // T42: sanity, perf, legit, life_probe, cfg_roundtrip's migrate steps
 
 namespace Tests {
 
@@ -2181,6 +2182,8 @@ namespace Tests {
             r.AddCheck(autoOk0 == autoOk1 && auto0 == auto1, "autoload profile unchanged (%s, %zu bytes)", autoOk0 ? "present" : "absent", auto0.size());
             return Next;
         }, 3000 });
+        r.steps.push_back({ "migrate", Robust::CfgMigrate, 3000 });              // T42: old / newer / broken profiles
+        r.steps.push_back({ "menu_roundtrip", Robust::CfgMenuRoundtrip, 3000 }); // T42: every field changed, saved, loaded back
     }
 
 
@@ -2277,7 +2280,7 @@ namespace Tests {
         }, 4000 });
     }
 
-    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip"; }
+    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip, sanity, perf, legit, life_probe"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
@@ -2293,6 +2296,10 @@ namespace Tests {
         if (r.scenario == "probe")      { BuildProbe(r); return true; }
         if (r.scenario == "cmd")        { BuildCmd(r); return true; }
         if (r.scenario == "cfg_roundtrip") { BuildCfgRoundtrip(r); return true; }
+        if (r.scenario == "sanity")     { Robust::BuildSanity(r); return true; }      // T42 (tests/ScenariosRobust.hpp)
+        if (r.scenario == "perf")       { Robust::BuildPerf(r); return true; }
+        if (r.scenario == "legit")      { Robust::BuildLegit(r); return true; }
+        if (r.scenario == "life_probe") { Robust::BuildLifeProbe(r); return true; }
         return false;
     }
 }
