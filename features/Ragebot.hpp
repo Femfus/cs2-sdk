@@ -1182,6 +1182,95 @@ namespace Ragebot {
         ctx.cmd.SetMoveKeys(keys, fwd, left);
     }
 
+    // ---- the stop's keys on a press tick: are there step objects for them? ----
+    // A command changes the keys the server holds only through key steps, one step object
+    // per key pressed or released at when = 0 (UserCmd::Raw::RemapKeys), and no new objects
+    // can be made: the command has the ones the game gave its slot (measured in the tests,
+    // no mouse input: 1 to 3). Changes beyond them are dropped, releases first, so the tick
+    // can run with no keys (friction only) instead of the counter-strafe its shot's speed was
+    // predicted with. Anti-aim makes this common: it sends every stopping tick's counter key
+    // rotated by 180 deg, and a press tick (no anti-aim on a shot) the plain one, so the press
+    // tick needs a release and a press. With one object the shot left at 80.7 u/s (87.8 less
+    // friction) against a predicted 62.2: over the line (rage_move quick_aa, 0.34 x 215 = 73.1).
+    // Objects for the key changes on the press tick (after the stop's SetMoveKeys, the press
+    // and the aim's ViewStrip + FixMovement, all on this command): every object but the live
+    // steps of other buttons, and one for the attack step when the aim frees a mouse step
+    // for it (it goes onto a spare or a button-less step; with neither it goes without one,
+    // the shot still fires).
+    inline volatile LONG g_keysHeld = 0;   // presses held: the stop's keys don't fit the command and the speed left is over the line
+    inline volatile LONG g_keysShort = 0;  // presses whose stop keys didn't fit (held or not)
+
+    // The movement keys the command will hold on this tick when the stop's keys go out:
+    // `want` (already in the sent frame) from the keys the previous command left held,
+    // as far as the step objects go. False: the command can't be read.
+    inline bool KeysSentSeh(UserCmd::Cmd& cmd, uint64_t want, uint64_t& sent) {
+        using namespace UserCmd;
+        sent = want;
+        if (!cmd.cmd) return false;
+        __try {
+            uintptr_t c = cmd.C();
+            CBaseUserCmdPB* base = Raw::Base(c);
+            if (!base) return false;
+            auto& f = base->subtick_moves;
+            int n = f.current_size;
+            if (n < 0 || n > kMaxSteps || (n > 0 && !f.rep)) return false;
+            int alloc = f.rep ? f.rep->allocated_size : 0;
+            if (alloc > f.total_size) alloc = f.total_size;
+            if (alloc > kMaxSteps) alloc = kMaxSteps;
+            if (alloc < n) alloc = n;
+            int objects = 0, other = 0, mouse = 0;
+            for (int i = 0; i < alloc; ++i) {
+                CSubtickMoveStep* st = f.rep->elements[i];
+                if (!st) continue;
+                ++objects;
+                if (i >= n || Raw::IsKeyStep(st)) continue;
+                if (st->has_bits & CSUBTICKMOVESTEP_BITS_BUTTON) ++other;
+                else if (st->has_bits & (CSUBTICKMOVESTEP_BITS_PITCH_DELTA | CSUBTICKMOVESTEP_BITS_YAW_DELTA)) ++mouse;
+            }
+            int room = objects - other - (mouse > 0 ? 1 : 0);
+            uint64_t prev = Raw::PrevSentKeys(c);
+            uint64_t k = prev;
+            for (int pass = 0; pass < 2; ++pass)          // releases first, then presses
+                for (uint64_t key : { IN_FORWARD, IN_BACK, IN_MOVELEFT, IN_MOVERIGHT }) {
+                    bool change = pass == 0 ? ((k & key) && !(want & key)) : (!(k & key) && (want & key));
+                    if (!change) continue;
+                    if (room <= 0) break;
+                    k ^= key; --room;
+                }
+            sent = k;
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { sent = want; return false; }
+    }
+
+    // A press on a tick the ground stop runs: the speed after the tick with the keys the
+    // command can really send (StopDecide / PlanMove's choice, mapped to the aim yaw by the
+    // aim's FixMovement). pspeed: in, the plan's prediction; out, the one for the keys sent.
+    // False: the keys sent aren't the plan's and the speed left is unknown (keys that push
+    // some other way): don't press on this tick.
+    // sp: the speed before this tick's move.
+    inline bool StopKeysFit(TickContext& ctx, float aimYaw, float sp, float vmax, float& pspeed) {
+        float goal = g_cfg.rage_autostop == StopQuick ? kAccurate * vmax - kQuickMargin : kFullGoal;
+        uint64_t keys = 0;
+        Vector3 a;
+        float yaw = ctx.cmd.ViewAngles(a) ? a.y : ctx.view.y;
+        if (sp > goal && sp > 0.1f && fabsf(PredictSpeed(sp, vmax, true)) < fabsf(PredictSpeed(sp, vmax, false))) {
+            Vector3 v = Read<Vector3>(ctx.pawn + Movement::m_vecAbsVelocity);
+            float l = sqrtf(v.x * v.x + v.y * v.y);
+            float f = 0.f, s = 0.f;
+            if (l > 0.1f && std::isfinite(l)) keys = KeysToward(-v.x / l, -v.y / l, yaw, f, s);
+        }
+        float d = (aimYaw - yaw) * 0.017453292f;
+        uint64_t want = UserCmd::Raw::MapState(UserCmd::Raw::Rot{ cosf(d), sinf(d) }, keys);
+        uint64_t sent = want;
+        if (!KeysSentSeh(ctx.cmd, want, sent) || sent == want) return true;
+        InterlockedIncrement(&g_keysShort);
+        float before = pspeed;
+        if (sent == 0) pspeed = fabsf(PredictSpeed(sp, vmax, false));   // no keys: friction only
+        Log::Info("[ragebot] press tick: the stop's keys 0x%llX don't fit the command's step objects (sent 0x%llX from 0x%llX): speed after %.1f, not %.1f",
+                  (unsigned long long)want, (unsigned long long)sent, (unsigned long long)ctx.cmd.PrevSentKeys(), sent == 0 ? pspeed : -1.f, before);
+        return sent == 0;
+    }
+
     // ---- shot-tick accuracy, jump shots, slow walk ----
     // (static analysis of build 2000951, notes with the T11 brief)
     // GetInaccuracy = min(1, P + MOVE + AIR + turning):
@@ -2258,11 +2347,26 @@ namespace Ragebot {
                             bool airHold = hcOk && stopOn && !g_mo.ground && g_acc.ok &&
                                            (!(g_cfg.rage_hitchance > 0.f) || planAir) &&
                                            (!g_acc.window || g_acc.pmove > 0.f);
+                            // the ground stop's keys on this press tick: when the command can't
+                            // carry them (StopKeysFit), the speed left is the one of the keys it
+                            // can send; over the line (or unknown) the press waits a tick
+                            bool keysOver = false;
+                            if (hcOk && stopRun && haveV && !airHold) {
+                                float ps = pspeed;
+                                if (!StopKeysFit(ctx, g_aimAng.y, g_mo.ok ? g_mo.speed : g_speed2D, vmax, ps) || ps >= kAccurate * vmax - kPredMargin) keysOver = true;
+                                else if (ps != pspeed) {
+                                    pspeed = g_predSpeed = ps;
+                                    if (g_acc.ok) g_acc.pspeed = ps;
+                                }
+                            }
                             if (airHold) {
                                 InterlockedIncrement(&g_airHeld);
                             } else if (hcOk && stopOn && StopAbove(weapon)) {
                                 // the hit chance passes (or is off), but above the accuracy line:
                                 // stop first, press on a later tick once under it
+                                stopWanted = true;
+                            } else if (keysOver) {
+                                InterlockedIncrement(&g_keysHeld);
                                 stopWanted = true;
                             } else if (hcOk) {
                                 g_pressNow = true;

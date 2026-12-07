@@ -1214,20 +1214,37 @@ namespace Tests {
             }
             float sp = Speed2D(Velocity(r.local));
             if (ms->phase == 0) {
-                if (!ms->key && mc.bolt) {
-                    // bolt: every engagement from the spot (its long run would drift into cover), the
-                    // weapon ready (deploy / cooldown), then to the side with more room (left)
+                bool leftRun = ms->eng % 2 == 0 || mc.bolt;
+                if (!ms->key) {
+                    // Every engagement from a set start, so the ragebot goes on with the bot in
+                    // view: at the de_nuke spot the bot's head goes behind cover ~65 units to the
+                    // left (measured: a fresh trace eye -> head centre hidden from eye x 1549.6,
+                    // 67 units from the spot), which a left run from the spot reaches right at
+                    // the 0.4 s it runs before the ragebot goes on (215-230 u/s), leaving 0-3
+                    // ticks for a stop that needs 3-5: the press was held whenever it was a tick
+                    // late (quick / deagle / quick_aa: held on every left run in some full runs,
+                    // ssg_hc0: 0 presses). Left runs start kMoveStartR to the right of the spot
+                    // (the ragebot goes on ~30 units left of it), right runs kMoveStartL to the
+                    // left (on near the spot, as the alternating runs did). The bolt case runs
+                    // left only; its run back toward the right after the first press ends short
+                    // of the wall 81 units right of the spot. Then the weapon ready (deploy /
+                    // cooldown) for the bolt case.
+                    constexpr float kMoveStartR = 36.f, kMoveStartL = 70.f;
+                    const float kDeg = 0.017453292f;
+                    float side = (st->spot.yaw + (leftRun ? -90.f : 90.f)) * kDeg;   // yaw - 90: right
+                    float d = leftRun ? kMoveStartR : kMoveStartL;
+                    Vector3 start(st->spot.x + cosf(side) * d, st->spot.y + sinf(side) * d, st->spot.z);
                     Vector3 o = GetAbsOrigin(r.local);
                     if (now - ms->phaseMs < 300) return Wait;
-                    if (Dist2D(o, Vector3(st->spot.x, st->spot.y, 0.f)) > 8.f) {
-                        r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", st->spot.x, st->spot.y, st->spot.z, st->spot.yaw);
+                    if (Dist2D(o, Vector3(start.x, start.y, 0.f)) > 8.f) {
+                        r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", start.x, start.y, start.z, st->spot.yaw);
                         ms->phaseMs = now;
                         return Wait;
                     }
-                    if (ReadyIn(r) > 0) return Wait;
+                    if (mc.bolt && ReadyIn(r) > 0) return Wait;
                 }
                 if (!ms->key) {
-                    ms->key = ms->eng % 2 == 0 || mc.bolt ? (int)UserCmd::IN_MOVELEFT : (int)UserCmd::IN_MOVERIGHT;
+                    ms->key = leftRun ? (int)UserCmd::IN_MOVELEFT : (int)UserCmd::IN_MOVERIGHT;
                     Hold((uint64_t)ms->key, true, 0.f, ms->key == (int)UserCmd::IN_MOVELEFT ? 1.f : -1.f);
                     ms->phaseMs = now;
                     return Wait;
