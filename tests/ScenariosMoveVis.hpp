@@ -320,7 +320,9 @@ namespace MoveVis {
     // Sampled as tests/Script.hpp does: on the first call of tick t, for a tick t - 1 the strafer
     // planned (g_strafeApplied) that was a whole air tick (no takeoff / landing in it), with the
     // plan reaching the tick's end (g_sEnd 1: no landing ahead) and >= 50 u/s; inputs are the
-    // strafer's own wishspeed / friction / segments of that plan (g_sW, g_sFric, g_strafeSegs).
+    // strafer's own wishspeed and movement parts of that plan (g_sW, g_strafeParts: its segments
+    // split at kept steps), and the friction the server used: the plan's (g_sFric), or the one read
+    // after the tick when that is higher (it can change during the tick, see the sample).
     // Limits (provisional): mean ratio >= 0.90 (the margin's 0.94 less noise), 10th percentile >=
     // 0.80, max <= 1.03 (above the theory = the server used other inputs: sv_airaccelerate,
     // wishspeed or friction not what the strafer read). Modes: dir (Directional), sub (Subtick,
@@ -414,7 +416,21 @@ namespace MoveVis {
             bool wholeAir = st->havePrev && !st->prevGr && !gr && !takeoff;
             bool wall = st->havePrev && st->prevSp > 100.f && sp < 0.7f * st->prevSp;
             if (strafed && wholeAir && !wall && st->prevSp >= 50.f && Movement::g_sEnd >= 0.999f) {
-                float th = AirGainMax(Movement::g_sW, Movement::g_sFric, Movement::g_strafeSegs);
+                // The friction the server moved tick t - 1 with: the one read after it (now), when it
+                // is higher than the one the plan read before it. Measured (T46): once a burst the
+                // friction went 0.25 -> 1.00 in the air, and the server already used 1.00 for the tick
+                // whose start still read 0.25 (dir: gain 623 = the plan's angle at a = 46.9 instead of
+                // 11.7, "1.10 of the theory"; sub: 2.25). The strafer can't know that ahead; the bound
+                // must use what the server used. Parts: the plan's segments each split at kept steps
+                // (the 30 u/s cap holds per part), Movement::g_strafeParts.
+                float fr = Movement::g_sFric;
+                if (Ragebot::m_pMovementServices && Ragebot::m_flSurfaceFriction) {
+                    uintptr_t ms = Read<uintptr_t>(r.local + Ragebot::m_pMovementServices);
+                    float now = ms ? Read<float>(ms + Ragebot::m_flSurfaceFriction) : -1.f;
+                    if (std::isfinite(now) && now > fr && now <= 1.f) fr = now;
+                }
+                int parts = Movement::g_strafeParts > Movement::g_strafeSegs ? Movement::g_strafeParts : Movement::g_strafeSegs;
+                float th = AirGainMax(Movement::g_sW, fr, parts);
                 if (th > 1.f) {
                     st->ratio.push_back((sp * sp - st->prevSp * st->prevSp) / th);
                     st->speed.push_back(st->prevSp);

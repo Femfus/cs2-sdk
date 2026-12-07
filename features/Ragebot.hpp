@@ -300,6 +300,8 @@ namespace Ragebot {
         static const char* msvc[]  = { "CPlayer_MovementServices_Humanoid", "CCSPlayer_MovementServices" };
         m_pMovementServices = FindField(bpawn, 1, "m_pMovementServices");
         m_flSurfaceFriction = FindField(msvc, 2, "m_flSurfaceFriction");
+        static const char* bent[] = { "C_BaseEntity" };
+        AntiAim::m_flWaterLevel = FindField(bent, 1, "m_flWaterLevel");   // anti-aim: off in water
         auto vdf = [](const char* f) -> uintptr_t {
             int32_t o = Schema::Offset("CCSWeaponBaseVData", f);
             return (o > 0 && o < 0x10000) ? (uintptr_t)o : 0;
@@ -1958,6 +1960,59 @@ namespace Ragebot {
         return false;
     }
 
+    // ---- wall points clear of other hitgroups ----
+    // A wall point the bullet meets near a capsule of another damage class lands there now and
+    // then: the server's bones are not exactly the client's (measured, T43 aw_acc: the chest
+    // point of the AWP / SSG, spine_1's centre, sits 0.2-0.3 units above the stomach capsule
+    // spine_0 (r 6.0, its axis 6.3 below); 1 shot of 6 each was registered as stomach, x1.25 the
+    // predicted chest damage: AWP pred 19.15 got 24, SSG 13.21 got 16). The hitbox -> hitgroup
+    // mapping and Autowall's hitgroup (the client trace's) were right for the client's bones.
+    // So the point an autowall call is made for (and aimed at) is pushed kSepMargin units clear
+    // of every capsule whose hitgroup scales damage differently, staying kSepInside inside its own
+    // capsule. Visible points are left as they are (their visibility is reused from
+    // Visibility's own centre traces, and the open damage already uses the capsule's group).
+    constexpr float kSepMargin = 1.5f, kSepInside = 1.f;
+    inline int DamageClass(int group) {
+        switch (group) { case 1: return 1; case 3: return 3; case 6: case 7: return 6; default: return 2; }
+    }
+    inline Vector3 ClosestOnSeg(const Vector3& a, const Vector3& b, const Vector3& p) {
+        Vector3 ab = b - a;
+        float l2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+        if (!(l2 > 1e-6f)) return a;
+        float t = ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y + (p.z - a.z) * ab.z) / l2;
+        t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+        return a + ab * t;
+    }
+    inline Point WallPoint(uintptr_t pawn, const Point& p) {
+        Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+        int n = Skeleton::HitboxPointsAt(pawn, g_tick, caps, Skeleton::kMaxBoxes);
+        int own = -1; float ownD = 1e9f;
+        for (int i = 0; i < n; ++i) {
+            if (caps[i].group != p.group) continue;
+            float d = (p.pos - ClosestOnSeg(caps[i].a, caps[i].b, p.pos)).Length() - caps[i].radius;
+            if (d < ownD) { ownD = d; own = i; }
+        }
+        if (own < 0 || ownD > 0.5f) return p;   // not on one of its group's capsules: as it is
+        Point q = p;
+        int cls = DamageClass(p.group);
+        for (int it = 0; it < 2; ++it) {
+            for (int i = 0; i < n; ++i) {
+                if (DamageClass(caps[i].group) == cls) continue;
+                Vector3 c = ClosestOnSeg(caps[i].a, caps[i].b, q.pos), d = q.pos - c;
+                float dl = d.Length(), gap = dl - caps[i].radius;
+                if (gap < kSepMargin && dl > 1e-3f) q.pos = q.pos + d * ((kSepMargin - gap) / dl);
+            }
+            const Skeleton::Capsule& o = caps[own];   // back inside its own capsule
+            Vector3 c = ClosestOnSeg(o.a, o.b, q.pos), d = q.pos - c;
+            float dl = d.Length(), lim = o.radius - kSepInside;
+            if (lim < 0.f) lim = 0.f;
+            if (dl > lim && dl > 1e-3f) q.pos = c + d * (lim / dl);
+        }
+        if (!CentreOk(q.pos)) return p;
+        q.visPart = -1;
+        return q;
+    }
+
     // A hidden point: one autowall call (the caller counts kAwCost traces). Enough damage?
     inline bool WallDamageOk(uintptr_t pawn, const Vector3& eye, const Point& p, float& dmg, int& walls) {
         int hg = 0;
@@ -2010,14 +2065,15 @@ namespace Ragebot {
                     return r;
                 }
                 if (!g_awTick || wallBest.found) continue;
-                if (WallSkip(cd.pawn, eye, p)) continue;
+                Point wp = WallPoint(cd.pawn, p);
+                if (WallSkip(cd.pawn, eye, wp)) continue;
                 if (g_awCalls >= kAwPerTick || traces + kAwCost > budget) {
                     c.point = k; budgetOut = true; break;   // this point again next tick
                 }
                 traces += kAwCost;
                 float dmg = 0.f; int walls = 0;
-                if (WallDamageOk(cd.pawn, eye, p, dmg, walls))
-                    wallBest = { true, cd.slot, cd.pawn, p.pos, p.hitbox, p.index, true, dmg, walls };
+                if (WallDamageOk(cd.pawn, eye, wp, dmg, walls))
+                    wallBest = { true, cd.slot, cd.pawn, wp.pos, p.hitbox, p.index, true, dmg, walls };
             }
             if (budgetOut) break;
             c.point = 0;
@@ -2051,10 +2107,11 @@ namespace Ragebot {
                         g_sticky = s;
                         return r;
                     }
-                    if (!vis && g_awTick && !WallSkip(s.pawn, eye, pts[k])) {
+                    Point wp = vis ? pts[k] : WallPoint(s.pawn, pts[k]);
+                    if (!vis && g_awTick && !WallSkip(s.pawn, eye, wp)) {
                         traces += kAwCost;
-                        if (WallDamageOk(s.pawn, eye, pts[k], dmg, walls)) {
-                            r = { true, s.slot, s.pawn, pts[k].pos, pts[k].hitbox, pts[k].index, true, dmg, walls };
+                        if (WallDamageOk(s.pawn, eye, wp, dmg, walls)) {
+                            r = { true, s.slot, s.pawn, wp.pos, pts[k].hitbox, pts[k].index, true, dmg, walls };
                             g_sticky = s;
                             return r;
                         }

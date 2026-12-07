@@ -1,7 +1,7 @@
 # Autowall accuracy per weapon and wall, fail-closed min damage (T40; extends aw_fire.txt).
 # The bot hidden behind a thin wall (wallspot), nospread, chest only, damage scales head x0.1 /
 # body x0.25 (most hits don't kill; killing hits are left out of the aw_err stats).
-#   <gun>_chest (deagle, m4a1, ssg08, awp, usp_silencer: other penetration powers / damage than the
+#   <gun>_chest (deagle, m4a1, ssg08, awp: other penetration powers / damage than the
 #     AK of aw_fire.txt): every non-killing hit within 3 of the prediction, mean <= 0.75 (aw_fire's
 #     limits: AK measured max 0.94, mean 0.40-0.43, the health drop is an integer); >= 3 such hits.
 #     Provisional for these guns (only the AK was measured).
@@ -30,7 +30,11 @@ set rage_mindmg 1
 set rage_hitboxes 0x04
 wallspot thin $min $max $thinyaw
 
-for gun deagle m4a1 ssg08 awp usp_silencer
+# No usp_silencer: from this spot nothing of it gets through this wall (T46, measured with the
+# ragebot off, aimed by hand at the chest centre, nospread: 0 damage in 4 shots, bot_hp 100 / 95
+# unchanged, while the Deagle did 2-4 a shot there and the same USP fire timing did 10 on a
+# visible bot), so autowall's 0 for it (aw_chest 0) is right and the case can't measure anything.
+for gun deagle m4a1 ssg08 awp
   case ${gun}_chest $gun, nospread, chest only, through the thin wall: predicted vs real damage
   weapon $gun
   set rage_mindmg 1

@@ -20,6 +20,20 @@ namespace AntiAim {
     // ---- schema ----
     inline uintptr_t m_MoveType = 0x525;          // C_BaseEntity, MoveType_t (uint8), schema-resolved
     constexpr uint8_t   MOVETYPE_NOCLIP = 7, MOVETYPE_OBSERVER = 8, MOVETYPE_LADDER = 9;
+    // C_BaseEntity::m_flWaterLevel (float32; resolved by Ragebot::Resolve, 0 = not in the schema:
+    // no water check). Swimming moves along the sent pitch, so pitch down (89) dived the player
+    // and kept them in a pool (move_env pool, aa: z max -13 in 6 s); and a fake yaw with the
+    // keys rotated back flips the vertical part of a swim. So in water anti-aim is off, as on a ladder.
+    inline uintptr_t m_flWaterLevel = 0;
+    constexpr float kWaterSkip = 0.f;        // above this: in water (feet wet, wading included)
+    inline float g_waterLevel = -1.f;        // the last tick's (debug / tests), -1 unknown
+
+    inline bool InWater(uintptr_t pawn) {
+        if (!m_flWaterLevel || !pawn) { g_waterLevel = -1.f; return false; }
+        float w = Read<float>(pawn + m_flWaterLevel);
+        g_waterLevel = w;
+        return std::isfinite(w) && w > kWaterSkip;
+    }
 
     enum Pitch : int { PitchNone = 0, PitchDown, PitchUp, PitchZero, PitchCount };
     enum Yaw   : int { YawNone = 0, YawBackward, YawJitter, YawSpin, YawCount };
@@ -110,6 +124,7 @@ namespace AntiAim {
         if (!ctx.pawn || !ctx.alive) return false;
         uint8_t mt = Read<uint8_t>(ctx.pawn + m_MoveType);
         if (mt == MOVETYPE_NOCLIP || mt == MOVETYPE_OBSERVER || mt == MOVETYPE_LADDER) return false;
+        if (InWater(ctx.pawn)) return false;   // swimming follows the sent angles (m_flWaterLevel)
         // never while a grenade is out: the throw would go in the fake direction
         if (IsGrenadeDef(ctx.weaponDef)) return false;
         return true;
