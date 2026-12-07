@@ -864,7 +864,11 @@ namespace Tests {
             st->res.push_back(res);
             r.Out("%-10s walked %6.1f units, direction off by %5.1f deg, sent yaw - view %5.1f..%5.1f deg (%d/%d ticks with anti-aim), camera moved %.2f deg",
                   c.name, res.dist, res.dirErr, res.minDiff, res.maxDiff, res.aaTicks, res.ticks, res.camMove);
-            if (res.dist < 20.f) { char ks[256]; KsLine(ks, sizeof(ks)); r.Out("%-10s did not walk: %s", c.name, ks); }
+            if (res.dist < 20.f) {
+                char ks[256]; KsLine(ks, sizeof(ks));
+                RoundState rs = ReadRound(r.client);   // the freeze time moves nobody (T37)
+                r.Out("%-10s did not walk: %s; freeze time %s", c.name, ks, !rs.ok ? "unknown" : rs.freeze ? "ON" : "off");
+            }
             return Next;
         }, 3000 });
         // 3 stop: anti-aim off once the keys are let go (SyncKeys puts the real keys back)
@@ -1026,7 +1030,9 @@ namespace Tests {
             if (r.StepMs() < 450 || !full || !Grounded(r.local)) {
                 if (r.StepMs() > 1500) {
                     char ks[256]; KsLine(ks, sizeof(ks));
-                    return r.Failf("did not reach full speed: %.1f of %.0f u/s (grounded %d; %s)", sp, st->vmax, Grounded(r.local), ks);
+                    RoundState rs = ReadRound(r.client);   // the freeze time moves nobody (T37)
+                    return r.Failf("did not reach full speed: %.1f of %.0f u/s (grounded %d; %s; freeze time %s)", sp, st->vmax, Grounded(r.local), ks,
+                                   !rs.ok ? "unknown" : rs.freeze ? "ON" : "off");
                 }
                 return Wait;
             }

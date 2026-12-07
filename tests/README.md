@@ -86,8 +86,20 @@ it goes down or up: `UserCmd::Cmd::SetHeld`).
 - A run whose game ticks stop (main menu, a failed map load) is aborted after 30 s, or
   after the current step's own timeout + 5 s if that is longer (`map` / `spot` allow 90 s
   for a map load). Its cleanup lines go out with the next game tick.
-- A request that waited for a map load starts once the local player is alive in it (up to
-  20 s after the map loaded; then it starts anyway and the scenario says what is missing).
+- A run starts only once the player can move (`Tests::StartBlocker`; `cmd` never waits):
+  - right after a map load (the request waited for it, or the map is < 60 s old): until the
+    local player is alive, `jointeam 2 1` every 3 s while unassigned / spectating (up to 20 s
+    in the map);
+  - any run: until the round's freeze time is over (`C_CSGameRules::m_bFreezePeriod` through
+    the `cs_gamerules` entity; up to 90 s; `freezewait=0` in the request skips it). The server
+    moves nobody while it lasts, and after `map de_nuke` it is ~25-40 s here: runs started in
+    it walked 0.0 units (`antiaim`, `stop_phys` "did not reach full speed: 0.0"). Measured: a
+    key held into the freeze moves the player at full speed the moment it ends, without a new
+    press, so nothing is dropped; the keys just do nothing until then.
+
+  A waiting request prints `"<request>" waits for ... (N s)` every 5 s and
+  `"<request>" starts after waiting N s`. After a limit it starts anyway and the scenario says
+  what is missing (`antiaim` / `stop_phys` print `freeze time ON` when they did not move).
 - Every run starts from the SDK defaults (`Config{}`), not from the player's settings: the
   whole config is saved at the start, reset to the defaults, then the scenario (`TestConfig`,
   its steps, a script's `set`) and the request's `cfg.` / `pin.` keys go on top. The saved

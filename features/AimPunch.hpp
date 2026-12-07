@@ -41,6 +41,21 @@
 // m_predictableBaseTickInterpAmount / m_predictableBaseAngle / m_predictableBaseAngleVel
 // at the displacements the schema gives.
 // Game thread only: the service updates its cache when evaluated.
+//
+// At(): the punch at a given time, the way the shot itself asks for it. The shot info's tick
+// info (8 bytes: int tick, float fraction) comes from the input history entry the attack
+// started on (attack1_start_history_index): its player_tick_count + player_tick_fraction
+// (client+0x80D450 reads the entry, client+0x852820 = GetAimPunch(service, out, &tickinfo,
+// true)). The wrapper above uses the current tick info instead (client+0x852AA0: the tick
+// base + fraction 0 in CreateMove), the start of the tick. Measured (T33, rage_settings x5 +
+// box_head / rcs_on x5, the punch the predicted shot stored in the weapon, +0x1D9C, read the
+// tick after): At(player tick + fraction) matched it to 0.0000 deg on all 550 shots; the
+// wrapper was off by 0.04-0.07 deg on average, up to 0.33 deg late in a spray (the punch
+// moves fast between the tick's start and the frame the click came in), enough to put
+// head-only shots at 800 units onto the body. Resolved by signature and checked like the
+// wrapper: it reads the schema's four predictable fields and calls the same decay function
+// (client+0x84DAF0) as the wrapper's service function. Missing: At() is unavailable and the
+// ragebot falls back to Get().
 namespace AimPunch {
 
     inline constexpr const char* kSigPawnPunch =
@@ -48,12 +63,45 @@ namespace AimPunch {
     // the service function's field reads, as in build 2000951 (displacements checked against the schema)
     //   movss xmm3,[rdi+INTERP] ; lea r9,[rdi+VEL] ; mov r8d,[rdi+TICK] ; lea r10,[rdi+ANGLE]
     using tGetPunch = Vector3*(__fastcall*)(uintptr_t pawn, Vector3* out, bool predicted);
+    // GetAimPunch(service, out, tick info, predicted), build 2000951 client+0x852820:
+    //   mov r11,rsp ; (saves) ; sub rsp,70 ; mov rbx,rcx ; mov [rsp+38],r9b ; mov [r11-48],r8 ;
+    //   lea rax,[rcx+VEL] ; lea r10,[rcx+ANGLE] ; ... movss xmm3,[rbx+INTERP] ; mov rbp,rdx ;
+    //   mov r8d,[rbx+TICK] ; lea rdx,[r11-18] ; add rcx,CACHE ; movzx edi,r9b ; call DECAY
+    inline constexpr const char* kSigPunchAt =
+        "4C 8B DC 49 89 5B 08 49 89 6B 10 49 89 73 18 57 48 83 EC 70 48 8B D9 44 88 4C 24 38 4D 89 43 ? "
+        "48 8D 41 ? 4C 8D 51 ? 49 89 43 ? 49 8B F0 4D 89 53 ? F3 0F 10 5B ? 48 8B EA 44 8B 43 ? "
+        "49 8D 53 ? 48 83 C1 ? 41 0F B6 F9 E8";
+    struct TickInfo { int32_t tick; float frac; };
+    using tPunchAt = Vector3*(__fastcall*)(uintptr_t service, Vector3* out, const TickInfo* ti, bool predicted);
 
     inline tGetPunch g_fn = nullptr;
+    inline tPunchAt  g_at = nullptr;
     inline uintptr_t m_pAimPunchServices = 0;
     inline volatile LONG g_faults = 0;
 
     inline bool Ok() { return g_fn != nullptr; }
+
+    // The shot's GetAimPunch (At). inner: the wrapper's service function (checked in Resolve);
+    // both must call the same decay function, and this one must read the same four fields.
+    inline void ResolveAt(uintptr_t inner, int32_t tick, int32_t interp, int32_t ang, int32_t vel, uintptr_t client) {
+        g_at = nullptr;
+        int n = Pattern::Count("client.dll", kSigPunchAt, 2);
+        uintptr_t f = n == 1 ? Pattern::Find("client.dll", kSigPunchAt) : 0;
+        if (!f) { Log::Warn("[aimpunch] shot-time GetAimPunch: %d matches: recoil compensation uses the tick start", n); return; }
+        uintptr_t decay = f + 0x50 + Read<int32_t>(f + 0x4C);
+        uintptr_t innerDecay = Read<uint8_t>(inner + 0x58) == 0xE8 ? inner + 0x5D + Read<int32_t>(inner + 0x59) : 0;
+        bool fields = Read<uint8_t>(f + 0x23) == (uint8_t)vel && Read<uint8_t>(f + 0x27) == (uint8_t)ang &&
+                      Read<uint8_t>(f + 0x37) == (uint8_t)interp && Read<uint8_t>(f + 0x3E) == (uint8_t)tick;
+        if (!fields || !innerDecay || decay != innerDecay) {
+            Log::Warn("[aimpunch] shot-time GetAimPunch client+0x%llX: fields %s, decay client+0x%llX vs the wrapper's client+0x%llX: recoil compensation uses the tick start",
+                      (unsigned long long)(f - client), fields ? "ok" : "differ", (unsigned long long)(decay - client),
+                      (unsigned long long)(innerDecay ? innerDecay - client : 0));
+            return;
+        }
+        g_at = reinterpret_cast<tPunchAt>(f);
+        Log::Ok("[aimpunch] shot-time GetAimPunch = client+0x%llX (decay client+0x%llX)",
+                (unsigned long long)(f - client), (unsigned long long)(decay - client));
+    }
 
     inline bool Resolve() {
         g_fn = nullptr;
@@ -98,8 +146,9 @@ namespace AimPunch {
         }
         m_pAimPunchServices = (uintptr_t)svc;
         g_fn = reinterpret_cast<tGetPunch>(f);
-        Log::Ok("[aimpunch] GetAimPunch = client+0x%llX (services pawn+0x%X)",
-                (unsigned long long)(f - (uintptr_t)GetModuleHandleA("client.dll")), svc);
+        uintptr_t client = (uintptr_t)GetModuleHandleA("client.dll");
+        Log::Ok("[aimpunch] GetAimPunch = client+0x%llX (services pawn+0x%X)", (unsigned long long)(f - client), svc);
+        ResolveAt(inner, tick, interp, ang, vel, client);
         return true;
     }
 
@@ -114,8 +163,40 @@ namespace AimPunch {
         }
     }
 
-    // The punch the next bullet of `pawn` (the local player) adds to its eye angles,
-    // in degrees (pitch, yaw, roll). False (out = 0) when unavailable.
+    inline bool SafeCallAt(uintptr_t svc, const TickInfo& ti, Vector3& out) {
+        __try {
+            Vector3 tmp{};
+            g_at(svc, &tmp, &ti, true);
+            out = tmp;
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    inline bool AtOk() { return g_fn && g_at; }
+
+    // The punch a bullet of `pawn` (the local player) fired at tick + frac (the attack's input
+    // history entry: player_tick_count + player_tick_fraction) adds to its eye angles, in
+    // degrees. False (out = 0) when unavailable: use Get().
+    inline bool At(uintptr_t pawn, int tick, float frac, Vector3& out) {
+        out = {};
+        if (!AtOk() || !pawn || !std::isfinite(frac) || frac < 0.f || frac >= 1.f) return false;
+        uintptr_t svc = Read<uintptr_t>(pawn + m_pAimPunchServices);
+        if (!svc) return false;
+        Vector3 p{};
+        if (!SafeCallAt(svc, TickInfo{ tick, frac }, p)) {
+            if (InterlockedIncrement(&g_faults) == 1) Log::Error("[aimpunch] shot-time GetAimPunch faulted: using the tick start");
+            g_at = nullptr;
+            return false;
+        }
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || fabsf(p.x) > 90.f || fabsf(p.y) > 90.f) return false;
+        out = p;
+        return true;
+    }
+
+    // The punch at the current tick info (the tick base, fraction 0 in CreateMove), in
+    // degrees (pitch, yaw, roll). False (out = 0) when unavailable.
     inline bool Get(uintptr_t pawn, Vector3& out) {
         out = {};
         if (!g_fn || !pawn || !Read<uintptr_t>(pawn + m_pAimPunchServices)) return false;

@@ -25,6 +25,7 @@
 #include "../engine/Console.hpp"
 #include "../engine/GameState.hpp"
 #include "../engine/TickContext.hpp"
+#include "../interfaces/Schema.hpp"
 
 // tests/Overlay.hpp (included at the end): the in-game panel and shot markers, fed from here
 namespace Tests { struct Run; }
@@ -830,6 +831,75 @@ namespace Tests {
         return true;
     }
 
+    // ---- round state (game rules) ----
+    // The server moves nobody during the freeze time at a round start (C_CSGameRules::
+    // m_bFreezePeriod): held keys reach it (button state, steps) and are dropped. After a map
+    // load that is the first ~40 s on this setup (measured: right after "map de_nuke" antiaim
+    // walked 0.0 units in every case with freeze 1; 20 s later, freeze 0, 135 units), so a run
+    // started then failed every movement check. Read through the "cs_gamerules" proxy entity
+    // (CEntityIdentity + 0x20: designer name) -> C_CSGameRulesProxy::m_pGameRules.
+    struct RoundState { bool ok = false, freeze = false, warmup = false; };
+    inline RoundState ReadRound(uintptr_t client) {
+        static int s_idx = -1;
+        static int32_t oRules = -2, oFreeze = 0, oWarm = 0;
+        RoundState rs;
+        if (!client) return rs;
+        if (oRules == -2) {
+            oRules  = Schema::Offset("C_CSGameRulesProxy", "m_pGameRules");
+            oFreeze = Schema::Offset("C_CSGameRules", "m_bFreezePeriod");
+            oWarm   = Schema::Offset("C_CSGameRules", "m_bWarmupPeriod");
+        }
+        if (oRules <= 0 || oFreeze <= 0) return rs;
+        auto isRules = [client](int i) {
+            uintptr_t id = GetIdentity(client, i);
+            uintptr_t n = id ? Read<uintptr_t>(id + 0x20) : 0;
+            if (!n || !Read<uintptr_t>(id)) return false;
+            char buf[16] = {};
+            for (int k = 0; k < 15; ++k) { buf[k] = Read<char>(n + k); if (!buf[k]) break; }
+            return strcmp(buf, "cs_gamerules") == 0;
+        };
+        if (s_idx < 0 || !isRules(s_idx)) {
+            s_idx = -1;
+            for (int i = 1; i < 4096 && s_idx < 0; ++i) if (isRules(i)) s_idx = i;
+            if (s_idx < 0) return rs;
+        }
+        uintptr_t rules = Read<uintptr_t>(GetEntityByIndex(client, s_idx) + oRules);
+        if (!rules) return rs;
+        rs.ok = true;
+        rs.freeze = Read<bool>(rules + oFreeze);
+        rs.warmup = oWarm > 0 && Read<bool>(rules + oWarm);
+        return rs;
+    }
+
+    // Before a run starts (RunTick): what it still waits for, or nullptr (start). "cmd" never
+    // waits (it is how the server gets set up). Right after a map load (the request waited
+    // for it, or the map is < kFreshMapMs old) the local player may still sit in team select:
+    // wait for a live pawn (jointeam 2 every 3 s while unassigned / spectating, the way the
+    // scripts' "map" line does), up to kSpawnWaitMs in the map. Any run: wait out the freeze
+    // time (up to kFreezeWaitMs; freezewait=0 in the request: no wait). After either limit
+    // the run starts anyway and the scenario says what is missing.
+    constexpr ULONGLONG kFreshMapMs = 60000, kFreezeWaitMs = 90000;
+    inline const char* StartBlocker(const std::string& req, TickContext& ctx, ULONGLONG now, ULONGLONG inMapSince) {
+        static ULONGLONG s_joinAt = 0, s_freezeSince = 0;
+        if (req == "cmd" || req.compare(0, 4, "cmd ") == 0) return nullptr;
+        bool spawned = ctx.pawn && ctx.alive;
+        bool fresh = g_waiting || now - inMapSince < kFreshMapMs;
+        if (fresh && !spawned && now - inMapSince <= kSpawnWaitMs) {
+            int team = ctx.controller ? Read<uint8_t>(ctx.controller + EO::m_iTeamNum) : 0;
+            if (team < 2 && now - inMapSince > 3000 && now - s_joinAt > 3000 && Console::Ok()) {
+                s_joinAt = now;
+                Log::Info("[test] > jointeam 2 1 (local player in team %d, not spawned)", team);
+                Console::Exec("jointeam 2 1");
+            }
+            return "the local player to spawn";
+        }
+        RoundState rs = ReadRound(ctx.client);
+        if (!rs.ok || !rs.freeze || !spawned || req.find("freezewait=0") != std::string::npos) { s_freezeSince = 0; return nullptr; }
+        if (!s_freezeSince) s_freezeSince = now;
+        if (now - s_freezeSince > kFreezeWaitMs) return nullptr;
+        return "the freeze time to end (the server moves nobody until then)";
+    }
+
     // OnCreateMove with g_runLock held.
     inline void RunTick(TickContext& ctx) {
         int tick = ctx.tick;
@@ -850,20 +920,38 @@ namespace Tests {
         // A new run starts only in a map (GameState InMap: in game, local controller, ticking);
         // until then it stays in g_request and OnFrame loads a map for it. "abort", and any
         // request while a run is going (ignored below), are taken at once.
-        // After a map load for the request (g_waiting) the state turns InMap while the local
-        // player is still joining / spawning (measured: "rage" from the main menu failed with
-        // "no live local player" 3.8 s after de_nuke loaded): the run waits for a live pawn too,
-        // up to kSpawnWaitMs in the map, then starts anyway (the scenario says what is missing).
+        // After a map load the state turns InMap while the local player is still joining /
+        // spawning (measured: "rage" from the main menu failed with "no live local player" 3.8 s
+        // after de_nuke loaded), and the round's freeze time follows: StartBlocker holds the
+        // request until the player is alive and can move (each with a limit).
         static ULONGLONG s_inMapSince = 0;
         bool inMap = GameState::IsInMap();
         ULONGLONG nowMs = GetTickCount64();
         if (!inMap) s_inMapSince = 0;
         else if (!s_inMapSince) s_inMapSince = nowMs;
-        bool spawned = local && ctx.alive;
-        bool ready = inMap && (!g_waiting || spawned || nowMs - s_inMapSince > kSpawnWaitMs);
+        std::string peek;
+        AcquireSRWLockShared(&g_reqLock);
+        peek = g_request;
+        ReleaseSRWLockShared(&g_reqLock);
+        bool ready = inMap;
+        static ULONGLONG s_blockSince = 0, s_blockLog = 0;
+        if (inMap && !peek.empty() && peek != "abort" && !g_run && !g_shutdown) {
+            if (const char* why = StartBlocker(peek, ctx, nowMs, s_inMapSince)) {
+                ready = false;
+                bool first = !s_blockSince;
+                if (first) s_blockSince = nowMs;
+                if (first || nowMs - s_blockLog >= 5000) {
+                    s_blockLog = nowMs;
+                    Log::Info("[test] \"%s\" waits for %s (%.0f s)", peek.c_str(), why, (nowMs - s_blockSince) / 1000.0);
+                }
+            } else if (s_blockSince) {
+                Log::Info("[test] \"%s\" starts after waiting %.1f s", peek.c_str(), (nowMs - s_blockSince) / 1000.0);
+                s_blockSince = 0;
+            }
+        } else if (peek.empty() || peek == "abort") s_blockSince = 0;
         std::string req;
         AcquireSRWLockExclusive(&g_reqLock);
-        if (g_request == "abort" || g_run || ready) req.swap(g_request);
+        if (g_request == "abort" || g_run || (ready && g_request == peek)) req.swap(g_request);
         ReleaseSRWLockExclusive(&g_reqLock);
         if (!req.empty()) {
             if (req == "abort") { if (g_run) Finish(true, "abort requested", true); }
@@ -1045,7 +1133,7 @@ namespace Tests {
         if (st == GameState::InMap) {
             if (!g_wait.readyLogged) {
                 g_wait.readyLogged = true;
-                Log::Info("[test] waiting for map: %s after %.1f s, starting \"%s\" once the local player is alive (up to %llu s)", gs, el / 1000.0, g_wait.line.c_str(), (unsigned long long)(kSpawnWaitMs / 1000));
+                Log::Info("[test] waiting for map: %s after %.1f s, starting \"%s\" once the local player is alive (up to %llu s) and the freeze time is over", gs, el / 1000.0, g_wait.line.c_str(), (unsigned long long)(kSpawnWaitMs / 1000));
             }
             return;
         }

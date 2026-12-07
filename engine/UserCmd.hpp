@@ -993,6 +993,24 @@ namespace UserCmd {
             }
         }
 
+        // The time a shot of this command is fired at (AimPunch::At): the player tick + fraction
+        // of the input history entry the attack starts on (attack1_start_history_index; not set
+        // yet: entry 0, what Press / SetAttack1StartRaw put there). False without that entry.
+        bool AttackTime(int& tick, float& frac) const {
+            if (!cmd) return false;
+            __try {
+                CSGOUserCmdPB* pb = Raw::Pb(C());
+                int n = pb->input_history.current_size;
+                auto* rep = pb->input_history.rep;
+                int i = pb->attack1_start_history_index >= 0 ? pb->attack1_start_history_index : 0;
+                if (!rep || n <= 0 || n > kMaxSteps || i >= n) return false;
+                CSGOInputHistoryEntryPB* e = rep->elements[i];
+                if (!e || e->player_tick_count <= 0) return false;
+                tick = e->player_tick_count; frac = e->player_tick_fraction;
+                return std::isfinite(frac) && frac >= 0.f && frac < 1.f;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
         // ---- angles ----
         // Writes pitch (NaN = keep the command's) and yaw into the base command's angles
         // (+ has_bits); ViewHistory: every input history entry too; ViewStrip: strips the

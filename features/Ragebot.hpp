@@ -2219,6 +2219,15 @@ namespace Ragebot {
     inline int64_t       g_decQpc = 0, g_decMaxQpc = 0;
     inline volatile LONG g_decN = 0;
 
+    // The punch the bullet of a press in this command gets: at the attack's input history time
+    // (UserCmd AttackTime -> AimPunch::At, what the shot itself evaluates), else at the tick's
+    // start (AimPunch::Get: measured up to 0.33 deg off in AK sprays, T33).
+    inline bool ShotPunch(UserCmd::Cmd& cmd, uintptr_t local, Vector3& punch) {
+        int t = 0; float f = 0.f;
+        if (AimPunch::AtOk() && cmd.AttackTime(t, f) && AimPunch::At(local, t, f, punch)) return true;
+        return AimPunch::Get(local, punch);
+    }
+
     // Called from hkCreateMove after the original, before anti-aim. Returns true if the
     // command was aimed (silently): the caller then skips the key sync like for silent aim.
     inline bool OnCreateMove(TickContext& ctx) {
@@ -2276,8 +2285,8 @@ namespace Ragebot {
                 Vector3 ang{}, punch{};
                 if (r.found) {
                     ang = Aimbot::CalcAngle(eye, r.point);
-                    // recoil: the bullet goes along the sent angles + the punch
-                    bool havePunch = AimPunch::Get(local, punch);
+                    // recoil: the bullet goes along the sent angles + the punch at the shot's time
+                    bool havePunch = ShotPunch(cmd, local, punch);
                     punch.z = 0.f;
                     g_punch = punch;
                     rcs = g_cfg.rage_rcs && havePunch;
