@@ -285,7 +285,17 @@ namespace UserCmd {
         // forced >= 0 (Cmd::SetMoveKeys, ragebot auto-stop): the keys are held all tick, whatever
         // key steps the list has: every key step is replaced, and only the when = 0 change from
         // the previous command's keys to the mapped forced keys is sent.
-        inline void RemapKeys(uintptr_t c, CBaseUserCmdPB* base, const Rot& r, int64_t forced = -1) {
+        //
+        // next (player's keys only, not forced): the rotation the NEXT command will be sent with
+        // (anti-aim knows its next yaw). The button state (value) is then the end keys mapped
+        // for that rotation instead of this one: the server starts the next tick on them, so
+        // that tick needs no when = 0 steps for the change of frame. A command often has a
+        // single spare step object (W held, no mouse: only the object of the first W press),
+        // and a jitter flip needs two key changes (W at +-90: release L, press R); with one
+        // object only the release went out and the keys alternated "none, R, none, R", the
+        // player moving on every other tick (tests antiaim jitter180: 79.6 units vs 115.4).
+        // The steps of this tick are unchanged: they still map with r.
+        inline void RemapKeys(uintptr_t c, CBaseUserCmdPB* base, const Rot& r, int64_t forced = -1, const Rot* next = nullptr) {
             uint64_t* value   = Value(c);
             uint64_t* changed = Changed(c);
             uint64_t rawEnd   = *value & kMoveKeys;
@@ -362,6 +372,8 @@ namespace UserCmd {
             uint64_t sent = prevSent;
             for (int i = 0; i < use; ++i)
                 sent = ev[i].pressed ? (sent | ev[i].key) : (sent & ~ev[i].key);
+            // the next command's start state, mapped for its rotation (see `next` above)
+            if (next && forced < 0) sent = MapState(*next, state);
 
             if (rep) {
                 // merge kept steps and events by time; unused objects go behind the live ones
@@ -401,9 +413,22 @@ namespace UserCmd {
         // carry over from the previous command's frame); jitter is fine. (tests/run.py
         // antiaim checks this.) The player standing still with yaw Backward was a different
         // bug: fake angles leaking into the camera, see AntiAim::RestoreView.
-        inline void FixMovement(uintptr_t c, CBaseUserCmdPB* base, float realYaw, float sentYaw, int64_t forced = -1) {
+        //
+        // nextSentYaw (finite, anti-aim): the yaw the next command will be sent with, for the
+        // same real yaw. The button state and forward / left are then mapped for it, so the
+        // next tick starts on the right keys without steps (RemapKeys `next`): the server
+        // moves a tick with the previous command's keys and forward / left until a step changes
+        // them. NAN (default): the button state is this command's own mapping, as before.
+        inline void FixMovement(uintptr_t c, CBaseUserCmdPB* base, float realYaw, float sentYaw, int64_t forced = -1,
+                                float nextSentYaw = NAN) {
             float delta = (sentYaw - realYaw) * (3.14159265f / 180.f);
             Rot r{ cosf(delta), sinf(delta) };
+            Rot rn{ 1.f, 0.f };
+            bool hasNext = std::isfinite(nextSentYaw) && forced < 0;
+            if (hasNext) {
+                float dn = (nextSentYaw - realYaw) * (3.14159265f / 180.f);
+                rn = Rot{ cosf(dn), sinf(dn) };
+            }
 
             uint64_t rawKeys = forced >= 0 ? ((uint64_t)forced & kMoveKeys) : (*Value(c) & kMoveKeys);
             float nf, nl; Rotate(r, base->forwardmove, base->leftmove, nf, nl);
@@ -411,7 +436,7 @@ namespace UserCmd {
             base->leftmove    = (nl > 1.f) ? 1.f : (nl < -1.f ? -1.f : nl);
             base->has_bits |= CBASEUSERCMDPB_BITS_FORWARDMOVE | CBASEUSERCMDPB_BITS_LEFTMOVE;
 
-            RemapKeys(c, base, r, forced);
+            RemapKeys(c, base, r, forced, hasNext ? &rn : nullptr);
 
             // Keyboard movement: forward / left = the sent keys (+-1 / 0 per axis), as the game
             // writes them for held keys. The server moves a tick with the PREVIOUS command's
@@ -951,14 +976,16 @@ namespace UserCmd {
             } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
         // The command is sent with yaw sentYaw but must move like realYaw: Raw::FixMovement.
-        bool FixMovement(float realYaw, float sentYaw) {
+        // nextSentYaw: the yaw the next command will be sent with, if known (anti-aim), so the
+        // button state already holds the keys of the next tick's frame.
+        bool FixMovement(float realYaw, float sentYaw, float nextSentYaw = NAN) {
             if (!cmd) return false;
             __try {
                 uintptr_t c = C();
                 CBaseUserCmdPB* base = Raw::Base(c);
                 if (!base) return false;
                 Touch();
-                Raw::FixMovement(c, base, realYaw, sentYaw, heldKeys);
+                Raw::FixMovement(c, base, realYaw, sentYaw, heldKeys, nextSentYaw);
                 return true;
             } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
