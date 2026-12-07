@@ -1,0 +1,71 @@
+# Ragebot + anti-aim under network lag (T40): net_fakelag / net_fakeloss, put back to 0 at the end.
+# net_fakelag / net_fakeloss are release console commands (FakePacketLag / FakePacketLoss send +
+# receive, s2docs), no sv_cheats needed. AK / Deagle at $dist, nospread (the hit rate isolates
+# aim, lag compensation and the shot pairing), anti-aim pitch Down + the case's yaw mode.
+#   base_aa: no lag, Backward: the reference.
+#   lag_aa1 / lag_aa2 / lag_aa3 (Backward / Jitter 90 / Spin 20): Deagle (14 ticks between shots, longer than the ~7-tick round trip,
+#     so ShotLog pairs every hit with its own press), 10 shots: >= 8 hits (nospread measured
+#     98-100 %: P(< 8 of 10 at 98 %) = 0.09 %; provisional under lag), every press fired
+#     (nofire_rate <= 10, provisional: 3 % without lag), press -> hit <= 12 ticks (provisional:
+#     2 x $lag ms = 6.4 ticks + 1 server tick + frame slack; ShotLog gives up at 16).
+#   lag_ak_jit: AK spray (6.4 ticks between shots: a late hit may pair with the next press, the hit
+#     count stays), Jitter, 20 shots: hits >= the binomial floor at 90 % (alpha 0.001; provisional).
+# Every case: no recoil miss (recoil compensation reads the punch the shot used; under lag too).
+# Run: python tests/run.py scripts/rage_aa_lag.txt [lag=50 loss=5 dist=800 shots=10]
+param lag 50
+param loss 5
+param dist 800
+param shots 10
+spot nuke
+setup
+cmd weapon_accuracy_nospread 1
+cmd mp_damage_scale_ct_head 0.02; mp_damage_scale_t_head 0.02   # ~4 a Deagle head hit: few kills over 60 shots
+cleanup weapon_accuracy_nospread 0
+cleanup net_fakelag 0; net_fakeloss 0
+bots 1
+set aa_pitch 1
+set aa_jitter 90
+set aa_spin_speed 20
+
+case base_aa no lag, Deagle, anti-aim Backward
+weapon deagle
+set aa_yaw 1
+set aa_enabled 1
+place bot $dist
+fire $shots 40
+set aa_enabled 0
+expect shots >= $shots
+expect hits >= 8
+expect nofire_rate <= 10
+expect misses.recoil == 0
+expect latency_max <= 12
+
+for mode 1 2 3
+  case lag_aa$mode net_fakelag $lag + net_fakeloss $loss, Deagle, anti-aim yaw mode $mode (1 Backward, 2 Jitter 90, 3 Spin 20)
+  cmd net_fakelag $lag; net_fakeloss $loss
+  wait 1
+  weapon deagle
+  set aa_yaw $mode
+  set aa_enabled 1
+  place bot $dist
+  fire $shots 60
+  set aa_enabled 0
+  expect shots >= $shots
+  expect hits >= 8
+  expect nofire_rate <= 10
+  expect misses.recoil == 0
+  expect latency_max <= 12
+end
+
+case lag_ak_jit net_fakelag $lag + net_fakeloss $loss, AK spray, anti-aim Jitter 90, 20 shots
+weapon ak47
+set aa_yaw 2
+set aa_enabled 1
+place bot $dist
+fire 20 60
+set aa_enabled 0
+cmd net_fakelag 0; net_fakeloss 0
+expect shots >= 20
+expect nofire_rate <= 10
+expect misses.recoil == 0
+expect_binom hits 0.9 0.001

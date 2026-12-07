@@ -1,0 +1,80 @@
+# Autowall accuracy per weapon and wall, fail-closed min damage (T40; extends aw_fire.txt).
+# The bot hidden behind a thin wall (wallspot), nospread, chest only, damage scales head x0.1 /
+# body x0.25 (most hits don't kill; killing hits are left out of the aw_err stats).
+#   <gun>_chest (deagle, m4a1, ssg08, awp, usp_silencer: other penetration powers / damage than the
+#     AK of aw_fire.txt): every non-killing hit within 3 of the prediction, mean <= 0.75 (aw_fire's
+#     limits: AK measured max 0.94, mean 0.40-0.43, the health drop is an integer); >= 3 such hits.
+#     Provisional for these guns (only the AK was measured).
+#   <gun>_closed: the same wall, min damage = the predicted chest damage + 5: no press at all
+#     (fail closed: pred < min damage never shoots). Not provisional: the press rule is exact,
+#     5 is ~2x the largest prediction error measured.
+#   awp_thick: a thick wall (32-160 u) with the AWP (the most penetration), min damage = predicted + 5:
+#     no press, whatever the prediction is there.
+#   thin2_ak: the thin wall nearest yaw $thin2yaw (a sweep: another wall if the map has one; the line
+#     prints its yaw / thickness), AK chest: the same error limits (provisional).
+# Run: python tests/run.py scripts/aw_acc.txt [shots=6 min=150 max=1200 thinyaw=-90.7 thickyaw=-94.7 thin2yaw=89.3]
+param shots 6
+param min 150
+param max 1200
+param thinyaw -90.7
+param thickyaw -94.7
+param thin2yaw 89.3
+spot nuke
+setup
+cmd mp_damage_scale_ct_head 0.1; mp_damage_scale_t_head 0.1; mp_damage_scale_ct_body 0.25; mp_damage_scale_t_body 0.25
+cmd weapon_accuracy_nospread 1
+cleanup weapon_accuracy_nospread 0
+bots 1
+set rage_autowall 1
+set rage_mindmg 1
+set rage_hitboxes 0x04
+wallspot thin $min $max $thinyaw
+
+for gun deagle m4a1 ssg08 awp usp_silencer
+  case ${gun}_chest $gun, nospread, chest only, through the thin wall: predicted vs real damage
+  weapon $gun
+  set rage_mindmg 1
+  place bot wall
+  wait 0.3
+  expect bot_visible == 0
+  expect aw_chest > 0
+  fire $shots 40
+  expect shots >= $shots
+  expect open_presses == 0
+  expect misses.occlusion == 0
+  expect aw_err_n >= 3
+  expect aw_err_max <= 3
+  expect aw_err_avg <= 0.75
+  case ${gun}_closed $gun, the same wall, min damage = predicted chest + 5: no press
+  place bot wall
+  wait 0.3
+  set_from rage_mindmg aw_chest 5
+  fire 3 4
+  expect presses == 0
+end
+
+case awp_thick AWP, thick wall, min damage = predicted + 5: no press
+weapon awp
+set rage_mindmg 1
+wallspot thick $min $max $thickyaw
+place bot wall
+wait 0.3
+expect bot_visible == 0
+set_from rage_mindmg aw_chest 5
+fire 3 4
+expect presses == 0
+
+case thin2_ak AK, the thin wall nearest yaw $thin2yaw: predicted vs real damage
+weapon ak47
+set rage_mindmg 1
+wallspot thin $min $max $thin2yaw
+place bot wall
+wait 0.3
+expect bot_visible == 0
+expect aw_chest > 0
+fire $shots 40
+expect shots >= $shots
+expect open_presses == 0
+expect aw_err_n >= 3
+expect aw_err_max <= 3
+expect aw_err_avg <= 0.75
