@@ -521,7 +521,7 @@ namespace Menu {
                     s_sel = i;
                     strncpy_s(s_name, s_list[i].c_str(), _TRUNCATE);
                 }
-                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
+                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0) && !ConfigIO::g_testRunActive) {
                     std::string err;
                     if (ConfigIO::Load(s_name, err)) status(true, std::string("Loaded ") + s_name);
                     else status(false, err);
@@ -533,8 +533,9 @@ namespace Menu {
         ImGui::InputTextWithHint("##cfgname", "Profile name", s_name, sizeof(s_name));
 
         bool haveName = s_name[0] != 0;
+        bool testRun = ConfigIO::g_testRunActive;   // a test run owns the config (tests/Tests.hpp)
         std::string err;
-        ImGui::BeginDisabled(!haveName);
+        ImGui::BeginDisabled(!haveName || testRun);
         if (ImGui::Button("Save")) {
             if (ConfigIO::Save(s_name, err)) { refresh(); status(true, std::string("Saved ") + s_name); }
             else status(false, err);
@@ -544,8 +545,10 @@ namespace Menu {
             if (ConfigIO::Load(s_name, err)) status(true, std::string("Loaded ") + s_name);
             else status(false, err);
         }
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!haveName);
         ImGui::SameLine();
-        bool armed = s_armDelete >= 0.0 && ImGui::GetTime() - s_armDelete < 3.0;
+        bool armed =s_armDelete >= 0.0 && ImGui::GetTime() - s_armDelete < 3.0;
         if (ImGui::Button(armed ? "Confirm delete" : "Delete")) {
             if (!armed) s_armDelete = ImGui::GetTime();
             else {
@@ -558,6 +561,7 @@ namespace Menu {
         ImGui::SameLine();
         if (ImGui::Button("Refresh")) { refresh(); status(true, ""); }
 
+        if (testRun) ImGui::TextColored({ 1.f, 0.75f, 0.35f, 1.f }, "Test run active: Save / Load are off until it ends");
         if (!s_status.empty()) {
             if (s_statusOk) ImGui::TextDisabled("%s", s_status.c_str());
             else ImGui::TextColored({ 1.f, 0.45f, 0.45f, 1.f }, "%s", s_status.c_str());
@@ -629,6 +633,10 @@ namespace Menu {
 
     inline void Render() {
         if (!g_open) return;
+        // the widgets below write g_cfg: hold the config lock while drawing, so a test run's
+        // whole-config copy (tests/Tests.hpp Start / Finish) never interleaves with an edit
+        AcquireSRWLockExclusive(&ConfigIO::g_cfgLock);
+        struct Unlock { ~Unlock() { ReleaseSRWLockExclusive(&ConfigIO::g_cfgLock); } } unlock;
 
         // Two columns of ~408 px each (the old single-column content width) plus a 24 px gap.
         ImGui::SetNextWindowSize({ 880.f, 0.f }, ImGuiCond_Always);

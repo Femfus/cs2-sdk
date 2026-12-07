@@ -52,6 +52,7 @@ for gun deagle m4a1 ssg08 awp
   case ${gun}_closed $gun, the same wall, min damage = predicted chest + 5: no press
   place bot wall
   wait 0.3
+  expect aw_chest > 0                # T44 B10: a prediction to hold back from (0 would make "no press" trivial)
   set_from rage_mindmg aw_chest 5
   fire 3 4
   expect presses == 0

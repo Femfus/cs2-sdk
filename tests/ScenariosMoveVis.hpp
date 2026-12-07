@@ -15,6 +15,7 @@
 #include <vector>
 #include "../features/ESP.hpp"
 #include "../debug/Profile.hpp"
+#include "ScriptParse.hpp"   // Script::BinomFloor (bhop_long stand floor)
 
 namespace Tests {
 namespace MoveVis {
@@ -172,12 +173,17 @@ namespace MoveVis {
     // when the lane runs out; a burst's first takeoff starts a new chain, so no landing spans
     // two bursts). Per landing: grounded ticks (HopTrack). Limits (provisional, P = landings
     // with <= 1 grounded tick = no extra ground tick):
-    //   stand:  P >= 50 % (2026-12-04, bhop scenario: 3 of 5 standing landings had 1 grounded
-    //           tick, 2 had 2: a standing jump lands too slowly for the jump at the landing
-    //           itself), no landing 3+ (a missed bhop)
+    //   stand:  measured P = 72 % (T43: 36 of 50, histogram 0:0 1:36 2:14 3+:0; a standing jump
+    //           lands too slowly for the jump at the landing itself, so ~1 in 4 landings takes a
+    //           second ground tick). The floor is binomial (T44 D1), not a flat percentage: the
+    //           least count k with P(X < k) <= 0.001 for X ~ Binomial(n, 0.72), n the landings
+    //           measured (50 -> 26 = 52 %): a real p of 0.72 fails it 1 run in 1,000, while a
+    //           drop to ~45 % fails it most runs. stand_p=0.72 / stand_alpha=0.001 change it;
+    //           stand_min=<pct> sets a flat floor instead (the old behaviour). No landing 3+.
     //   strafe: P >= 95 % (tests/README.md "Movement stability": lost bhops <= 5 %; strafe.txt
     //           dir measured ground_ticks_max 1), no landing 3+
-    // Parameters: landings=50, modes=stand,strafe, burst=4 (s), lane=1200 (units clear), stand_min=50, strafe_min=95.
+    // Parameters: landings=50, modes=stand,strafe, burst=4 (s), lane=1200 (units clear), stand_p=0.72, stand_alpha=0.001
+    // (or stand_min=<pct>), strafe_min=95.
     struct BhopLongState {
         std::vector<std::string> modes;
         size_t    mi = 0;
@@ -290,12 +296,14 @@ namespace MoveVis {
                 for (int g : x.land) { avg += g; extra += g > 1 ? g - 1 : 0; }
                 float pct = n ? 100.f * perfect / n : 0.f;
                 bool strafe = x.mode == "strafe";
-                float floor = strafe ? r.ParamF("strafe_min", 95.f) : r.ParamF("stand_min", 50.f);
+                float floor = strafe ? r.ParamF("strafe_min", 95.f) : r.ParamF("stand_min", -1.f);
+                if (!strafe && floor < 0.f && n > 0)   // D1: the binomial floor at the measured 72 %
+                    floor = 100.f * (float)Script::BinomFloor(n, r.ParamF("stand_p", 0.72f), r.ParamF("stand_alpha", 0.001f)) / (float)n;
                 r.Out("%s: perfect re-jumps %.1f %% (%d/%d), grounded ticks avg %.2f, extra ground ticks per landing %.2f",
                       x.mode.c_str(), pct, perfect, n, n ? avg / n : 0.0, n ? extra / n : 0.0);
                 r.AddCheck(n >= want, "%s: %d landings measured (>= %d)", x.mode.c_str(), n, want);
-                r.AddCheck(n > 0 && pct >= floor, "%s: %.1f %% of landings re-jumped with no extra ground tick (>= %.0f %%, provisional)",
-                           x.mode.c_str(), pct, floor);
+                r.AddCheck(n > 0 && pct >= floor - 1e-3f, "%s: %.1f %% of landings re-jumped with no extra ground tick (>= %.0f %%%s)",
+                           x.mode.c_str(), pct, floor, strafe ? ", provisional" : ": binomial floor at the measured 72 %, alpha 0.001");
                 r.AddCheck(h[3] + h[4] == 0, "%s: landings grounded 3+ ticks (a missed bhop): %d (== 0); histogram 0:%d 1:%d 2:%d 3:%d 4+:%d",
                            x.mode.c_str(), h[3] + h[4], h[0], h[1], h[2], h[3], h[4]);
             }
@@ -537,7 +545,7 @@ namespace MoveVis {
     struct MoveEnvState {
         std::string map;
         bool      sent = false;
-        ULONGLONG inMapAt = 0, lastJoin = 0, still = 0, t0 = 0;
+        ULONGLONG inMapAt = 0, lastJoin = 0, still = 0, t0 = 0, sentAt = 0;
         std::vector<EnvStation> stations;
         std::vector<int> sets;
         size_t    si = 0, fi = 0;
@@ -571,12 +579,29 @@ namespace MoveVis {
             st->res.assign(st->stations.size(), std::vector<MoveEnvState::Out>(st->sets.size(), MoveEnvState::Out{ -1, 0, 0, 0, 0, 0, 0, 0, false }));
         }
         r.cleanup = { "sv_autobunnyhopping 0" };
+        // T44 C2: the map the run started on (de_nuke if none) is loaded again at the end. A map
+        // load runs the game mode's config again, which puts the bots (bot_quota) and the freeze
+        // time back the way the server had them; the run kicked the bots and set mp_freezetime 0.
+        {
+            char prev[64] = {};
+            GameState::Map(prev, sizeof(prev));
+            std::string back = prev[0] && prev[0] != '<' ? prev : "de_nuke";
+            r.cleanup.push_back("mp_ignore_round_win_conditions 0; map " + back);
+        }
 
         // 0 map: load it when it is not the current one, until the local player is alive in it
         r.steps.push_back({ "map", [st](Run& r) -> Res {
             if (st->stations.empty()) return r.Failf("no known station in stations=%s", r.Param("stations", ""));
             if (!Console::Ok()) return r.Failf("console commands unavailable");
             ULONGLONG now = GetTickCount64();
+            // T44 D2: "map" sent, still ticking on the old map 10 s later: the map is not there
+            // (not built / not installed). An environment problem: ENV, not a FAIL after 90 s.
+            // (A real load stops the game ticks, and this step only runs on ticks.)
+            if (st->sent && !GameState::MapIs(st->map.c_str()) && now - st->sentAt > 10000) {
+                r.envFail = true;
+                return r.Failf("map %s did not load within 10 s of \"map %s\" (still on another map: not built / not installed? tools/testmap/v2)",
+                               st->map.c_str(), st->map.c_str());
+            }
             if (GameState::MapIs(st->map.c_str())) {
                 if (!st->inMapAt) st->inMapAt = now;
                 if (r.local && IsAlive(r.local)) return now - st->inMapAt >= (st->sent ? 3000ull : 0ull) ? Next : Wait;
@@ -585,6 +610,7 @@ namespace MoveVis {
             }
             if (!st->sent) {
                 st->sent = true;
+                st->sentAt = now;
                 r.Out("not on %s: loading it (tools/testmap/v2 builds it; map=<name> for another)", st->map.c_str());
                 r.Cmd("map %s", st->map.c_str());
             }
@@ -689,6 +715,14 @@ namespace MoveVis {
     //   the name centred on the box (1 px) and above it; the bar drawn with the bot's health
     //   the drawn origin within 2 units of the pawn's origin read now (not stale)
     //   the bot drawn in >= 95 % of the frames
+    // T44 B1: the reference is independent of ESP's own inputs. The game thread keeps a ring of
+    // the bot's m_vecAbsOrigin and head bone per tick plus the view matrix it reads itself
+    // (dwViewMatrix); a new ESP frame (seen at tick T) is graded against those of ticks T-3..T
+    // (the frame was drawn inside that window), projected with the game thread's matrix, the
+    // closest one counting. Then a "moving" window per distance: bot_stop 0 for 1 s (the bot
+    // walks), the box and the drawn origin against the ring: a stale origin (a cache several
+    // ticks old) is off by 4+ units a tick of walking and fails "not stale", which a still bot
+    // could never show.
     // Then: health set to 63 (ent_fire): the bar's health follows within 0.5 s and equals it;
     // optional dormant=x,y,z: the bot moved there (out of view, maybe dormant): no box while
     // dormant; bot_kill (respawn off): no box for the dead bot from 2 frames after its death.
@@ -702,8 +736,59 @@ namespace MoveVis {
         int       samples = 0, drawn = 0, bad = 0, nameBad = 0, hpBad = 0, stale = 0, ghost = 0, ghostChecked = 0;
         float     eBottom = 0.f, eCx = 0.f, headLo = 1e9f, headHi = -1e9f, eOrigin = 0.f, tolAt = 0.f;
         std::string ghostWhy, badWhy;
-        int       phase = 0, deadFrame = 0, deadSamples = 0, deadGhost = 0;
+        int       phase = 0, deadFrame = 0, deadSamples = 0, deadGhost = 0, kills = 0;
+        // B1: the game thread's own reference (ring by tick)
+        struct RefTick { int tick = -1; Vector3 origin{}, head{}; bool headOk = false; };
+        RefTick   ref[8];
+        int       refTick = -1;
+        Matrix4x4 vmGame{};
+        float     vmDiff = 0.f;              // largest |ESP's matrix - the game thread's| element
+        int       movSamples = 0, movDrawn = 0, movStale = 0, movBad = 0; float movOrigin = 0.f, movDist = 0.f;
+        Vector3   movStart{};
+        ULONGLONG revAt = 0;
     };
+    // The game thread's reference of this tick (B1).
+    inline void EspRefTick(Run& r, EspState& s, uintptr_t pawn) {
+        if (!r.ctx || r.tick == s.refTick) return;
+        s.refTick = r.tick;
+        EspState::RefTick& t = s.ref[r.tick & 7];
+        t.tick = r.tick;
+        t.origin = pawn ? GetAbsOrigin(pawn) : Vector3{};
+        t.headOk = pawn && Skeleton::BonePos(pawn, Skeleton::Head, t.head);
+        s.vmGame = Read<Matrix4x4>(r.client + offsets::client::dwViewMatrix);
+    }
+    // The box of ESP record x against the reference ticks T-3..T: the smallest bottom / centre
+    // error of the feet, whether the head is in the box, and the drawn origin's distance to the
+    // closest reference origin (segments between ticks, 4 sub-steps).
+    struct EspGrade { bool ok = false; float eb = 1e9f, ec = 1e9f, eo = 1e9f; bool headIn = false; Vector2 feet{}, head{}; };
+    inline EspGrade EspGradeRec(const EspState& s, const ESPTest::Rec& x, const ESPTest::Frame& f, int tick) {
+        EspGrade g;
+        float tol = fmaxf(4.f, 0.08f * x.h), cx = x.x + x.w * 0.5f;
+        const EspState::RefTick* prev = nullptr;
+        for (int dt = 3; dt >= 0; --dt) {
+            const EspState::RefTick& t = s.ref[(tick - dt) & 7];
+            if (t.tick != tick - dt) { prev = nullptr; continue; }
+            for (int k = prev ? 1 : 4; k <= 4; ++k) {       // the segment prev -> t (and t alone)
+                float a = k / 4.f;
+                Vector3 o = prev ? prev->origin + (t.origin - prev->origin) * a : t.origin;
+                float eo = Len2D(x.origin - o) + fabsf(x.origin.z - o.z);
+                if (eo < g.eo) g.eo = eo;
+                Vector2 feet, head;
+                if (!W2S(o, feet, s.vmGame, f.sw, f.sh)) continue;
+                float eb = fabsf(x.y + x.h - feet.y), ec = fabsf(cx - feet.x);
+                bool hIn = false;
+                if (t.headOk && (!prev || prev->headOk)) {
+                    Vector3 hw = prev ? prev->head + (t.head - prev->head) * a : t.head;
+                    hIn = W2S(hw, head, s.vmGame, f.sw, f.sh) && head.y >= x.y - tol && head.y <= x.y + 0.2f * x.h + tol &&
+                          fabsf(head.x - cx) <= x.w * 0.5f;
+                }
+                if (fmaxf(eb, ec) < fmaxf(g.eb, g.ec)) { g.eb = eb; g.ec = ec; g.feet = feet; g.head = head; g.headIn = hIn; }
+            }
+            prev = &t;
+        }
+        g.ok = g.eb <= tol && g.ec <= tol && g.headIn;
+        return g;
+    }
 
     // One ghost pass over a frame: a box whose pawn is not alive or is dormant now.
     inline void EspGhosts(EspState& s, const ESPTest::Frame& f) {
@@ -719,6 +804,49 @@ namespace MoveVis {
         }
     }
 
+    // The moving window of "align" (B1): the bot walks (bot_stop 0) for 1 s; every new frame's
+    // box and drawn origin against the game thread's reference ring. Then bot_stop 1 and the
+    // next distance (or the next step).
+    inline Res EspMoving(Run& r, EspState& s, const char* name) {
+        uintptr_t pawn = 0;
+        EnemySlot(r.local, pawn);
+        ULONGLONG el = GetTickCount64() - s.t0;
+        ESPTest::Snapshot(*s.fr);
+        const ESPTest::Frame& f = *s.fr;
+        if (el >= 150 && f.frame != s.lastFrame) {
+            s.lastFrame = f.frame;
+            EspGhosts(s, f);
+            if (pawn) {
+                ++s.movSamples;
+                for (int k = 0; k < f.n; ++k) {
+                    if (f.rec[k].pawn != pawn) continue;
+                    ++s.movDrawn;
+                    EspGrade g = EspGradeRec(s, f.rec[k], f, r.tick);
+                    s.movOrigin = fmaxf(s.movOrigin, g.eo);
+                    if (g.eo > 2.f) ++s.movStale;
+                    if (!g.ok) ++s.movBad;
+                    break;
+                }
+                s.movDist = fmaxf(s.movDist, Len2D(GetAbsOrigin(pawn) - s.movStart));
+            }
+        }
+        if (el < 1150) return Wait;
+        r.Cmd("bot_stop 1");
+        bool moved = s.movDist >= 32.f;
+        r.Out("%s moving: the bot walked %.0f units; %d/%d frames drew it, %d off the reference, drawn origin max %.2f units off",
+              name, s.movDist, s.movDrawn, s.movSamples, s.movBad, s.movOrigin);
+        if (!moved) r.Env("%s moving: the bot walked only %.0f units in 1 s with bot_stop 0 (>= 32 needed to tell a stale origin): not checked", name, s.movDist);
+        else {
+            r.AddCheck(s.movDrawn > 0 && s.movStale == 0, "%s moving: the drawn origin follows the walking bot (max %.2f units off ticks T-3..T, <= 2; %d of %d frames stale)",
+                       name, s.movOrigin, s.movStale, s.movDrawn);
+            r.AddCheck(s.movDrawn > 0 && s.movBad * 10 <= s.movDrawn, "%s moving: box on the walking bot's reference feet / head in %d of %d frames (>= 90 %%, provisional)",
+                       name, s.movDrawn - s.movBad, s.movDrawn);
+        }
+        s.phase = 0;
+        if (++s.rs->ci < s.rs->cases.size()) { r.Goto(3); return Wait; }
+        return Next;
+    }
+
     inline void EspOn() {
         g_cfg.esp_enabled = true; g_cfg.esp_boxes = true; g_cfg.esp_box_style = 0; g_cfg.esp_health_bar = true;
         g_cfg.esp_name = true; g_cfg.esp_skeleton = true; g_cfg.esp_armor_bar = true; g_cfg.esp_vis_check = false;
@@ -729,7 +857,7 @@ namespace MoveVis {
         es->rs = std::make_shared<RageState>();
         for (const char* n : { "ak300", "ak800", "ak1500" })
             for (const RageCase& c : kRageCases) if (!strcmp(c.name, n)) es->rs->cases.push_back(&c);
-        r.cleanup = { "mp_respawn_on_death_t 1; mp_respawn_on_death_ct 1", "ent_fire player sethealth 100",
+        r.cleanup = { "mp_respawn_on_death_t 1; mp_respawn_on_death_ct 1; bot_stop 1", "ent_fire player sethealth 100",
                       "mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1" };
         PushRageSetup(r, es->rs, 1.f, 0);   // steps 0-4: setup, spot, bot, weapon, place
 
@@ -743,46 +871,48 @@ namespace MoveVis {
                 s.t0 = GetTickCount64();
                 s.samples = s.drawn = s.bad = s.nameBad = s.hpBad = s.stale = 0;
                 s.eBottom = s.eCx = s.eOrigin = 0.f; s.headLo = 1e9f; s.headHi = -1e9f; s.badWhy.clear();
+                s.vmDiff = 0.f; s.refTick = -1;
+                for (auto& t : s.ref) t = EspState::RefTick{};
+                s.phase = 0;
                 return Wait;
             }
+            uintptr_t pawn = 0;
+            EnemySlot(r.local, pawn);
+            EspRefTick(r, s, pawn);
             ULONGLONG el = GetTickCount64() - s.t0;
+            if (s.phase == 1) return EspMoving(r, s, c.name);
             if (el < 300) return Wait;                 // the box's smoothing (0.45 a frame) settles
             ESPTest::Snapshot(*s.fr);
             const ESPTest::Frame& f = *s.fr;
             if (f.frame != s.lastFrame) {
                 s.lastFrame = f.frame;
                 EspGhosts(s, f);
-                uintptr_t pawn = 0;
-                EnemySlot(r.local, pawn);
+                for (int k = 0; k < 16; ++k) s.vmDiff = fmaxf(s.vmDiff, fabsf((&f.vm.m[0][0])[k] - (&s.vmGame.m[0][0])[k]));
                 if (pawn) {
                     ++s.samples;
                     const ESPTest::Rec* x = nullptr;
                     for (int k = 0; k < f.n; ++k) if (f.rec[k].pawn == pawn) x = &f.rec[k];
                     if (x) {
                         ++s.drawn;
-                        float tol = fmaxf(4.f, 0.08f * x->h), cx = x->x + x->w * 0.5f;
-                        Vector2 feet, head;
-                        bool fok = W2S(x->origin, feet, f.vm, f.sw, f.sh);
-                        bool hok = x->headOk && W2S(x->head, head, f.vm, f.sw, f.sh);
-                        float eb = fok ? fabsf(x->y + x->h - feet.y) : 1e9f, ec = fok ? fabsf(cx - feet.x) : 1e9f;
-                        float hf = hok ? (head.y - x->y) / x->h : -1.f;   // the head's depth into the box, x height
-                        bool headIn = hok && head.y >= x->y - tol && head.y <= x->y + 0.2f * x->h + tol && fabsf(head.x - cx) <= x->w * 0.5f;
-                        if (eb > s.eBottom) { s.eBottom = eb; s.tolAt = tol; }
-                        s.eCx = fmaxf(s.eCx, ec);
-                        if (hok) { s.headLo = fminf(s.headLo, hf); s.headHi = fmaxf(s.headHi, hf); }
-                        if (!(eb <= tol && ec <= tol && headIn)) {
+                        float tol = fmaxf(4.f, 0.08f * x->h);
+                        EspGrade g = EspGradeRec(s, *x, f, r.tick);
+                        float hf = g.headIn ? (g.head.y - x->y) / x->h : -1.f;   // the head's depth into the box, x height
+                        if (g.eb > s.eBottom && g.eb < 1e8f) { s.eBottom = g.eb; s.tolAt = tol; }
+                        if (g.ec < 1e8f) s.eCx = fmaxf(s.eCx, g.ec);
+                        if (g.headIn) { s.headLo = fminf(s.headLo, hf); s.headHi = fmaxf(s.headHi, hf); }
+                        if (!g.ok) {
                             if (!s.bad++) {
                                 char b[200];
-                                snprintf(b, sizeof(b), "box %.0f,%.0f %.0fx%.0f, feet %.0f,%.0f (ok %d), head %.0f,%.0f (ok %d), tol %.1f",
-                                         x->x, x->y, x->w, x->h, feet.x, feet.y, fok, head.x, head.y, hok, tol);
+                                snprintf(b, sizeof(b), "box %.0f,%.0f %.0fx%.0f, reference feet %.0f,%.0f (errors %.1f / %.1f), head in %d, tol %.1f",
+                                         x->x, x->y, x->w, x->h, g.feet.x, g.feet.y, g.eb, g.ec, g.headIn, tol);
                                 s.badWhy = b;
                             }
                         }
+                        float cx = x->x + x->w * 0.5f;
                         if (!x->name || fabsf(x->nameX + x->nameW * 0.5f - cx) > 1.f || x->nameY + x->nameH > x->y + 1.f) ++s.nameBad;
                         if (!x->bar || x->hp != Read<int32_t>(pawn + EO::m_iHealth)) ++s.hpBad;
-                        float eo = Len2D(x->origin - GetAbsOrigin(pawn)) + fabsf(x->origin.z - GetAbsOrigin(pawn).z);
-                        s.eOrigin = fmaxf(s.eOrigin, eo);
-                        if (eo > 2.f) ++s.stale;
+                        s.eOrigin = fmaxf(s.eOrigin, g.eo);
+                        if (g.eo > 2.f) ++s.stale;
                     }
                 }
             }
@@ -795,10 +925,15 @@ namespace MoveVis {
                        c.name, s.bad, s.bad ? ": first " : "", s.badWhy.c_str());
             r.AddCheck(d > 0 && s.nameBad == 0, "%s: name centred on the box (1 px) and above it: %d frame(s) off", c.name, s.nameBad);
             r.AddCheck(d > 0 && s.hpBad == 0, "%s: health bar drawn with the bot's health: %d frame(s) off", c.name, s.hpBad);
-            r.AddCheck(d > 0 && s.stale == 0, "%s: the drawn origin is the pawn's (max %.2f units off, <= 2: not stale)", c.name, s.eOrigin);
-            if (++s.rs->ci < s.rs->cases.size()) { r.Goto(3); return Wait; }
-            return Next;
-        }, 4000 });
+            r.AddCheck(d > 0 && s.stale == 0, "%s: the drawn origin is the pawn's of ticks T-3..T (max %.2f units off, <= 2: not stale)", c.name, s.eOrigin);
+            r.AddCheck(s.vmDiff <= 1e-3f, "%s: ESP's view matrix == the one the game thread reads (largest element difference %g; the player does not turn)", c.name, s.vmDiff);
+            // the moving window (B1): bot_stop 0, 1 s
+            s.phase = 1; s.t0 = GetTickCount64();
+            s.movSamples = s.movDrawn = s.movStale = s.movBad = 0; s.movOrigin = 0.f; s.movDist = 0.f;
+            s.movStart = pawn ? GetAbsOrigin(pawn) : Vector3{};
+            r.Cmd("bot_stop 0");
+            return Wait;
+        }, 6000 });
 
         // 6 health: the bar follows a health change
         r.steps.push_back({ "health", [es](Run& r) -> Res {
@@ -835,7 +970,7 @@ namespace MoveVis {
             EspState& s = *es;
             const char* p = r.Param("dormant", nullptr);
             if (!p) {
-                r.Out("dormant: not forced (dormant=x,y,z moves the bot there); every sampled frame was checked for boxes on dormant pawns instead");
+                r.Env("dormant: not forced (dormant=x,y,z moves the bot there): no dormant box check this run (every sampled frame was still checked for boxes on dormant pawns)");
                 return Next;
             }
             if (r.First()) {
@@ -851,7 +986,7 @@ namespace MoveVis {
             if (!s.mark) {
                 if (!IsDormant(s.pawn)) {
                     if (r.StepMs() < 3000) return Wait;
-                    r.Out("dormant: the bot never went dormant at %s in 3 s: not checked", p);
+                    r.Env("dormant: the bot never went dormant at %s in 3 s: not checked", p);
                     return Next;
                 }
                 ESPTest::Snapshot(*s.fr);
@@ -878,7 +1013,7 @@ namespace MoveVis {
                 s.pawn = 0; s.slot = EnemySlot(r.local, s.pawn);
                 if (!s.pawn) return r.Failf("no enemy bot alive for the dead check");
                 r.Cmd("mp_respawn_on_death_t 0; mp_respawn_on_death_ct 0; bot_kill");
-                s.mark = 0; s.deadSamples = s.deadGhost = 0;
+                s.mark = 0; s.deadSamples = s.deadGhost = 0; s.kills = 1;
                 return Wait;
             }
             ESPTest::Snapshot(*s.fr);
@@ -888,21 +1023,56 @@ namespace MoveVis {
                 s.mark = GetTickCount64();
                 return Wait;
             }
-            // while it stays dead (warmup may respawn it): every frame from 2 after the death
-            if (!IsAlive(s.pawn) && s.fr->frame >= s.deadFrame + 2 && s.fr->frame != s.lastFrame) {
+            // T44 D3: the bot must stay dead for the window. Respawn is off, but the warmup can
+            // still bring it back: then it is killed again (up to 3 times) and the frames while
+            // it lives do not count. A box on the slot counts only while the slot has no live
+            // pawn (a respawned pawn drawn on the same slot is not a ghost of the dead one).
+            uintptr_t slotPawn = s.slot >= 1 && s.slot <= 64 ? EntityCache::g_slotPawn[s.slot].load(std::memory_order_relaxed) : 0;
+            bool slotAlive = slotPawn && IsAlive(slotPawn);
+            if ((IsAlive(s.pawn) || slotAlive) && s.kills < 3) {
+                ++s.kills;
+                r.Out("dead: the bot came back (warmup respawn): bot_kill again (%d)", s.kills);
+                r.Cmd("mp_respawn_on_death_t 0; mp_respawn_on_death_ct 0; bot_kill");
+                s.mark = 0;
+                return Wait;
+            }
+            if (!IsAlive(s.pawn) && !slotAlive && s.fr->frame >= s.deadFrame + 2 && s.fr->frame != s.lastFrame) {
                 s.lastFrame = s.fr->frame;
                 ++s.deadSamples;
                 EspGhosts(s, *s.fr);
                 for (int k = 0; k < s.fr->n; ++k)
                     if (s.fr->rec[k].pawn == s.pawn || s.fr->rec[k].slot == s.slot) { ++s.deadGhost; break; }
             }
-            if (GetTickCount64() - s.mark < 600) return Wait;
+            if (GetTickCount64() - s.mark < 600 || (s.deadSamples < 5 && GetTickCount64() - s.mark < 3000)) return Wait;
             r.AddCheck(s.deadSamples >= 5 && s.deadGhost == 0, "dead bot: no box in %d/%d frames after its death (all, >= 5 frames)",
                        s.deadSamples - s.deadGhost, s.deadSamples);
             return Next;
         }, 6000 });
 
-        // 9 report: ghost boxes over every sampled frame
+        // 9 revive (T44 C3): respawn on again, the bot back alive (kicked and re-added if the
+        // respawn does not bring it), everyone's health back to 100
+        r.steps.push_back({ "revive", [es](Run& r) -> Res {
+            EspState& s = *es;
+            if (r.First()) {
+                r.Cmd("mp_respawn_on_death_t 1; mp_respawn_on_death_ct 1; bot_stop 1");
+                s.revAt = 0;
+                return Wait;
+            }
+            uintptr_t pawn = 0;
+            if (EnemySlot(r.local, pawn) && pawn && IsAlive(pawn)) {
+                r.Cmd("ent_fire player sethealth 100");
+                r.Out("revive: the enemy bot is alive again after %.1f s; health 100", r.StepMs() / 1000.0);
+                return Next;
+            }
+            if (!s.revAt && r.StepMs() > 3000) {
+                s.revAt = GetTickCount64();
+                r.Out("revive: the dead bot did not respawn in 3 s: kicked and a new one added");
+                r.Cmd("bot_kick; %s", Read<uint8_t>(r.local + EO::m_iTeamNum) == 2 ? "bot_add_ct" : "bot_add_t");
+            }
+            return Wait;
+        }, 12000 });
+
+        // 10 report: ghost boxes over every sampled frame
         r.steps.push_back({ "report", [es](Run& r) -> Res {
             EspState& s = *es;
             g_cfg.esp_enabled = false;
@@ -1025,8 +1195,27 @@ namespace MoveVis {
                            work[1], budget);
                 r.AddCheck(s.calls[1] > 0 && work[1] - work[0] <= extra, "the visuals' share of it: %.1f us a frame (%.1f on - %.1f off, <= %.0f; provisional)",
                            work[1] - work[0], work[1], work[0], extra);
-                r.AddCheck(s.calls[1] > 0 && ft[1] <= ft[0] * ftslack + 1.0, "frame time %.2f ms on vs %.2f off (<= %.2f x + 1 ms, chams' draw passes included; provisional)",
-                           ft[1], ft[0], ftslack);
+                // T44 B9: both phases pinned at a frame cap (fps_max or vsync) hide any frame cost:
+                // the frame time check is then ENV, not a pass. Capped = on and off within 3 % of
+                // each other AND at the monitor's refresh rate (or half of it) or a common fps_max
+                // value, within 2 %. (fps_max itself can't be read from here: no convar access.)
+                double fpsOn = ft[1] > 0.0 ? 1000.0 / ft[1] : 0.0, fpsOff = ft[0] > 0.0 ? 1000.0 / ft[0] : 0.0;
+                bool same = fpsOff > 0.0 && fabs(fpsOn - fpsOff) / fpsOff < 0.03;
+                const char* capWhy = nullptr; char capBuf[64] = {};
+                if (same) {
+                    DEVMODEA dm{}; dm.dmSize = sizeof(dm);
+                    double hz = EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1 ? (double)dm.dmDisplayFrequency : 0.0;
+                    auto atCap = [&](double cap) { return cap > 0.0 && fabs(fpsOff - cap) / cap < 0.02 && fabs(fpsOn - cap) / cap < 0.02; };
+                    if (atCap(hz) || atCap(hz / 2.0)) { snprintf(capBuf, sizeof(capBuf), "the monitor's %.0f Hz (vsync)", hz); capWhy = capBuf; }
+                    for (double cap : { 60.0, 64.0, 120.0, 128.0, 144.0, 165.0, 200.0, 240.0, 300.0, 400.0, 500.0 })
+                        if (!capWhy && atCap(cap)) { snprintf(capBuf, sizeof(capBuf), "%.0f fps (fps_max?)", cap); capWhy = capBuf; }
+                }
+                if (capWhy)
+                    r.Env("frame time on vs off not measurable: both at %.1f / %.1f fps = %s; lift the cap (fps_max 0, vsync off) to measure it",
+                          fpsOn, fpsOff, capWhy);
+                else
+                    r.AddCheck(s.calls[1] > 0 && ft[1] <= ft[0] * ftslack + 1.0, "frame time %.2f ms on vs %.2f off (<= %.2f x + 1 ms, chams' draw passes included; provisional)",
+                               ft[1], ft[0], ftslack);
                 return Next;
             }
             ++s.phase;

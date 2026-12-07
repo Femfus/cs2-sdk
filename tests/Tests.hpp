@@ -22,6 +22,8 @@
 #include "../input/Input.hpp"
 #include "../features/ShotLog.hpp"
 #include "../features/Movement.hpp"
+#include "../features/Aimbot.hpp"
+#include "../engine/StepAlloc.hpp"
 #include "../engine/Console.hpp"
 #include "../engine/GameState.hpp"
 #include "../engine/TickContext.hpp"
@@ -54,7 +56,8 @@ namespace TestOverlay {
 //
 // Triggers (all end up in Request(), picked up by the next game tick in a map; outside a map
 // OnFrame loads one first: MapWaitFrame below, tests/README.md "Not in a map"):
-//   F6  run the default scenario ("rage"), F7 abort the running one (F8 hides the overlay)
+//   F6  run the default scenario ("rage"), once run.txt / run.py was used this session (T44
+//       #17); F7 abort the running one (F8 hides the overlay)
 //   %APPDATA%\MollySDK\tests\run.txt: one line "<scenario> [key=value ...]", or "abort",
 //       or "eject" (unload the SDK like INSERT), or "set <field> <value>" / "get [field]"
 //       (any setting, at once, run or not). Polled from Present every 250 ms and
@@ -98,6 +101,9 @@ namespace Tests {
         int         env = 0;                 // cases given up for environment reasons (tests/Script.hpp EnvHandle): ENV, not FAIL
         bool        envFail = false;         // failMsg is an environment problem (counted in env, not fail)
         bool        focusSleepOff = false;   // "engine_no_focus_sleep 0" sent at Start (the overlay frame check)
+        // Harness-owned restore lines (HarnessCleanup, sent by Finish after `cleanup`). Kept out of
+        // `cleanup` on purpose: scenarios assign that list (r.cleanup = {...}), which once dropped
+        // the focus-sleep restore (T44 A1). Nothing a scenario does can remove these.
         bool        warm = false;            // the overlay warm-up is over, the first step may run (RunTick)
         // per-tick context (set before every step call)
         int         tick = -1;
@@ -121,18 +127,22 @@ namespace Tests {
             else      Log::Error("[test] \x1b[31m[FAIL]\x1b[0m %s", buf);
             out += pass ? "[PASS] " : "[FAIL] "; out += buf; out += "\r\n";
         }
+        // A check that could not be made for an environment reason (no hidden spot, a dormant
+        // bot...): counted as ENV (env, the DONE line's env=), never a silent pass (T44 B2).
+        void Env(const char* fmt, ...) {
+            char buf[512];
+            va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+            ++env;
+            Log::Warn("[test] [ENV] %s", buf);
+            out += "[ENV] "; out += buf; out += "\r\n";
+        }
         Res Failf(const char* fmt, ...) {
             char buf[512];
             va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
             failMsg = buf;
             return Fail;
         }
-        bool Cmd(const char* fmt, ...) {
-            char buf[512];
-            va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
-            Log::Info("[test] > %s", buf);
-            return Console::Exec(buf);
-        }
+        bool Cmd(const char* fmt, ...);      // below (notes net_fakelag / net_fakeloss: g_usedFakeLag)
         // The last key=value with this key wins (run.py puts the global ones before a run's
         // own; cfg./pin. ones are applied in order, so the last wins there too).
         const char* Param(const char* key, const char* def) const {
@@ -220,7 +230,8 @@ namespace Tests {
     //                        (only the ones the SDK makes, engine/StepAlloc.hpp)
     //   dbg.no_alloc 0|1     UserCmd::g_dbgNoAlloc: no new step objects (with no_spares: a key
     //                        change gets no step, the state before the allocator)
-    // Only g_cfg itself sets them (a validating copy doesn't); Finish puts them back.
+    // Only g_cfg itself sets them (a validating copy doesn't), and only while a run is active
+    // (refused otherwise); Start and Finish put them back.
     inline bool DbgSet(bool apply, const char* name, const char* value, std::string& err) {
         bool* knob = !strcmp(name, "dbg.hc_verify") ? &Ragebot::g_hcVerify
                    : !strcmp(name, "dbg.press_ratio") ? &Ragebot::g_pressAtRatio
@@ -234,10 +245,19 @@ namespace Tests {
         }
         return true;
     }
-    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; }
+    // The diag scenario's gate case (tests/Scenarios.hpp BuildDiag): dbg.no_spares without the
+    // mouse step DbgMouseStep makes, so a press has no step object at all (T44 R1-1).
+    inline bool g_dbgSkipMouseStep = false;
+    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false; }
 
+    inline bool Active();
     inline bool CfgSet(Config& c, const char* name, const char* value, std::string& err) {
-        if (!strncmp(name, "dbg.", 4)) return DbgSet(&c == &g_cfg, name, value, err);
+        if (!strncmp(name, "dbg.", 4)) {
+            // Outside a run a switch would stay on into real play (DbgMouseStep edits every
+            // real command under dbg.no_spares): refused then (T44 #6). Start resets them all.
+            if (&c == &g_cfg && !Active()) { err = std::string(name) + ": dbg.* switches only during a run (put cfg." + name + "= in the request)"; return false; }
+            return DbgSet(&c == &g_cfg, name, value, err);
+        }
         Config t = c;
 #define CFG_SET(f) if (!strcmp(name, #f)) {                                                              \
             if (!CfgText::Parse(t.f, value)) {                                                        \
@@ -364,13 +384,10 @@ namespace Tests {
     inline std::string  g_request;           // pending "<scenario> k=v ..." / "abort"
     // g_run is used by the game thread (OnCreateMove, PreCmd) and freed by Finish, which may
     // also run on the render thread (a stalled run, OnFrame) or the unload thread (Shutdown).
-    // Everything that touches g_run or g_pendingCmds holds g_runLock (never held while
-    // waiting on another thread; the render thread only ever tries it).
+    // Everything that touches g_run holds g_runLock (never held while waiting on another
+    // thread; the render thread only ever tries it).
     inline SRWLOCK      g_runLock = SRWLOCK_INIT;
     inline std::unique_ptr<Run> g_run;       // under g_runLock
-    // Cleanup lines of a run that ended off the game thread (console commands are game
-    // thread only): sent by the next game tick, before any new run starts. Under g_runLock.
-    inline std::vector<std::string> g_pendingCmds;
     inline volatile bool g_active = false;   // a run is going (read by the hooks)
     inline volatile bool g_waiting = false;  // a request waits for a map load (MapWaitFrame, render thread)
     constexpr ULONGLONG kSpawnWaitMs = 20000; // after that load: in the map this long without a live pawn, start anyway
@@ -378,6 +395,9 @@ namespace Tests {
     inline volatile bool g_shutdown = false; // unloading: no new runs (Shutdown)
     inline const char* volatile g_abortWhy = nullptr;   // abort the run at the next game tick (Shutdown)
     inline volatile ULONGLONG g_lastTickMs = 0;
+    // Run time the overlay floor does not count (OnFrame, render thread; reset at Start):
+    // frame gaps > 250 ms, and frames while not InMap or with no game tick for 500 ms.
+    inline volatile ULONGLONG g_ovIdleMs = 0;
     inline volatile LONG g_runsStarted = 0;  // Start calls (OnFrame: was the waiting request taken?)
     inline Config       g_savedCfg;
     // ragebot cost while a run is active (hkCreateMove)
@@ -398,6 +418,64 @@ namespace Tests {
     inline float        g_holdForward = 0.f, g_holdLeft = 0.f;
 
     inline bool Active() { return g_active; }
+
+    // net_fakelag / net_fakeloss went out during this session (Run::Cmd sees every console
+    // line of a run, scripts' "cmd" included): Finish and Shutdown put both back to 0, so
+    // a lagged run never leaves lag for the player's next online match (T44 A2).
+    inline volatile bool g_usedFakeLag = false;
+    // The run.txt / run.py tooling was used this session (a request, set or get read from
+    // run.txt): only then does F6 start a run (T44 #17; the F6 key alone must not start a
+    // test on whatever server the player is on).
+    inline volatile bool g_toolingUsed = false;
+
+    inline bool Run::Cmd(const char* fmt, ...) {
+        char buf[512];
+        va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+        if (strstr(buf, "net_fakelag") || strstr(buf, "net_fakeloss")) g_usedFakeLag = true;
+        Log::Info("[test] > %s", buf);
+        bool ok = Console::Exec(buf);
+        // a scenario's own "engine_no_focus_sleep 0" (setup, PushRageSetup, ...) is restored by
+        // HarnessCleanup too, even if Start's could not be sent (T44 A1)
+        if (ok && strstr(buf, "engine_no_focus_sleep 0")) focusSleepOff = true;
+        return ok;
+    }
+
+    // ---- where a run may start (T44 A4) ----
+    // Every run (F6, run.txt, run.py) only in an -insecure game on its own local listen
+    // server. Client-side signals, all required:
+    //   1. GetCommandLineA() has "-insecure" (an insecure client cannot join VAC-secured
+    //      servers at all: no Valve matchmaking / official / VAC community server).
+    //   2. server.dll is loaded in this process (a listen server runs the server in cs2.exe).
+    //   3. C_CSGameRules::m_bIsValveDS and m_bIsQueuedMatchmaking are both false.
+    //   4. The local player controller is entity index 1: the listen server's host is always
+    //      player slot 0 (the server reserves it for the local client before any bot or
+    //      remote player joins).
+    // Limit (documented in tests/README.md "Safety"): an -insecure community server where the
+    // player happens to hold slot 0 and server.dll stayed loaded from an earlier local game
+    // passes 2-4; signal 1 already keeps every VAC server out. The net channel's loopback flag
+    // would be exact but its engine slot is not verified on this build.
+    inline bool InsecureCmdLine() {
+        const char* c = GetCommandLineA();
+        return c && strstr(c, "-insecure") != nullptr;
+    }
+    struct ServerKind { bool rulesOk = false, valveDS = false, queuedMM = false; };
+    inline ServerKind ReadServerKind(uintptr_t client);   // below ReadRound (same proxy entity)
+    inline int ControllerIndex(uintptr_t ctrl) {
+        uintptr_t id = ctrl ? Read<uintptr_t>(ctrl + 0x10) : 0;   // CEntityInstance::m_pEntity -> CEntityIdentity (+0x10: handle)
+        uint32_t h = id ? Read<uint32_t>(id + 0x10) : 0xFFFFFFFF;
+        return h == 0xFFFFFFFF ? -1 : (int)(h & 0x7FFF);
+    }
+    // nullptr: allowed; else why not (also logged by the caller).
+    inline const char* LocalServerBlocker(uintptr_t client, uintptr_t controller, char* buf, size_t n) {
+        if (!InsecureCmdLine()) return "CS2 was not started with -insecure";
+        if (!GetModuleHandleA("server.dll")) return "no server.dll in this process: not a local listen server";
+        ServerKind k = ReadServerKind(client);
+        if (!k.rulesOk) return "game rules not readable (cannot tell a local server from a remote one)";
+        if (k.valveDS || k.queuedMM) return "a Valve dedicated / matchmaking server";
+        int idx = ControllerIndex(controller);
+        if (idx != 1) { snprintf(buf, n, "the local player is entity %d, not 1 (the listen server's host): not your own local server", idx); return buf; }
+        return nullptr;
+    }
 
     // Hold `buttons` (and the analog move, if move) from the next command on; 0 lets go.
     inline void Hold(uint64_t buttons, bool move = false, float forward = 0.f, float left = 0.f) {
@@ -457,11 +535,24 @@ namespace Tests {
     }
     // ---- run lifecycle (game thread, except Finish from the render thread on a stall or
     // from the unload thread; always with g_runLock held) ----
-    // canSendCmds: on the game thread (the cleanup lines are sent now); otherwise they wait
-    // in g_pendingCmds for the next game tick.
+    // canSendCmds: on the game thread (the cleanup lines are sent now); otherwise they go
+    // through the window thread (Console::Queue).
+    // Lines Finish sends after the run's own cleanup, whatever the scenario did to r.cleanup
+    // (T44 A1/A2): the focus-sleep default back, and the network simulation off if any
+    // net_fakelag / net_fakeloss went out.
+    inline std::vector<std::string> HarnessCleanup(const Run& r) {
+        std::vector<std::string> v;
+        if (r.focusSleepOff) v.push_back("engine_no_focus_sleep 50");
+        if (g_usedFakeLag) v.push_back("net_fakelag 0; net_fakeloss 0");
+        return v;
+    }
     inline void Finish(bool aborted, const char* why, bool canSendCmds) {
         Run& r = *g_run;
+        AcquireSRWLockExclusive(&ConfigIO::g_cfgLock);   // not torn by a menu edit (menu/Menu.hpp Render)
         g_cfg = g_savedCfg;                      // the player's config back
+        ConfigIO::g_testRunActive = false;       // the menu's profile Save / Load back on
+        ReleaseSRWLockExclusive(&ConfigIO::g_cfgLock);
+        Aimbot::g_testKeyUntil = 0;              // the test aimbot key ends with the run (T44 A3)
         DbgReset();                              // test-only switches (DbgSet) back
         g_weaponSelect = 0;
         Hold(0);
@@ -474,15 +565,28 @@ namespace Tests {
         ShotLog::g_noSpread = false;
         Diag::Stop();                            // the diag scenario's probe press, if one was armed
         ServerLog::Disable();                    // server truth ("truth on") ends with the run
-        if (canSendCmds) for (auto& c : r.cleanup) r.Cmd("%s", c.c_str());
-        else for (auto& c : r.cleanup) g_pendingCmds.push_back(c);
+        // Off the game thread (a stall, the unload thread) the lines go through the window
+        // thread (Console::Queue, like MapWait's "map"): it pumps at the main menu too, where no
+        // game tick would ever send them (T44 A2).
+        std::vector<std::string> lines = r.cleanup, harness = HarnessCleanup(r);
+        lines.insert(lines.end(), harness.begin(), harness.end());
+        if (!harness.empty()) r.Out("harness cleanup: %zu line(s) after the run's own (%s%s)", harness.size(),
+                                    r.focusSleepOff ? "focus sleep" : "", g_usedFakeLag ? (r.focusSleepOff ? ", net_fakelag/loss 0" : "net_fakelag/loss 0") : "");
+        if (canSendCmds) for (auto& c : lines) r.Cmd("%s", c.c_str());
+        else for (auto& c : lines) { Log::Info("[test] > %s (cleanup, through the window thread)", c.c_str()); Console::Queue(c.c_str()); }
+        g_usedFakeLag = false;                   // after the sends (Run::Cmd sets it on the "0" line too)
         // the overlay really drew (tests/Overlay.hpp): frames of this run's panel, its rect
         if (r.tick >= 0) {
             char ov[160]; float rc[4] = {}, scr[2] = {}; bool hidden = false;
             int frames = TestOverlay::Stats(ov, sizeof(ov), rc, scr, &hidden);
-            double s = (GetTickCount64() - r.runStart) / 1000.0;
+            double sAll = (GetTickCount64() - r.runStart) / 1000.0;
+            // the floor counts only time the game was in a map, ticking and presenting frames
+            // (T44 R1-13): a map load / loading screen / no-tick stretch inside a run draws no
+            // panel frames and made the floor fail on a fine overlay
+            double idle = g_ovIdleMs / 1000.0;
+            double s = sAll - idle > 0.0 ? sAll - idle : 0.0;
             bool on = r.ParamI("overlay", 1) != 0 && !hidden;
-            r.Out("overlay: %s (overlay=%d%s, %.1f s)", ov, r.ParamI("overlay", 1), hidden ? ", hidden by F8" : "", s);
+            r.Out("overlay: %s (overlay=%d%s, %.1f s, %.1f s of it without ticks / frames / map)", ov, r.ParamI("overlay", 1), hidden ? ", hidden by F8" : "", sAll, idle);
             if (on) {
                 // ~30 fps x run time, a little under (unfocused frame rate), less 2 frames for
                 // the first panel frame's lag (it only matters on short runs). Only when Start
@@ -541,7 +645,7 @@ namespace Tests {
         g_run.reset();
     }
 
-    inline void Start(const std::string& line, uintptr_t client, uintptr_t local) {
+    inline void Start(const std::string& line, uintptr_t client, uintptr_t local, uintptr_t controller) {
         auto r = std::make_unique<Run>();
         // "<scenario> k=v k=v"
         size_t p = 0;
@@ -560,18 +664,35 @@ namespace Tests {
             else r->params.push_back({ tok.substr(0, eq), tok.substr(eq + 1) });
         }
         InterlockedIncrement(&g_runsStarted);
+        // Only on the local listen server of an -insecure game (T44 A4, LocalServerBlocker):
+        // F6, run.txt and run.py all come through here. Refused before anything is touched.
+        char whyBuf[160];
+        if (const char* why = LocalServerBlocker(client, controller, whyBuf, sizeof(whyBuf))) {
+            Log::Error("[test] \x1b[31m[FAIL]\x1b[0m %s: refused: %s (tests run only on your own local server of an -insecure game)", r->scenario.c_str(), why);
+            Log::Info("DONE %s pass=0 fail=1 env=0 result=refused", r->scenario.c_str());
+            return;
+        }
         r->runStart = r->stepStart = GetTickCount64();
         r->client = client; r->local = local;
+        DbgReset();                              // no dbg.* switch from an earlier session carries in (T44 #6)
+        StepAlloc::ClearOurs();                  // dbg.no_spares: only objects made from here on (T44 #12)
+        Diag::Stop();                            // a probe press of an earlier run, if one was left (T44 #11)
         // The player's config is saved whole and the run starts from the SDK defaults
         // (Config{}), never from what the player set in the menu / with "set" / a profile:
         // the scenario (TestConfig, its steps, a script's "set") and the request's cfg./pin.
         // keys go on top. Finish puts the saved copy back on every ending (pass, fail, abort,
         // stall, eject). Whole-struct copies: new Config fields are covered without a list here.
+        // Under ConfigIO::g_cfgLock: the menu draws (and edits) under it, so the copy is never
+        // torn by a menu write on the render thread (T44 #8).
+        AcquireSRWLockExclusive(&ConfigIO::g_cfgLock);
         g_savedCfg = g_cfg;
         g_cfg = Config{};
+        ConfigIO::g_testRunActive = true;        // the menu's profile Save / Load off (T44 #7)
+        ReleaseSRWLockExclusive(&ConfigIO::g_cfgLock);
         g_run = std::move(r);
         g_active = true;
         g_rageQpc = g_rageMaxQpc = 0; g_rageCalls = 0;
+        g_ovIdleMs = 0;
         Run& run = *g_run;
         run.Out("==== test \"%s\" (%s) ====", run.scenario.c_str(), line.c_str());
         // settings from the request: checked here (a typo fails the run at once), applied now
@@ -584,8 +705,8 @@ namespace Tests {
         }
         // every run: the frame rate up while CS2 is unfocused (the overlay frame check in
         // Finish needs >= 25 frames/s), back to the game's default (50 ms) at the end
+        // (the restore is HarnessCleanup's, not a `cleanup` line: scenarios assign that list)
         run.focusSleepOff = run.Cmd("engine_no_focus_sleep 0");
-        run.cleanup.push_back("engine_no_focus_sleep 50");
         bool isScript = run.scenario.size() > 4 && !_stricmp(run.scenario.c_str() + run.scenario.size() - 4, ".txt");
         if (isScript || !BuildScenario(run)) {
             run.steps.clear();
@@ -611,8 +732,14 @@ namespace Tests {
             std::string value = used > 0 && used <= (int)line.size() ? line.substr(used) : "";
             while (!value.empty() && isspace((unsigned char)value.back())) value.pop_back();
             if (!field[0] || value.empty()) Log::Warn("CFG error: usage: set <field> <value>");
-            else if (!CfgSet(g_cfg, field, value.c_str(), err)) Log::Warn("CFG error: %s", err.c_str());
-            else { CfgGet(g_cfg, field, v); Log::Info("CFG %s = %s%s", field, v.c_str(), g_active ? " (this run only)" : ""); }
+            else {
+                AcquireSRWLockExclusive(&ConfigIO::g_cfgLock);   // a whole-struct write (CfgSet): not torn by Start / Finish
+                bool ok = CfgSet(g_cfg, field, value.c_str(), err);
+                if (ok) CfgGet(g_cfg, field, v);
+                ReleaseSRWLockExclusive(&ConfigIO::g_cfgLock);
+                if (!ok) Log::Warn("CFG error: %s", err.c_str());
+                else Log::Info("CFG %s = %s%s", field, v.c_str(), g_active ? " (this run only)" : "");
+            }
         } else if (!field[0]) {
             for (const char* n : CfgNames()) { CfgGet(g_cfg, n, v); Log::Info("CFG %s = %s", n, v.c_str()); }
         } else if (CfgGet(g_cfg, field, v)) Log::Info("CFG %s = %s", field, v.c_str());
@@ -761,7 +888,7 @@ namespace Tests {
     // hkCreateMove, right after the context is built, before any feature: the held keys.
     inline void PreCmd(TickContext& ctx) {
         FixChecks(ctx);
-        if (UserCmd::g_dbgNoSpares && ctx.cmd.Ok()) { ctx.cmd.Touch(); DbgMouseStep(ctx.cmd.C()); }
+        if (UserCmd::g_dbgNoSpares && !g_dbgSkipMouseStep && ctx.cmd.Ok()) { ctx.cmd.Touch(); DbgMouseStep(ctx.cmd.C()); }
         if (g_active) {                                   // "pin.<field>=" held every tick
             AcquireSRWLockExclusive(&g_runLock);
             if (g_run) { std::string e; ApplyCfgParams(*g_run, "pin.", e); }
@@ -844,16 +971,18 @@ namespace Tests {
     // walked 0.0 units in every case with freeze 1; 20 s later, freeze 0, 135 units), so a run
     // started then failed every movement check. Read through the "cs_gamerules" proxy entity
     // (CEntityIdentity + 0x20: designer name) -> C_CSGameRulesProxy::m_pGameRules.
-    struct RoundState { bool ok = false, freeze = false, warmup = false; };
+    struct RoundState { bool ok = false, freeze = false, warmup = false, valveDS = false, queuedMM = false; };
     inline RoundState ReadRound(uintptr_t client) {
         static int s_idx = -1;
-        static int32_t oRules = -2, oFreeze = 0, oWarm = 0;
+        static int32_t oRules = -2, oFreeze = 0, oWarm = 0, oValve = 0, oQueued = 0;
         RoundState rs;
         if (!client) return rs;
         if (oRules == -2) {
             oRules  = Schema::Offset("C_CSGameRulesProxy", "m_pGameRules");
             oFreeze = Schema::Offset("C_CSGameRules", "m_bFreezePeriod");
             oWarm   = Schema::Offset("C_CSGameRules", "m_bWarmupPeriod");
+            oValve  = Schema::Offset("C_CSGameRules", "m_bIsValveDS");
+            oQueued = Schema::Offset("C_CSGameRules", "m_bIsQueuedMatchmaking");
         }
         if (oRules <= 0 || oFreeze <= 0) return rs;
         auto isRules = [client](int i) {
@@ -874,7 +1003,15 @@ namespace Tests {
         rs.ok = true;
         rs.freeze = Read<bool>(rules + oFreeze);
         rs.warmup = oWarm > 0 && Read<bool>(rules + oWarm);
+        // unknown offsets count as "Valve" (fail closed: LocalServerBlocker refuses)
+        rs.valveDS  = oValve <= 0 || Read<bool>(rules + oValve);
+        rs.queuedMM = oQueued <= 0 || Read<bool>(rules + oQueued);
         return rs;
+    }
+    inline ServerKind ReadServerKind(uintptr_t client) {
+        RoundState rs = ReadRound(client);
+        ServerKind k; k.rulesOk = rs.ok; k.valveDS = rs.valveDS; k.queuedMM = rs.queuedMM;
+        return k;
     }
 
     // Before a run starts (RunTick): what it still waits for, or nullptr (start). "cmd" never
@@ -885,8 +1022,13 @@ namespace Tests {
     // time (up to kFreezeWaitMs; freezewait=0 in the request: no wait). After either limit
     // the run starts anyway and the scenario says what is missing.
     constexpr ULONGLONG kFreshMapMs = 60000, kFreezeWaitMs = 90000;
+    // When the freeze wait began; 0 = not waiting. Cleared when the wait ends either way
+    // (freeze over, or kFreezeWaitMs passed) and at every Start (T44 R1-10), so the next
+    // request's wait never counts from an old one's.
+    inline ULONGLONG g_freezeSince = 0;
     inline const char* StartBlocker(const std::string& req, TickContext& ctx, ULONGLONG now, ULONGLONG inMapSince) {
-        static ULONGLONG s_joinAt = 0, s_freezeSince = 0;
+        static ULONGLONG s_joinAt = 0;
+        ULONGLONG& s_freezeSince = g_freezeSince;
         if (req == "cmd" || req.compare(0, 4, "cmd ") == 0) return nullptr;
         bool spawned = ctx.pawn && ctx.alive;
         bool fresh = g_waiting || now - inMapSince < kFreshMapMs;
@@ -902,7 +1044,7 @@ namespace Tests {
         RoundState rs = ReadRound(ctx.client);
         if (!rs.ok || !rs.freeze || !spawned || req.find("freezewait=0") != std::string::npos) { s_freezeSince = 0; return nullptr; }
         if (!s_freezeSince) s_freezeSince = now;
-        if (now - s_freezeSince > kFreezeWaitMs) return nullptr;
+        if (now - s_freezeSince > kFreezeWaitMs) { s_freezeSince = 0; return nullptr; }
         return "the freeze time to end (the server moves nobody until then)";
     }
 
@@ -912,12 +1054,6 @@ namespace Tests {
         uintptr_t client = ctx.client;
         uintptr_t local  = ctx.pawn;
 
-        // cleanup lines of a run that ended off the game thread (stall / unload)
-        if (!g_pendingCmds.empty()) {
-            std::vector<std::string> cmds;
-            cmds.swap(g_pendingCmds);
-            for (auto& c : cmds) { Log::Info("[test] > %s (cleanup of the last run)", c.c_str()); Console::Exec(c.c_str()); }
-        }
         if (const char* why = g_abortWhy) {
             g_abortWhy = nullptr;
             if (g_run) Finish(true, why, true);
@@ -934,7 +1070,7 @@ namespace Tests {
         bool inMap = GameState::IsInMap();
         ULONGLONG nowMs = GetTickCount64();
         if (!inMap) s_inMapSince = 0;
-        else if (!s_inMapSince) s_inMapSince = nowMs;
+        else if (!s_inMapSince) { s_inMapSince = nowMs; StepAlloc::ClearOurs(); }   // a map (re)load: T44 #12
         std::string peek;
         AcquireSRWLockShared(&g_reqLock);
         peek = g_request;
@@ -963,7 +1099,7 @@ namespace Tests {
             if (req == "abort") { if (g_run) Finish(true, "abort requested", true); }
             else if (g_shutdown) Log::Warn("[test] \"%s\" ignored: the SDK is unloading", req.c_str());
             else if (g_run) Log::Warn("[test] \"%s\" ignored: \"%s\" is still running (F7 / \"abort\" stops it)", req.c_str(), g_run->scenario.c_str());
-            else Start(req, client, local);
+            else { g_freezeSince = 0; Start(req, client, local, ctx.controller); }
         }
         if (!g_run) return;
         Run& r = *g_run;
@@ -1113,6 +1249,11 @@ namespace Tests {
             g_waiting = true;
             Log::Info("[test] waiting for map: not in a map (state %s), loading %s for \"%s\" (up to %llu s)",
                       gs, g_wait.map.c_str(), pending.c_str(), (unsigned long long)(kMapWaitMs / 1000));
+            if (!InsecureCmdLine()) {             // T44 A4: not even a map load without -insecure
+                ClearRequestIf(pending);
+                WaitEnd(true, "refused: CS2 was not started with -insecure (tests run only on your own local server of an -insecure game)");
+                return;
+            }
             if (!Console::Ok()) {
                 ClearRequestIf(pending);
                 WaitEnd(true, "map load failed: console commands unavailable (see the [console] line at injection); load a map yourself");
@@ -1207,7 +1348,13 @@ namespace Tests {
     // Present: keys, the request file, a request waiting for a map, and a run whose game ticks stopped.
     inline void OnFrame() {
         static Input::Edge f6, f7;
-        if (f6.Pressed(VK_F6)) Request("rage");
+        // F6 starts "rage" only once the run.txt / run.py tooling was used this session (T44
+        // #17): a stray F6 in a normal game never starts a test (and A4 refuses any run off a
+        // local -insecure server anyway).
+        if (f6.Pressed(VK_F6)) {
+            if (g_toolingUsed) Request("rage");
+            else Log::Warn("[test] F6 ignored: use tests/run.py (or run.txt) once this session first");
+        }
         if (f7.Pressed(VK_F7)) Request("abort");
         static ULONGLONG lastPoll = 0;
         ULONGLONG now = GetTickCount64();
@@ -1223,17 +1370,27 @@ namespace Tests {
                     line[n] = 0;
                     for (char* c = line; *c; ++c) if (*c == '\r' || *c == '\n') { *c = 0; break; }
                     DeleteFileA(path.c_str());
+                    if (line[0]) g_toolingUsed = true;
                     if (!strcmp(line, "eject")) { Log::Info("[test] eject requested through run.txt"); g_eject = true; }
                     else if (!strncmp(line, "set ", 4) || !strcmp(line, "get") || !strncmp(line, "get ", 4)) CfgCommand(line);
                     else if (line[0]) { Log::Info("[test] request from run.txt: %s", line); Request(line); }
                 }
             }
         }
+        {   // overlay floor: time without ticks / frames / map in this run (Finish)
+            static ULONGLONG s_prev = 0;
+            if (g_active && s_prev) {
+                ULONGLONG dt = now - s_prev;
+                bool idle = dt > 250 || GameState::Get() != GameState::InMap || (g_lastTickMs && now - g_lastTickMs > 500);
+                if (idle) g_ovIdleMs = g_ovIdleMs + dt;
+            }
+            s_prev = now;
+        }
         MapWaitFrame(now);                       // a request outside a map: load one first
         WriteState();
         // a run but no game tick for 30 s (or the step's timeout: StallLimitMs): stop it here.
         // Only if the game thread is not inside OnCreateMove right now (it holds the lock while
-        // it uses the run); the cleanup lines go out with the next game tick (g_pendingCmds).
+        // it uses the run); the cleanup lines go out through the window thread (Console::Queue).
         if (g_active && g_lastTickMs && now - g_lastTickMs > 30000 && TryAcquireSRWLockExclusive(&g_runLock)) {
             ULONGLONG lim = StallLimitMs(), quiet = GetTickCount64() - g_lastTickMs;
             if (g_run && quiet > lim) {
@@ -1248,8 +1405,11 @@ namespace Tests {
 
     // The unload thread (dllmain), before the hooks come off: the active run is aborted the
     // normal way by the game thread (cleanup lines sent, player config back, DONE line). If
-    // the game does not tick within 3 s it is finished here instead; its cleanup lines then
-    // cannot be sent (console commands are game thread only) and are logged.
+    // the game does not tick within 3 s (main menu, paused) it is finished here instead; its
+    // cleanup lines then go through the window thread (Console::Queue: the WndProc hook pumps
+    // it, and that hook is still installed here). "net_fakelag 0; net_fakeloss 0" is always
+    // queued on unload (T44 A2): a lagged run must never leave lag for the next online match.
+    // Lines still queued after 2 s are logged as not sent (the queue dies with the DLL).
     inline void Shutdown() {
         g_shutdown = true;                       // no new runs from here on
         for (int k = 0; k < 25 && g_waiting; ++k) Sleep(20);   // a request waiting for a map ends (OnFrame)
@@ -1257,21 +1417,19 @@ namespace Tests {
             g_abortWhy = "SDK ejected";
             for (int k = 0; k < 150 && g_active; ++k) Sleep(20);
             AcquireSRWLockExclusive(&g_runLock);
-            if (g_run) Finish(true, "SDK ejected (no game ticks for 3 s: cleanup not sent)", false);
+            if (g_run) Finish(true, "SDK ejected (no game ticks for 3 s: cleanup sent through the window thread)", false);
             ReleaseSRWLockExclusive(&g_runLock);
         }
-        // anything still queued: give the game thread a moment, then say what was not sent
-        for (int k = 0; k < 50; ++k) {
-            AcquireSRWLockExclusive(&g_runLock);
-            bool empty = g_pendingCmds.empty();
-            ReleaseSRWLockExclusive(&g_runLock);
-            if (empty) break;
-            Sleep(20);
+        if (Console::Ok()) {
+            Log::Info("[test] > net_fakelag 0; net_fakeloss 0 (unload, through the window thread)");
+            Console::Queue("net_fakelag 0; net_fakeloss 0");
         }
-        AcquireSRWLockExclusive(&g_runLock);
-        for (auto& c : g_pendingCmds) Log::Warn("[test] not sent (no game tick before unload): %s", c.c_str());
-        g_pendingCmds.clear();
-        ReleaseSRWLockExclusive(&g_runLock);
+        for (int k = 0; k < 100 && Console::g_queued.load() > 0; ++k) Sleep(20);
+        if (Console::g_queued.load() > 0) {
+            AcquireSRWLockExclusive(&Console::g_qLock);
+            for (auto& c : Console::g_queue) Log::Warn("[test] not sent (the window thread did not pump within 2 s of unload): %s", c.c_str());
+            ReleaseSRWLockExclusive(&Console::g_qLock);
+        }
         std::string d = Dir();
         if (!d.empty()) { DeleteFileA((d + "\\loaded.txt").c_str()); DeleteFileA((d + "\\state.txt").c_str()); }
     }

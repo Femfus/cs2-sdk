@@ -22,6 +22,7 @@
 // the line of sight is blocked, "setup" keeps the bots, a placed standing bot counts as
 // settled after kSettleTicks still ticks (not 600 / 500 ms).
 #include <deque>
+#include <limits>
 #include <algorithm>
 #include "ScriptParse.hpp"
 #include "Arena.hpp"
@@ -71,7 +72,7 @@ namespace Tests { namespace Script {
         long chE0 = 0, chT0 = 0, chX0 = 0;   // chams draw counters at the case start / mark
         long chCC0 = 0, chR0 = 0;            // chams colour changes / material remakes at the case start / mark
         long chO0 = 0, chOX0 = 0, chOr0 = 0, chOC0 = 0, chTM0 = 0;   // chams overlay draws (visible / xqz), original-material draws, overlay colour changes, missing textures
-        long chRL0 = 0, chPM0 = 0;           // chams remade pairs gone live, material pairs made
+        long chRL0 = 0, chPM0 = 0, chPM0Case = 0;   // chPM0Case: g_pairsMade at the case start (no mark moves it)           // chams remade pairs gone live, material pairs made
         // slow walk: speed on ticks with the plan on for 10+ ticks in a row
         int slowStreak = 0, slowSpTicks = 0; float slowSpMax = 0.f;
         // movement direction vs the held keys (anti-aim sweep): ticks >= 50 u/s on the ground
@@ -167,7 +168,7 @@ namespace Tests { namespace Script {
         c.penRuns0 = PenCrosshair::g_runs.load();
         c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
         c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load(); c.chO0 = Chams::g_ovDraws.load(); c.chOX0 = Chams::g_ovXqzDraws.load(); c.chOr0 = Chams::g_origDraws.load(); c.chOC0 = Chams::g_ovColChanges.load(); c.chTM0 = Chams::g_texMissing.load();
-        c.chRL0 = Chams::g_remakeLive.load(); c.chPM0 = Chams::g_pairsMade.load();
+        c.chRL0 = Chams::g_remakeLive.load(); c.chPM0 = c.chPM0Case = Chams::g_pairsMade.load();
         c.selfTp0 = Ragebot::g_selfTpWaits;
         c.dec0 = Ragebot::g_decN; c.decQpc0 = Ragebot::g_decQpc; Ragebot::g_decMaxQpc = 0;
         c.aw0 = Autowall::Calls(); c.awSkipDmg0 = Ragebot::g_awSkipDmg; c.awSkipHc0 = Ragebot::g_awSkipHc;
@@ -254,7 +255,7 @@ namespace Tests { namespace Script {
 
     // ---- case statistics ----
     struct Stats {
-        int presses = 0, shots = 0, hits = 0, misses = 0, nofire = 0, pending = 0, head = 0, killed = 0, latMax = 0;
+        int presses = 0, shots = 0, hits = 0, misses = 0, nofire = 0, pending = 0, head = 0, killed = 0, latMax = 0, latMin = -1;
         int reasons[ShotLog::RCount] = {};
         int air = 0, spN = 0, ttpMed = -1, ttpMax = -1;
         float spMax = 0.f, spSum = 0.f, afterMax = 0.f;
@@ -407,6 +408,7 @@ namespace Tests { namespace Script {
                     ++x.shots; ++x.hits;
                     if (s.killed) ++x.killed; else if (s.head) ++x.head;
                     if (s.latency > x.latMax) x.latMax = s.latency;
+                    if (x.latMin < 0 || s.latency < x.latMin) x.latMin = s.latency;
                     break;
                 default:
                     ++x.shots; ++x.misses;
@@ -590,6 +592,10 @@ namespace Tests { namespace Script {
         else if (m == "chams_remake_live") v = Chams::g_remakeLive.load() - c.chRL0;
         else if (m == "chams_remake_pending") v = Chams::g_remakePending.load();
         else if (m == "chams_pairs_made") v = Chams::g_pairsMade.load() - c.chPM0;
+        // T44 B6/B7: absolute counts since injection (no mark), and the pairs made before the case
+        else if (m == "chams_pairs_total") v = Chams::g_pairsMade.load();
+        else if (m == "chams_pairs_at_case") v = c.chPM0Case;
+        else if (m == "chams_remade_total") v = Chams::g_remade.load();
         else if (m == "chams_layers") v = Chams::g_layers.load();
         else if (m == "chams_views") v = Chams::g_views.load();
         else if (m == "chams_layers_other") v = Chams::g_layersOther.load();
@@ -599,6 +605,12 @@ namespace Tests { namespace Script {
         return true;
     }
 
+    // A metric with nothing measured behind it (loss.* / loss_n / loss_worst with no sampled
+    // tick, nofire.* with no press): expect fails it as "metric unavailable" instead of
+    // comparing a 0 that was never measured (T44 R1-5).
+    constexpr ULONGLONG kSetupWaitMaxMs = 40000;   // "setup": the warmup freeze time + a live pawn, at most (VSetup)
+    inline const double kNoSamples = std::numeric_limits<double>::quiet_NaN();
+    inline bool NoSamples(double v) { return std::isnan(v); }
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
         if (MetricArenaPool(S, m, v)) return true;
         if (MetricChams(S, m, v)) return true;
@@ -690,13 +702,14 @@ namespace Tests { namespace Script {
             else return false;
         }
         // speed lost, by why (tests/Diag.hpp; the same ticks as stab_*)
+        // no sampled tick: kNoSamples (expect fails "metric unavailable", T44 R1-5), not 0
         else if (m.compare(0, 5, "loss.") == 0) {
             int k = Diag::NameIndex(Diag::kLossNames, Diag::LsCount, m.substr(5));
             if (k < 0) return false;
-            v = StabSt(c).lossN[k];
+            v = StabSt(c).sampN ? StabSt(c).lossN[k] : kNoSamples;
         }
-        else if (m == "loss_n") { int t = 0; for (int n : StabSt(c).lossN) t += n; v = t; }
-        else if (m == "loss_worst") { const auto& w = StabSt(c).lossWorst; v = w.tick >= 0 ? w.from - w.to : 0.0; }
+        else if (m == "loss_n") { int t = 0; for (int n : StabSt(c).lossN) t += n; v = StabSt(c).sampN ? t : kNoSamples; }
+        else if (m == "loss_worst") { const auto& w = StabSt(c).lossWorst; v = !StabSt(c).sampN ? kNoSamples : w.tick >= 0 ? w.from - w.to : 0.0; }
         // velocity graph (-1 / -9999 = no sample / landed jump)
         else if (m == "vg_samples") v = VelocityGraph::g_samples.load() - c.st.vgSamples0;
         else if (m == "vg_matched") v = c.st.vgN;
@@ -784,7 +797,7 @@ namespace Tests { namespace Script {
         if (m.compare(0, 7, "nofire.") == 0) {
             int k = Diag::NameIndex(Diag::kNoFireNames, Diag::NfCount, m.substr(7));
             if (k < 1) return false;
-            v = x.why.nf[k]; return true;
+            v = x.presses ? x.why.nf[k] : kNoSamples; return true;   // no press: unavailable, not 0
         }
         if (m.compare(0, 9, "missdiag.") == 0) {
             int k = Diag::NameIndex(Diag::kMissNames, Diag::MdCount, m.substr(9));
@@ -803,7 +816,8 @@ namespace Tests { namespace Script {
         else if (m == "head") v = x.head;           else if (m == "killed") v = x.killed;
         else if (m == "hitrate") v = HitRate(x);
         else if (m == "headrate") v = x.hits > x.killed ? 100.0 * x.head / (x.hits - x.killed) : 0.0;
-        else if (m == "latency_max") v = x.latMax;  else if (m == "air_presses") v = x.air;
+        else if (m == "latency_max") v = x.latMax;
+        else if (m == "latency_min") v = x.latMin >= 0 ? x.latMin : kNoSamples;   // no hit: unavailable (T44 B4)  else if (m == "air_presses") v = x.air;
         else if (m == "speed_at_press_max") v = x.spMax;
         else if (m == "speed_at_press_avg") v = x.spN ? x.spSum / x.spN : 0.0;
         else if (m == "shot_speed_max") v = x.afterMax;
@@ -1992,9 +2006,26 @@ namespace Tests { namespace Script {
 
         case VSetup:
             // mp_warmup_start restarts the round ~4 s later (measured: everyone back to spawn, a
-            // placed bot moved, a draw counted before it lost). Setup waits that out once its
-            // commands are sent, so no script needs its own wait: setupwait=S (default 5, 0 = none).
-            if (!r.First()) return r.StepMs() >= (ULONGLONG)(r.ParamF("setupwait", 5.f) * 1000.f) ? Next : Wait;
+            // placed bot moved, a draw counted before it lost) and that restart has a freeze time
+            // of its own, mp_freezetime 0 or not (T43: 7-11 s; cases run inside it did not fire).
+            // Setup waits, like PushRageSetup: 1.5 s at least, then until the freeze time is over
+            // (C_CSGameRules::m_bFreezePeriod 0) and the local player is alive, AND at least
+            // setupwait=S seconds (default 5, 0 = only the freeze / pawn wait) since its commands
+            // (T44 R1-9). Bounded: kSetupWaitMaxMs, then the run fails saying which one never came.
+            if (!r.First()) {
+                Tests::RoundState rs = Tests::ReadRound(r.client);
+                bool alive = r.local && IsAlive(r.local);
+                bool freeOk = rs.ok && !rs.freeze;
+                ULONGLONG ms = r.StepMs();
+                if (ms >= 1500 && freeOk && alive && ms >= (ULONGLONG)(r.ParamF("setupwait", 5.f) * 1000.f)) {
+                    r.Out("setup: warmup restart done (freeze time over, alive) after %.1f s", ms / 1000.0);
+                    return Next;
+                }
+                if (ms > kSetupWaitMaxMs)
+                    return r.Failf("setup: %s %llu s after the warmup restart", !rs.ok ? "round state (C_CSGameRules) unreadable" :
+                                   rs.freeze ? "still in the freeze time" : "no live local player", (unsigned long long)(kSetupWaitMaxMs / 1000));
+                return Wait;
+            }
             if (!Console::Ok()) return r.Failf("console commands unavailable (see the [console] line at injection)");
             if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first (offline with bots)");
             if (!Trace::Ok()) return r.Failf("engine trace unavailable");
@@ -2021,9 +2052,9 @@ namespace Tests { namespace Script {
                 r.cleanup.push_back("weapon_accuracy_nospread 0");
                 r.cleanup.push_back("mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1");
             }
-            r.Out("setup: aimpunch %s, hit counter %s; waiting %.1f s for the warmup restart", AimPunch::Ok() ? "ok" : "OFF",
+            r.Out("setup: aimpunch %s, hit counter %s; waiting for the warmup restart's freeze time (and %.1f s at least)", AimPunch::Ok() ? "ok" : "OFF",
                   ShotLog::HitCounter(r.local) >= 0 ? "ok" : "OFF (health fallback)", r.ParamF("setupwait", 5.f));
-            return r.ParamF("setupwait", 5.f) > 0.f ? Wait : Next;
+            return Wait;
 
         case VCmd: {
             r.Cmd("%s", in.tail1.c_str());
@@ -2390,6 +2421,10 @@ namespace Tests { namespace Script {
             Num(a[3], x);
             if (S.cur.idx >= 0) StabFreeze(S.cur);
             if (!Metric(S, r, a[1], v)) return r.Failf("metric %s unavailable", a[1].c_str());
+            if (NoSamples(v)) {
+                r.AddCheck(false, "%s: %s: metric unavailable (0 samples: nothing measured) [line %d]", S.cur.name.c_str(), a[1].c_str(), in.line);
+                return Next;
+            }
             bool ok = Compare(v, a[2], x);
             std::string why = ok ? std::string() : WhyFor(S, a[1]);
             r.AddCheck(ok, "%s: %s = %g (%s %g) [line %d]%s%s", S.cur.name.c_str(), a[1].c_str(), v, a[2].c_str(), x, in.line,
@@ -2456,7 +2491,7 @@ namespace Tests { namespace Script {
 
         case VSetFrom: {
             double v = 0.0, off = 0.0;
-            if (!Metric(S, r, a[2], v)) return r.Failf("metric %s unavailable", a[2].c_str());
+            if (!Metric(S, r, a[2], v) || NoSamples(v)) return r.Failf("metric %s unavailable", a[2].c_str());
             if (n == 3) Num(a[3], off);
             char val[32];
             snprintf(val, sizeof(val), "%ld", lround(v + off));
@@ -2529,7 +2564,7 @@ namespace Tests { namespace Script {
         size_t n = in.a.size() - 1;
         switch (in.v) {
         case VMap: case VSpot: return 90000;
-        case VSetup:  return 15000;   // + the warmup-restart wait (setupwait, default 5 s)
+        case VSetup:  return (DWORD)kSetupWaitMaxMs + 5000;   // the freeze / pawn wait fails itself at kSetupWaitMaxMs
         case VTruth:  return 5000;      // the probe: 64 ticks + console latency
         case VBots:   Int(in.a[1], iv, 1, 10); return 10000 + 3000 * iv;
         case VPlace:  return 8000;

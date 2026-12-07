@@ -4,10 +4,15 @@
 # aim, lag compensation and the shot pairing), anti-aim pitch Down + the case's yaw mode.
 #   base_aa: no lag, Backward: the reference.
 #   lag_aa1 / lag_aa2 / lag_aa3 (Backward / Jitter 90 / Spin 20): Deagle (14 ticks between shots, longer than the ~7-tick round trip,
-#     so ShotLog pairs every hit with its own press), 10 shots: >= 8 hits (nospread measured
-#     98-100 %: P(< 8 of 10 at 98 %) = 0.09 %; provisional under lag), every press fired
+#     so ShotLog pairs every hit with its own press), 10 shots: hits >= the binomial floor at 98 %
+#     (expect_binom, alpha 0.001: nospread measured 98-100 %; 8 of 10, from the shots actually
+#     fired, not a hard-coded 8; T44 D6; provisional under lag), every press fired
 #     (nofire_rate <= 10, provisional: 3 % without lag), press -> hit <= 12 ticks (provisional:
-#     2 x $lag ms = 6.4 ticks + 1 server tick + frame slack; ShotLog gives up at 16).
+#     2 x $lag ms = 6.4 ticks + 1 server tick + frame slack; ShotLog gives up at 16), and
+#     press -> hit >= $latmin ticks (T44 B4: proof the lag reached the shots; base_aa measures 1;
+#     half the 6.4-tick round trip of lag=50, provisional). If it fails with latency_min 1-2,
+#     net_fakelag did not delay anything on this loopback listen server: the lag cases then
+#     tested no lag at all (aa_server marks its lag cases ENV for the same reason).
 #   lag_ak_jit: AK spray (6.4 ticks between shots: a late hit may pair with the next press, the hit
 #     count stays), Jitter, 20 shots: hits >= the binomial floor at 90 % (alpha 0.001; provisional).
 # Every case: no recoil miss (recoil compensation reads the punch the shot used; under lag too).
@@ -16,6 +21,7 @@ param lag 50
 param loss 5
 param dist 800
 param shots 10
+param latmin 3
 spot nuke
 setup
 cmd weapon_accuracy_nospread 1
@@ -35,7 +41,7 @@ place bot $dist
 fire $shots 40
 set aa_enabled 0
 expect shots >= $shots
-expect hits >= 8
+expect_binom hits 0.98 0.001
 expect nofire_rate <= 10
 expect misses.recoil == 0
 expect latency_max <= 12
@@ -51,10 +57,11 @@ for mode 1 2 3
   fire $shots 60
   set aa_enabled 0
   expect shots >= $shots
-  expect hits >= 8
+  expect_binom hits 0.98 0.001
   expect nofire_rate <= 10
   expect misses.recoil == 0
   expect latency_max <= 12
+  expect latency_min >= $latmin
 end
 
 case lag_ak_jit net_fakelag $lag + net_fakeloss $loss, AK spray, anti-aim Jitter 90, 20 shots

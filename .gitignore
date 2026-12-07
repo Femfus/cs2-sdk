@@ -20,3 +20,4 @@ settings.xml
 CMakeSettings.json
 CMakeUserPresets.json
 __pycache__/
+build-*/
