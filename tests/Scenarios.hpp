@@ -868,22 +868,33 @@ namespace Tests {
             Vector3 o = GetAbsOrigin(r.local), eye = EyePos(r.local), v = ViewAngles(r.client);
             r.Out("origin (%.1f %.1f %.1f) eye z %.1f view (%.1f %.1f)", o.x, o.y, o.z, eye.z, v.x, v.y);
             Vector3 low = o; low.z += 40.f;
+            int traced = 0;                      // rays that came back with a distance (0..4000)
             for (int k = 0; k < 16; ++k) {
                 float yaw = Aimbot::AngleDiff(v.y + k * 22.5f, 0.f);
-                r.Out("  yaw %7.1f: clear %6.0f (eye) %6.0f (40u above feet)", yaw,
-                      FreeDist(r.local, eye, yaw, 4000.f), FreeDist(r.local, low, yaw, 4000.f));
+                float de = FreeDist(r.local, eye, yaw, 4000.f), dl = FreeDist(r.local, low, yaw, 4000.f);
+                for (float d : { de, dl }) if (std::isfinite(d) && d >= 0.f && d <= 4000.5f) ++traced;
+                r.Out("  yaw %7.1f: clear %6.0f (eye) %6.0f (40u above feet)", yaw, de, dl);
             }
+            // what the probe needs to be useful: a real position and a working trace
+            r.AddCheck(std::isfinite(o.x) && std::isfinite(o.y) && std::isfinite(o.z) && (o.x != 0.f || o.y != 0.f || o.z != 0.f),
+                       "local origin read (%.1f %.1f %.1f, finite, not 0)", o.x, o.y, o.z);
+            r.AddCheck(traced == 32, "trace ran in %d/32 directions (0..4000 units)", traced);
             return Next;
         }, 1000 });
     }
 
-    // ---- scenario "cmd": send one console line (cmd="..." with '+' for spaces) ----
+    // ---- scenario "cmd": send one console line (c=... with '+' for spaces) ----
+    // With no c= (a full-suite run) it sends a harmless "echo" line: the check is then that
+    // the console path works (ExecuteClientCmd resolved, the line went out and was counted).
     inline void BuildCmd(Run& r) {
         r.steps.push_back({ "cmd", [](Run& r) -> Res {
-            std::string c = r.Param("c", "");
+            std::string c = r.Param("c", "echo MollySDK+test+cmd:+console+path+ok");
             for (char& ch : c) if (ch == '+') ch = ' ';
-            if (c.empty()) return r.Failf("usage: cmd c=sv_cheats+1");
-            r.AddCheck(r.Cmd("%s", c.c_str()), "sent \"%s\"", c.c_str());
+            if (c.empty()) return r.Failf("usage: cmd c=sv_cheats+1 (c= is empty)");
+            LONG before = Console::g_count;
+            bool sent = r.Cmd("%s", c.c_str());
+            r.AddCheck(sent && Console::g_count - before >= 1, "sent \"%s\" (console commands sent %ld -> %ld)",
+                       c.c_str(), before, (LONG)Console::g_count);
             return Next;
         }, 1000 });
     }

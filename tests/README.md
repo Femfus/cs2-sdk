@@ -126,9 +126,14 @@ what is going on, in the menu's look (theme colours, Inter, gradient title):
 - **F8** hides / shows it (for the rest of the session); `overlay=0` in the request hides it
   for one run: `python tests/run.py rage overlay=0`.
 - Every run ends with `[test] overlay: N panel frames at x,y wxh` and checks it: shown, the
-  panel was drawn in > 0 frames (and >= 25 per second of the run, when the run could send
-  `engine_no_focus_sleep 0`; without console commands only > 0) inside the screen;
-  hidden (`overlay=0` or F8), in 0 frames.
+  panel was drawn in > 0 frames (and >= 25 per second of the run less 2 for the first frame's
+  lag, when the run could send `engine_no_focus_sleep 0`; without console commands only > 0)
+  inside the screen; hidden (`overlay=0` or F8), in 0 frames.
+- Warm-up: a run's first step waits until its panel has drawn 3 frames, at most 0.5 s
+  (`Tests::OverlayWarm`; none with `overlay=0` or F8). Without it a run whose steps all end on
+  the first tick (`probe`, `cmd`, `cfg_roundtrip`) finished before the render thread drew a
+  frame and failed the overlay check with a working overlay. A panel that does not draw still
+  fails: after 0.5 s the floor is 10 frames. The first step's timeout counts from the warm-up's end.
 
 `tests/Overlay.hpp` builds a fixed-size snapshot on the game thread once per tick (from
 `Tests::OnCreateMove` and `Tests::Finish`) and copies it under a short SRW lock; Present
@@ -151,8 +156,8 @@ step); other scenarios get the step / progress / checks part only. Drawing is in
 | `rage_move` | ~77 s | Shooting while strafing: auto-stop off / Quick / Full, a Deagle, Quick with anti-aim, the same with hit chance 0, an SSG's early stop after its bolt (below) |
 | `rage_moving` | ~12 s | The ragebot against a walking bot (AK, Deagle): hit rate and miss reasons (below) |
 | `stop_phys` | ~5 s | Auto-stop physics without a bot: speed per tick for off / Quick / Full (below) |
-| `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot) |
-| `cmd` | < 1 s | Sends one console line: `cmd c=sv_cheats+1` (`+` = space) |
+| `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot); checks the origin is read (finite, not 0) and all 32 traces came back (0-4000 units) |
+| `cmd` | < 1 s | Sends one console line: `cmd c=sv_cheats+1` (`+` = space); checks it went out. With no `c=` (a full-suite run) it sends a harmless `echo` line, so it passes instead of failing on usage |
 
 ### `rage`
 
