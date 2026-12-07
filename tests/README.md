@@ -176,6 +176,7 @@ step); other scenarios get the step / progress / checks part only. Drawing is in
 | `rage_moving` | ~12 s | The ragebot against a walking bot (AK, Deagle): hit rate and miss reasons (below) |
 | `stop_phys` | ~5 s | Auto-stop physics without a bot: speed per tick for off / Quick / Full (below) |
 | `steps` | < 1 s | Six key steps put into 8 live commands with the game's spare step objects hidden: all added (new objects from `engine/StepAlloc.hpp`), the server's step check passes, no object lost or doubled; then taken out again (below) |
+| `diag` | ~30 s | The failure diagnostics label known causes right: a probe press (attack for one tick) right after a weapon switch -> `deploy`, at an empty clip -> `reload`, in a freeze time -> `freeze`, with no step objects -> labelled (below, "Why a check failed") |
 | `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot); checks the origin is read (finite, not 0) and all 32 traces came back (0-4000 units) |
 | `cmd` | < 1 s | Sends one console line: `cmd c=sv_cheats+1` (`+` = space); checks it went out. With no `c=` (a full-suite run) it sends a harmless `echo` line, so it passes instead of failing on usage |
 
@@ -233,8 +234,13 @@ case       shots  hits   hit%  head% nofire |  occl moved recoil spread resolv  
   (average / worst) during the case; `dec us` per decision (the one call a tick that
   decides; average / worst); `aw` autowall calls; `f>p` ticks from the target found to the
   press (average / worst); `kept` presses the ragebot kept on a tick it was turned off.
-- A press that did not fire prints its weapon state: `ready` (next attack tick - tick base),
-  `ratio` / `when` (the ready ratio inside the tick, the press step's time), `clip`, `reload`.
+- A press that did not fire prints its reason (`tests/Diag.hpp`, "Why a check failed" below) and
+  what the reason was read from: `ready` (next attack tick - tick base) and `ready after` (ticks
+  until it was), `ratio` / `when` (the ready ratio inside the tick, the press step's time), `clip`,
+  `reload`, `anim` (weapon gameplay anim state), `inspect`, `deploy_ago`, `switch_ago`, `freeze`,
+  `waitnoatk`, and the command as sent (`bit` / `chg` / `step@when` / `hist` / `steps` /
+  `prev_held` / `after_rage`). The first 12 a case (`verbose=1`: all); then a `[why]` line per
+  case, and a failing `presses that did not fire` check names the top 3 reasons.
 
 ### How a shot is resolved (`features/ShotLog.hpp`)
 
@@ -539,6 +545,9 @@ damage / the hit chance can't pass), `hc_eq_max`, `hc_eq_n` (2D vs 3D hit chance
 `kept_presses`, `land_held` (presses held because the player lands within 2 ticks), `rage_gun.<def>`
 (1 = the ragebot uses that gun; `rage_gun.64` is 0: the revolver), and
 `misses.<nofire|seed|accuracy|eye|lagcomp_time|pose_angle|pose_position|pose_anim|predicted|hitbox>`.
+Why (tests/Diag.hpp, "Why a check failed"): `nofire.<freeze|revolver|deploy|reload|anim|burst|cooldown|detect|credit|attack_gate|cancelled|server_reject|unknown>`,
+`missdiag.<seed|lagcomp|punch|anim|resolver|lag>`, `loss.<landing|ground_tick|misfit|step_alloc|aa_key_remap|yaw_budget|wish_clamp|off|unknown>`,
+`loss_n`, `loss_worst`.
 Open arena: `arena_on`, `arena_ok` (on and found with the radius asked for), `arena_clear` (its smallest
 clearance), `arena_reach` (along its open direction), `arena_resets` (re-centres in the case),
 `env_retries` (environment retries in the run so far).
@@ -788,6 +797,101 @@ The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and chec
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument
 check in `Expander::Check`, its action in `Script::Exec`, its timeout in `TimeoutOf`. ShotLog
 keeps 1,024 presses after a `setup`.
+
+## Why a check failed (`tests/Diag.hpp`)
+
+Every press that did not fire, every miss and every tick a movement case lost speed gets a reason,
+counted per case and printed (read-only: nothing here changes a feature; only the `diag` scenario's
+probe presses attack itself). Each failing case gets one line with the top 3:
+
+```
+[why] ak300: 165/185 presses did not fire: attack_gate 140 (76 %), cooldown 20 (11 %), unknown 5 (3 %)
+[why] ak800: 7 misses, diagnosed: punch 2 (29 %)        (the rest: no finer reason than the miss reason)
+[why] sub: speed lost on 31 tick(s): landing 12 (39 %), ground_tick 9 (29 %), yaw_budget 6 (19 %); worst tick 81234: 300.1 -> 85.0 u/s (ground_tick, ground -> air, ground run 1; tick before: sent 1, steps 9 (0 borrowed), jump bit 1 step 1@0.00, bhop press ground@0.00, strafer 'ground' segs 8/8 pool 6, aa 0, restores 0, steps dropped 0, alloc short 0)
+```
+
+and a failing `expect` / C++ check appends ` -- why: <top 3>` to its FAIL line (scripts: metrics
+`nofire*`, `shots`, `presses` -> no-fire reasons; `misses*`, `missdiag.*`, `hitrate`, `hits` -> miss
+diagnoses; `stab_*`, `jump_gain*`, `jumps`, `vg_gain*`, `vg_lost*`, `loss*`, `ground_ticks*` -> speed
+loss). `[stab] ... UNSTABLE (...)` ends with ` why: <top 3>` too. Script metrics: `nofire.<reason>`,
+`missdiag.<reason>`, `loss.<reason>`, `loss_n` (ticks that lost > 0.5 u/s), `loss_worst` (u/s).
+
+What is read, and when (game thread, `Tests::OnCreateMove`, after the ragebot): the press's weapon /
+pawn / round state at the press tick and on the 8 ticks after it; the command right after the ragebot
+(last call of the tick); the command **as sent** (after anti-aim and the strafer), read at the next
+tick's first call through the pointer kept from the press tick (as `Tests::FixChecks` does). Every
+read is SEH-guarded; a schema field that is missing reads -1 and its reason is never chosen (the
+`[diag] fields:` log line lists the offsets found). Confidence: **high** = read straight from a
+networked / predicted field the game itself uses for the decision; **medium** = inferred from a
+field whose exact role in the fire path was not checked in the binary; **unverified** = a guess
+from timing, kept so it shows instead of `unknown`.
+
+### No-fire reasons (`nofire.<reason>`, first match in this order)
+
+| Reason | Detected by | Fields | Confidence |
+|---|---|---|---|
+| `freeze` | round in its freeze time at the press or within 8 ticks after, or the pawn waits for attack to be let go | `C_CSGameRules::m_bFreezePeriod` (via the `cs_gamerules` proxy, `Tests::ReadRound`), `C_CSPlayerPawn::m_bWaitForNoAttack` (`waitnoatk` in the detail) | high (freeze), medium (wait for no attack) |
+| `revolver` | the weapon is the R8 (def 64: fires only after a held hammer pull) | item definition index | high |
+| `deploy` | the active weapon changed <= 4 ticks before the press or within 8 after it, or the weapon is not ready (`ready` > 0), was deployed <= 96 ticks ago and has not fired since (`m_fLastShotTime` x 64 < the deploy tick), or the anim state is DEPLOY (11) and not ready | weapon pointer per tick, `C_CSWeaponBase::m_nDeployTick` vs the tick base, `m_fLastShotTime`, `m_iWeaponGameplayAnimState` | high (switch), medium (deploy tick / anim) |
+| `reload` | reloading at the press or within 8 ticks, the clip is 0, or a RELOAD anim state (800-803) | `m_bInReload`, `C_BasePlayerWeapon::m_iClip1`, anim state | high |
+| `anim` | inspect / silencer anim state (1000, 1001, 600, 601), `m_bInspectPending`, or `m_bIsHauledBack` (gun lowered at a wall) | `C_CSWeaponBase` fields | medium (inspect may be cancelled by attack in CS2) |
+| `burst` | burst mode on (Glock / FAMAS) and not ready | `m_bBurstMode`, ready | medium |
+| `cooldown` | not ready (`ready` > 0: next primary attack tick after the tick base; bolt / cycle time), or on the ready tick with the press step before the ready ratio (`when` < `ratio`) | `m_nNextPrimaryAttackTick`, `m_flNextPrimaryAttackTickRatio`, `CBasePlayerController::m_nTickBase` | high |
+| `detect` | the weapon's `m_fLastShotTime` moved within 8 ticks: the client DID fire, ShotLog's next-attack-tick signal missed it (a counting problem, not a shot problem) | `C_CSWeaponBase::m_fLastShotTime` | medium |
+| `credit` | a later press within 4 ticks was credited with a fire seen on its own press tick (ShotLog gives a fire to the newest unfired press): the fire was probably this press's | ShotLog fire ticks | **unverified** |
+| `attack_gate` | the command never carried a usable press: no sent command could be read for the press tick (tick skipped / not sent: `gap` / `sent 0`), the press was not in the command after the ragebot (`after_rage 0`), the sent command has the button bit but no pressed IN_ATTACK step (acts a tick late / no fresh press), the step's `when` outside [0, 1), or `attack1_start_history_index` outside the input history (unverified: whether the server rejects that) | the sent command (`CUserCmd` +0x60 / +0x68, subtick steps, `CSGOUserCmdPB::attack1_start_history_index`, input history) | high (no step / no bit), unverified (history index) |
+| `cancelled` | the press was in the command after the ragebot (`after_rage 1`) but the sent command has neither the bit nor a pressed step: something later in CreateMove (anti-aim / strafer / SyncKeys) took it out | the same, two reads | high |
+| `server_reject` | (server truth only, `truth on`) the client predicted the shot but the server logged no bullet: counted from fired misses whose truth class is `nofire`; not part of the client `nofire` count | `ShotLog::Shot::tclass` | high (with truth), n/a without |
+| `unknown` | none of these: ready, clip, no anim, a press step at a valid time with a history entry was sent, and still no fire | | |
+
+Timing per press (detail): `ready` at the press and `ready after` (ticks after the press until the weapon was
+ready, -1 never within 8), `ratio` vs `when` (inside the ready tick), `deploy_ago`, `switch_ago`.
+
+### Miss diagnoses (`missdiag.<reason>`, first match; on top of the miss reason above, which stays as it is)
+
+| Reason | Detected by | Confidence |
+|---|---|---|
+| `seed` | server truth only: the server's seed differs from the predicted one; prints the angle (deg) between the bullet of the predicted seed and that of the server's (same angles, inaccuracy, spread; `engine/Seed.hpp` Direction). Without truth there is no impact direction to compare with (no `bullet_impact` listener): never chosen | high with truth |
+| `lagcomp` | target record age > 13 ticks (sv_maxunlag 0.2 s: our tick base - the target's `m_flSimulationTime` in ticks), the attack's input history entry `player_tick_count - render_tick_count` > 13, or the entry's `target_ent_index` is another entity than the target pawn | medium (unverified: the entity index read at `entity + 0x10 -> identity + 0x10`) |
+| `punch` | the RCS punch used at the press vs the punch the predicted shot stored in the weapon (`C_CSWeaponBase` +0x1D9C, not in the schema; T33 measured it equal to `AimPunch::At` on 550 shots), read the tick after the fire, > 0.05 deg either axis. A read that is not finite or over 45 deg counts as unavailable | medium (fixed offset, plausibility-checked) |
+| `anim` | the target's `FL_ONGROUND` or `FL_DUCKING` (`m_fFlags` bits 0 / 1) changed from the tick before the press to 2 ticks after: landing / crouch transition | medium |
+| `resolver` | the target's eye yaw changed > 15 deg from the press to the miss's resolution. The ragebot has no resolver (no mode / side to report): this is the yaw delta only | medium |
+| `lag` | our ping (`CCSPlayerController::m_iPing`) > 100 ms at the press, or a tick without CreateMove within 8 ticks after it. Choke / loss are not read (no net channel access): unavailable | unverified |
+
+`verbose=1` (scripts) prints every miss's numbers: seed error, sim age, render age, entity mismatch, punch diff,
+landed / duck, yaw delta, ping, skipped tick.
+
+### Speed-loss reasons (`loss.<reason>`, first match; movement cases)
+
+A tick that lost > 0.5 u/s of 2D speed (a takeoff the game scales to its bhop cap is not a loss), by what
+the tick before did (its sent command, the strafer's state, counters over that tick):
+
+| Reason | Detected by | Confidence |
+|---|---|---|
+| `ground_tick` | the tick started on the ground: friction (the bhop's jump did not come at the landing; the worst tick shows the sent jump bit / step and the bhop mode) | high |
+| `landing` | it landed inside the tick (or took off straight from a mid-tick landing): the subtick landing (the strafer's landing cut, the ground part of the tick) | high (that it landed), medium (that the cut is why) |
+| `misfit` | no strafe plan fit after the command was edited and it was put back (`Movement::g_strafeRestores` went up) | high |
+| `step_alloc` | a step object was missing (`StepAlloc::g_short`, `UserCmd::g_stepsDropped` went up) or a button step was put onto a mouse step (a sent button step that carries view deltas: StepOntoFree / StepRetime) | medium |
+| `aa_key_remap` | anti-aim applied on the tick (its next-tick key mapping) | medium (it ran; not that it caused the loss) |
+| `yaw_budget` | strafed with fewer segments than wanted (`g_strafeCapped` / segs < want), or not strafed for lack of steps (`no steps` / `landing`) | high |
+| `wish_clamp` | strafed, and the speed came out > 2 u/s under the strafer's own model (the server used another wish / clamp than planned) | unverified |
+| `off` | the strafer did not run (strafe off, no jump, the ragebot owned the tick, attack pressed) | high |
+| `unknown` | none of these, or the tick before was not read (no `[diag]` data for it) | |
+
+The worst tick (the largest loss, the same tick as `stab_drop_max` when > 0.5) prints the speed before / after,
+ground / air, the ground run, and the tick before's sent command (steps, borrowed steps, jump bit / step time),
+the bhop mode, the strafer's state, anti-aim and the counters.
+
+### `diag` (the self check)
+
+`python tests/run.py diag [freeze=0] [gate=0]`: no bot; aims at the floor; a probe press = attack pressed on one
+tick (value + changed + a step at 0 + the history entry, `UserCmd::Cmd::Press`) and let go on the next, judged
+fired when the weapon's next attack tick moved within 4 ticks. Checks: `control` (AK out and ready) fired;
+`deploy` (the Deagle selected, the probe the tick after it is active) -> `deploy`; `reload` (`sv_infinite_ammo 2`,
+the clip tapped empty, the probe 20 ticks later while it reloads) -> `reload`; `freeze` (`mp_warmup_end;
+mp_freezetime 4; mp_restartgame 1`, the probe 16 ticks into the freeze time) -> `freeze`; `gate`
+(`dbg.no_spares` + `dbg.no_alloc`) -> fired, `attack_gate` or `cancelled` (any other label fails). Leaves the
+server in warmup with `sv_infinite_ammo 1` and `mp_freezetime 0`.
 
 ## Adding a scenario
 

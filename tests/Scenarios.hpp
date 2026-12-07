@@ -166,7 +166,8 @@ namespace Tests {
                         float hcSum; int hcN; float punchSum; int latMin, latMax, latSum;
                         float costAvg, costMax; float camMove;
                         float decAvg, decMax; long decN, awCalls, kept; float hcEq; long hcEqN;
-                        int f2pMin, f2pMax, f2pN; double f2pSum; };   // found -> press ticks (ShotInfo::found)
+                        int f2pMin, f2pMax, f2pN; double f2pSum;      // found -> press ticks (ShotInfo::found)
+                        Diag::Counts why; };                          // no-fire / miss reasons (tests/Diag.hpp)
         Vector3    cam0{};             // camera at the start of the case (silent aim: must not move)
         std::vector<Result> results;
         void (*onCase)(const Run&, const RageState&) = nullptr;   // overlay case text (default OverlayCase)
@@ -250,6 +251,7 @@ namespace Tests {
             r.Cmd("mp_damage_scale_ct_head 0.05; mp_damage_scale_t_head 0.05; mp_damage_scale_ct_body 0.02; mp_damage_scale_t_body 0.02");
             r.Cmd("weapon_accuracy_nospread %d; host_timescale %.2f", nospread, timescale);
             ShotLog::Reset();
+            Diag::Reset();
             ShotLog::g_enabled = true;
             return Next;
         }, 3000 });
@@ -460,9 +462,11 @@ namespace Tests {
                 }
                 if (s.state == ShotLog::NoFire) {
                     ++res.nofire;
-                    // why a press may not fire: the weapon's state at the press
-                    r.Out("  nofire: tick %d ready %d (next attack - tick base) ratio %.3f when %.3f clip %d reload %d",
-                          s.in.tick, s.in.ready, s.in.ratio, s.in.when, s.in.clip, s.in.reload);
+                    // why it did not fire (tests/Diag.hpp): the first 12 of a case, then the counts only
+                    if (res.nofire <= 12 || r.ParamI("verbose", 0))
+                        r.Out("  nofire: tick %d %s: %s", s.in.tick, Diag::kNoFireNames[Diag::NoFireOf(i)],
+                              i < Diag::g_seen ? Diag::NoFireDetail(Diag::g_rec[i]).c_str() : "(no diagnostics)");
+                    else if (res.nofire == 13) r.Out("  nofire: ... (the rest counted in the why line; verbose=1 prints all)");
                     continue;
                 }
                 ++res.fired;
@@ -479,6 +483,7 @@ namespace Tests {
             }
             if (!res.hits) res.latMin = 0;
             if (!res.f2pN) res.f2pMin = 0;
+            res.why = Diag::Count(st->logStart, ShotLog::g_count);
             st->results.push_back(res);
             if (r.ParamI("verbose", 0)) {
                 static const char* kState[] = { "pending", "HIT", "miss", "nofire" };
@@ -533,6 +538,13 @@ namespace Tests {
                   "(one a tick) avg/max; aw = autowall calls; f>p = ticks from the target found to the press avg/max; "
                   "kept = presses the ragebot kept on a tick it was turned off)",
                   ShotLog::g_hitsBySignal[0], ShotLog::g_hitsBySignal[1], ShotLog::kHeadDrop);
+            // why (tests/Diag.hpp): the presses that did not fire and the misses, by cause
+            for (size_t k = 0; k < st->results.size(); ++k) {
+                const auto& x = st->results[k];
+                if (x.why.nofire || x.why.nf[Diag::NfServerReject])
+                    r.Out("[why] %s: %s", st->cases[k]->name, Diag::NoFireWhy(x.why).c_str());
+                if (Diag::MissDiagnosed(x.why)) r.Out("[why] %s: %s", st->cases[k]->name, Diag::MissWhy(x.why).c_str());
+            }
             // nofire ceiling 3 % (measured 0 after the press-tick release fix; before: 1 a case = 5-14 %); nofire_max=X
             float nofireMax = r.ParamF("nofire_max", 3.f);
             float decCap = r.ParamF("dec_cap", 75.f);    // us per decision, average over the case (measured 24-32)
@@ -542,8 +554,11 @@ namespace Tests {
                 int want = st->shots > 0 ? st->shots : c.shots;
                 float hit = x.fired ? 100.f * x.hits / x.fired : 0.f;
                 r.AddCheck(x.fired >= want, "%s: %d/%d shots fired and resolved", c.name, x.fired, want);
-                r.AddCheck(x.nofire * 100.f <= nofireMax * x.presses, "%s: presses that did not fire %d/%d (<= %.0f%%)",
-                           c.name, x.nofire, x.presses, nofireMax);
+                {
+                    bool ok = x.nofire * 100.f <= nofireMax * x.presses;
+                    r.AddCheck(ok, "%s: presses that did not fire %d/%d (<= %.0f%%)%s%s", c.name, x.nofire, x.presses, nofireMax,
+                               ok || !x.nofire ? "" : " -- why: ", ok || !x.nofire ? "" : Diag::Top3(x.why.nf, Diag::kNoFireNames, Diag::NfCount, x.nofire).c_str());
+                }
                 if (!Ragebot::g_hcVerify)   // the 2D-vs-3D check runs both tests: not the real cost
                     r.AddCheck(x.decAvg <= decCap, "%s: ragebot cost per decision %.0f us avg (<= %.0f), worst %.0f, %ld decisions",
                                c.name, x.decAvg, decCap, x.decMax, x.decN);
@@ -1150,7 +1165,8 @@ namespace Tests {
         Bolt bolt{};
         std::vector<Bolt> bolts;
         struct CaseRes { int engagements, presses, held, fired, hits, nofire, misses, reasons[ShotLog::RCount], air, overThr, overThrPre,
-                         overThrPred, medFound, maxFound; float predErrMax, maxSpeedRatio, botSpeedAvg, distAvg; int botMovingShots; LONG stopTicks; float hc; };
+                         overThrPred, medFound, maxFound; float predErrMax, maxSpeedRatio, botSpeedAvg, distAvg; int botMovingShots; LONG stopTicks; float hc;
+                         Diag::Counts why; };   // no-fire / miss reasons (tests/Diag.hpp)
         std::vector<CaseRes> res;
     };
 
@@ -1443,6 +1459,9 @@ namespace Tests {
             }
             x.distAvg = x.fired ? distSum / x.fired : 0.f;
             x.botSpeedAvg = botN ? botSum / botN : 0.f;
+            x.why = Diag::Count(st->logStart, ShotLog::g_count);
+            if (x.why.nofire) r.Out("[why] %s: %s", mc.rc.name, Diag::NoFireWhy(x.why).c_str());
+            if (Diag::MissDiagnosed(x.why)) r.Out("[why] %s: %s", mc.rc.name, Diag::MissWhy(x.why).c_str());
             ms->res.push_back(x);
             if (r.ParamI("verbose", 1)) {
                 static const char* kState[] = { "pending", "HIT", "miss", "nofire" };
@@ -1512,7 +1531,11 @@ namespace Tests {
                 const char* fl = mc.rc.def == 1 ? "deagle800" : "ak800";
                 float floor = mc.rc.def == 1 ? 20.f : 35.f;
                 r.AddCheck(x.air == 0, "%s: no press in the air (%d)", mc.rc.name, x.air);
-                r.AddCheck(x.nofire * 4 <= (x.presses > 0 ? x.presses : 1), "%s: presses that did not fire %d/%d (<= 25%%)", mc.rc.name, x.nofire, x.presses);
+                {
+                    bool ok = x.nofire * 4 <= (x.presses > 0 ? x.presses : 1);
+                    std::string why = ok || !x.nofire ? std::string() : " -- why: " + Diag::Top3(x.why.nf, Diag::kNoFireNames, Diag::NfCount, x.nofire);
+                    r.AddCheck(ok, "%s: presses that did not fire %d/%d (<= 25%%)%s", mc.rc.name, x.nofire, x.presses, why.c_str());
+                }
                 if (mc.botMoves) {
                     float need = 0.f;
                     for (auto& f : kMovingFloors) if (!strcmp(f.name, mc.rc.name)) need = f.hit;
@@ -2277,7 +2300,141 @@ namespace Tests {
         }, 4000 });
     }
 
-    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip"; }
+
+    // ---- scenario "diag": the no-fire diagnostics label known causes right (tests/Diag.hpp) ----
+    // The probe presses attack itself for one tick (Diag::ProbeArm: Press on the tick, Release
+    // on the next, the way a click is written), aimed at the floor, no bot. Cases (each one a
+    // check; freeze=0 skips the freeze case, gate=0 the attack_gate one):
+    //   control  AK out and ready: the probe fires (else the other labels mean nothing);
+    //   deploy   the Deagle selected, the probe on the tick after it became the active weapon;
+    //   reload   sv_infinite_ammo 2, the clip fired empty (taps), the probe at clip 0;
+    //   freeze   mp_warmup_end + mp_freezetime 4 + mp_restartgame 1, the probe in the freeze time;
+    //   gate     dbg.no_spares + dbg.no_alloc on: whatever the probe does, it is labelled
+    //            (fired, attack_gate or cancelled; "unknown" fails: the label is missing a cause).
+    inline void BuildDiag(Run& r) {
+        struct St { int gave = 0; int phase = 0; int taps = 0; int lastTap = -100; bool sawFreeze = false; };
+        auto st = std::make_shared<St>();
+        r.cleanup = { "sv_infinite_ammo 1; mp_freezetime 0", "mp_warmup_pausetimer 1; mp_warmup_start" };
+        // a step that waits for the probe armed before and checks its label
+        auto result = [](const char* name, const char* want, std::function<bool(bool, int)> ok) -> Step {
+            return { name, [name, want, ok](Run& r) -> Res {
+                bool fired = false; int why = 0; std::string detail;
+                if (!Diag::ProbeResult(r.tick, fired, why, detail)) return Wait;
+                const char* got = fired ? "fired" : Diag::kNoFireNames[why];
+                r.Out("  %s probe: %s (%s)", name, got, detail.c_str());
+                r.AddCheck(ok(fired, why), "%s: the probe press is labelled %s (want %s)", name, got, want);
+                return Next;
+            }, 3000 };
+        };
+        // 0 setup
+        r.steps.push_back({ "setup", [st](Run& r) -> Res {
+            if (r.First()) {
+                if (!Console::Ok()) return r.Failf("console commands unavailable (see the [console] line at injection)");
+                if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first (offline)");
+                TestConfig(r);
+                r.Cmd("sv_cheats 1; bot_kick; bot_quota 0; mp_freezetime 0; sv_infinite_ammo 1; mp_respawn_on_death_t 1; mp_respawn_on_death_ct 1");
+                r.Cmd("mp_warmup_pausetimer 1; mp_warmup_start");
+                Diag::Reset();
+                return Wait;
+            }
+            return r.StepMs() > (DWORD)(r.ParamF("setupwait", 5.f) * 1000.f) ? Next : Wait;   // the warmup restart respawns us
+        }, 20000 });
+        // 1 the AK out, ready, aimed at the floor
+        r.steps.push_back({ "ak", [st](Run& r) -> Res {
+            if (r.First()) st->gave = 0;
+            Res x = SelectWeapon(r, "weapon_ak47", 7, st->gave);
+            if (x != Next) return x;
+            r.Cmd("setang 89 0 0");
+            return Next;
+        }, 8000 });
+        r.steps.push_back({ "ak settle", [](Run& r) -> Res {
+            int rd = ReadyIn(r);
+            if (r.StepMs() < 1500 || (rd > 0 && rd < 1000)) return Wait;
+            Diag::ProbeArm();
+            return Next;
+        }, 6000 });
+        r.steps.push_back(result("control", "fired", [](bool fired, int) { return fired; }));
+        // deploy: the probe on the tick after the Deagle became the active weapon
+        r.steps.push_back({ "deploy", [st](Run& r) -> Res {
+            if (r.First()) st->gave = 0;
+            Res x = SelectWeapon(r, "weapon_deagle", 1, st->gave);
+            if (x != Next) return x;
+            Diag::ProbeArm();
+            return Next;
+        }, 8000 });
+        r.steps.push_back(result("deploy", "deploy", [](bool fired, int why) { return !fired && why == Diag::NfDeploy; }));
+        // reload: the clip tapped empty (infinite reserve), the probe at clip 0
+        r.steps.push_back({ "empty clip", [st](Run& r) -> Res {
+            if (r.First()) { r.Cmd("sv_infinite_ammo 2"); st->taps = 0; st->lastTap = -100; st->phase = -1; return Wait; }
+            if (r.StepMs() < 1500) return Wait;                      // deploy over
+            uintptr_t w = r.ctx ? r.ctx->weapon : 0;
+            int clip = (w && Ragebot::m_iClip1) ? Read<int32_t>(w + Ragebot::m_iClip1) : -1;
+            if (clip < 0) return r.Failf("m_iClip1 unreadable: the reload case can't run");
+            int d = r.tick - st->lastTap;
+            if (clip == 0 || st->phase >= 0) {
+                // empty: let go, wait out the test keys' release window (16 ticks), then the probe
+                if (st->phase < 0) { Hold(0); st->phase = r.tick; r.Out("  clip empty after %d taps", st->taps); }
+                if (r.tick - st->phase < 20) return Wait;
+                if (clip != 0) { r.AddCheck(false, "reload: the clip was refilled within 20 ticks (reload too fast to probe)"); return Next; }
+                Diag::ProbeArm();
+                return Next;
+            }
+            // a tap every 20 ticks (the Deagle is semi-auto and cycles in ~15: hold 2 ticks, let go)
+            if (d >= 20) { Hold(UserCmd::IN_ATTACK); st->lastTap = r.tick; ++st->taps; }
+            else if (d == 2) Hold(0);
+            return Wait;
+        }, 15000 });
+        r.steps.push_back(result("reload", "reload", [](bool fired, int why) { return !fired && why == Diag::NfReload; }));
+        // freeze: a real round with a freeze time, the probe inside it
+        r.steps.push_back({ "freeze", [st](Run& r) -> Res {
+            if (!r.ParamI("freeze", 1)) { r.Out("  freeze case skipped (freeze=0)"); return Next; }
+            if (r.First()) { r.Cmd("sv_infinite_ammo 1; mp_warmup_end; mp_freezetime 4; mp_restartgame 1"); st->sawFreeze = false; return Wait; }
+            Tests::RoundState rs = Tests::ReadRound(r.client);
+            if (!rs.ok) { if (r.StepMs() > 8000) return r.Failf("round state (C_CSGameRules) unreadable: the freeze case can't run"); return Wait; }
+            if (rs.freeze && r.local && IsAlive(r.local)) {
+                if (!st->sawFreeze) { st->sawFreeze = true; st->phase = r.tick; }
+                if (r.tick - st->phase >= 16) { Diag::ProbeArm(); st->taps = -1; return Next; }   // a quarter second in: the spawn settled (taps -1: armed)
+                return Wait;
+            }
+            if (r.StepMs() > 9000) { r.AddCheck(false, "freeze: no freeze time seen within 9 s of mp_restartgame (m_bFreezePeriod never set)"); return Next; }
+            return Wait;
+        }, 12000 });
+        r.steps.push_back({ "freeze result", [st](Run& r) -> Res {
+            if (!r.ParamI("freeze", 1) || st->taps != -1) return Next;   // skipped, or no freeze time seen (failed above)
+            bool fired = false; int why = 0; std::string detail;
+            if (!Diag::ProbeResult(r.tick, fired, why, detail)) return Wait;
+            const char* got = fired ? "fired" : Diag::kNoFireNames[why];
+            r.Out("  freeze probe: %s (%s)", got, detail.c_str());
+            r.AddCheck(!fired && why == Diag::NfFreeze, "freeze: the probe press is labelled %s (want freeze)", got);
+            return Next;
+        }, 3000 });
+        r.steps.push_back({ "back to warmup", [](Run& r) -> Res {
+            if (!r.ParamI("freeze", 1)) return Next;
+            if (r.First()) { r.Cmd("mp_freezetime 0; mp_warmup_pausetimer 1; mp_warmup_start"); return Wait; }
+            return r.StepMs() > 5000 && r.local && IsAlive(r.local) ? Next : Wait;
+        }, 20000 });
+        // attack_gate: the step pool hidden and the allocator off
+        r.steps.push_back({ "gate", [](Run& r) -> Res {
+            if (!r.ParamI("gate", 1)) { r.Out("  gate case skipped (gate=0)"); return Next; }
+            if (r.First()) { UserCmd::g_dbgNoSpares = true; UserCmd::g_dbgNoAlloc = true; r.Cmd("setang 89 0 0"); return Wait; }
+            if (r.StepMs() < 1500 || ReadyIn(r) > 0) return Wait;
+            Diag::ProbeArm();
+            return Next;
+        }, 6000 });
+        r.steps.push_back({ "gate result", [](Run& r) -> Res {
+            if (!r.ParamI("gate", 1)) return Next;
+            bool fired = false; int why = 0; std::string detail;
+            if (!Diag::ProbeResult(r.tick, fired, why, detail)) return Wait;
+            UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false;
+            const char* got = fired ? "fired" : Diag::kNoFireNames[why];
+            r.Out("  gate probe (no spares, no allocator): %s (%s)", got, detail.c_str());
+            r.AddCheck(fired || why == Diag::NfGate || why == Diag::NfCancelled,
+                       "gate: the probe press with no step objects is labelled %s (want fired, attack_gate or cancelled)", got);
+            return Next;
+        }, 3000 });
+    }
+
+    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, diag, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
@@ -2287,6 +2444,7 @@ namespace Tests {
         if (r.scenario == "rage_settings"){ BuildSettings(r); return true; }
         if (r.scenario == "stop_phys")  { BuildStopPhys(r); return true; }
         if (r.scenario == "steps")      { BuildSteps(r); return true; }
+        if (r.scenario == "diag")       { BuildDiag(r); return true; }
         if (r.scenario == "smoke")      { BuildSmoke(r); return true; }
         if (r.scenario == "bhop")       { BuildBhop(r); return true; }
         if (r.scenario == "antiaim")    { BuildAntiAim(r); return true; }
