@@ -118,12 +118,21 @@ namespace AntiAim {
     // Sends (pitchOut, real yaw + yawOut): angles, mouse deltas stripped (they would leak
     // the real angles), movement rotated back to the real yaw. False if the command has no
     // angles or the movement fix faulted (nothing recorded as sent then).
-    inline bool Apply(TickContext& ctx, float pitchOut, float yawOut) {
+    //
+    // yawOutNext: the offset the next tick will send (jitter flips, spin steps). The button
+    // state is mapped for it (UserCmd FixMovement nextSentYaw): the server starts the next
+    // tick on this command's keys, so they must already be that tick's keys. Before, every
+    // jitter flip needed two key steps at when = 0 (W at +-90: release L, press R) and with
+    // W held and no mouse the command had one spare step object, so the keys alternated
+    // "none, R, none, R" and the player walked on every other tick (antiaim jitter180:
+    // 79.6 units vs 115.4 with anti-aim off). Backward and spin 45 change at most one key a
+    // tick, so they fitted.
+    inline bool Apply(TickContext& ctx, float pitchOut, float yawOut, float yawOutNext) {
         Vector3 real;
         if (!ctx.cmd.ViewAngles(real)) return false;
         float yaw = Normalize(real.y + yawOut);
         if (!ctx.cmd.SetViewAngles(pitchOut, yaw, UserCmd::ViewStrip)) return false;   // NaN pitch = keep real pitch
-        if (!ctx.cmd.FixMovement(real.y, yaw)) return false;
+        if (!ctx.cmd.FixMovement(real.y, yaw, Normalize(real.y + yawOutNext))) return false;
         g_sentPitch = std::isfinite(pitchOut) ? pitchOut : real.x;
         g_sentYaw   = yaw;
         SaveFake(real.x, real.y, g_sentPitch, g_sentYaw);
@@ -162,24 +171,29 @@ namespace AntiAim {
         int  tick    = ctx.tick;
         bool newTick = tick != s_tick;
         s_tick = tick;
-        float yawOff = 0.f;
+        // yawNext: the offset the next tick will send (same real yaw assumed), for the keys
+        // the server starts that tick on (Apply)
+        float yawOff = 0.f, yawNext = 0.f;
         switch (g_cfg.aa_yaw) {
             case YawBackward:
-                yawOff = 180.f + g_cfg.aa_yaw_offset;
+                yawOff = yawNext = 180.f + g_cfg.aa_yaw_offset;
                 break;
-            case YawJitter:
+            case YawJitter: {
                 if (newTick) s_flip = !s_flip;
-                yawOff = 180.f + g_cfg.aa_yaw_offset + (s_flip ? g_cfg.aa_jitter : -g_cfg.aa_jitter) * 0.5f;
+                float half = g_cfg.aa_jitter * 0.5f;
+                yawOff  = 180.f + g_cfg.aa_yaw_offset + (s_flip ? half : -half);
+                yawNext = 180.f + g_cfg.aa_yaw_offset + (s_flip ? -half : half);
                 break;
+            }
             case YawSpin:
                 if (newTick) s_spin = Normalize(s_spin + g_cfg.aa_spin_speed);
-                yawOff = s_spin;
+                yawOff  = s_spin;
+                yawNext = Normalize(s_spin + g_cfg.aa_spin_speed);
                 break;
             default:
-                yawOff = 0.f;
                 break;
         }
 
-        g_active = Apply(ctx, pitch, yawOff);
+        g_active = Apply(ctx, pitch, yawOff, yawNext);
     }
 }
