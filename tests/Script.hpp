@@ -817,7 +817,8 @@ namespace Tests { namespace Script {
         else if (m == "hitrate") v = HitRate(x);
         else if (m == "headrate") v = x.hits > x.killed ? 100.0 * x.head / (x.hits - x.killed) : 0.0;
         else if (m == "latency_max") v = x.latMax;
-        else if (m == "latency_min") v = x.latMin >= 0 ? x.latMin : kNoSamples;   // no hit: unavailable (T44 B4)  else if (m == "air_presses") v = x.air;
+        else if (m == "latency_min") v = x.latMin >= 0 ? x.latMin : kNoSamples;   // no hit: unavailable (T44 B4)
+        else if (m == "air_presses") v = x.air;
         else if (m == "speed_at_press_max") v = x.spMax;
         else if (m == "speed_at_press_avg") v = x.spN ? x.spSum / x.spN : 0.0;
         else if (m == "shot_speed_max") v = x.afterMax;
