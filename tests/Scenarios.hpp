@@ -632,6 +632,27 @@ namespace Tests {
         std::vector<int> runs;   // grounded ticks before each takeoff after the first
     };
 
+    // A command's jump steps and button state, for the bhop trace.
+    inline void JumpSteps(uintptr_t c, char* out, size_t sz) {
+        out[0] = 0;
+        if (!c) return;
+        __try {
+            CBaseUserCmdPB* base = UserCmd::Raw::Base(c);
+            if (!base) return;
+            auto& f = base->subtick_moves;
+            int n = f.current_size, alloc = f.rep ? f.rep->allocated_size : 0;
+            if (n < 0 || n > UserCmd::kMaxSteps || (n > 0 && !f.rep)) return;
+            int w = snprintf(out, sz, "value %d changed %d, %d live / %d objects:", (int)((*UserCmd::Raw::Value(c) >> 1) & 1),
+                             (int)((*UserCmd::Raw::Changed(c) >> 1) & 1), n, alloc);
+            for (int i = 0; i < n && w > 0 && (size_t)w < sz; ++i) {
+                const CSubtickMoveStep* st = f.rep->elements[i];
+                if (!st) continue;
+                if (st->button == UserCmd::IN_JUMP) w += snprintf(out + w, sz - w, " %s@%.2f", st->pressed ? "P" : "R", st->when);
+                else w += snprintf(out + w, sz - w, " [b%llx@%.2f]", (unsigned long long)st->button, st->when);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+
     inline void BuildBhop(Run& r) {
         auto st = std::make_shared<BhopState>();
         float secs = r.ParamF("secs", 4.f);
@@ -684,6 +705,17 @@ namespace Tests {
                 st->t0 = GetTickCount64(); st->have = false; st->takeoffs = 0; st->grounded = 0; st->runs.clear();
             }
             track(r);
+            if (r.ParamI("trace", 0)) {
+                // per tick near the ground: the last tick's final command (jump steps, button state)
+                static uintptr_t s_prev = 0;
+                Vector3 v = Velocity(r.local);
+                float land = Movement::PredictLandFrac(r.local, Movement::kLandHorizon);
+                char js[160]; JumpSteps(s_prev, js, sizeof(js));
+                if (Grounded(r.local) || land >= 0.f || Movement::g_press)
+                    r.Out("  tr t%d grounded %d vz %.1f land %.2f mode %d when %.2f | last cmd: %s", r.tick, Grounded(r.local) ? 1 : 0, v.z,
+                          land, Movement::g_mode, Movement::g_when, js);
+                s_prev = r.ctx ? r.ctx->cmd.C() : 0;
+            }
             if (GetTickCount64() - st->t0 < (ULONGLONG)(secs * 1000.f)) return Wait;
             Hold(0);
             Movement::g_testHold = false;
@@ -811,6 +843,7 @@ namespace Tests {
                 st->t0 = GetTickCount64();
                 st->ticks = st->aaTicks = 0; st->minDiff = 999.f; st->maxDiff = 0.f;
                 Hold(UserCmd::IN_FORWARD, true, 1.f, 0.f);
+                KsReset();
                 return Wait;
             }
             ++st->ticks;
@@ -831,6 +864,7 @@ namespace Tests {
             st->res.push_back(res);
             r.Out("%-10s walked %6.1f units, direction off by %5.1f deg, sent yaw - view %5.1f..%5.1f deg (%d/%d ticks with anti-aim), camera moved %.2f deg",
                   c.name, res.dist, res.dirErr, res.minDiff, res.maxDiff, res.aaTicks, res.ticks, res.camMove);
+            if (res.dist < 20.f) { char ks[256]; KsLine(ks, sizeof(ks)); r.Out("%-10s did not walk: %s", c.name, ks); }
             return Next;
         }, 3000 });
         // 3 stop: anti-aim off once the keys are let go (SyncKeys puts the real keys back)
@@ -983,12 +1017,15 @@ namespace Tests {
         }, 5000 });
         // 3 accelerate: A held to full speed, then the case's stop
         r.steps.push_back({ "accelerate", [st](Run& r) -> Res {
-            if (r.First()) { Hold(UserCmd::IN_MOVELEFT, true, 0.f, 1.f); return Wait; }
+            if (r.First()) { Hold(UserCmd::IN_MOVELEFT, true, 0.f, 1.f); KsReset(); return Wait; }
             float sp = Speed2D(Velocity(r.local));
             // full speed: within 1 % of the max (or 95 % after 0.9 s)
             bool full = sp >= 0.99f * st->vmax || (r.StepMs() > 900 && sp >= 0.95f * st->vmax);
             if (r.StepMs() < 450 || !full || !Grounded(r.local)) {
-                if (r.StepMs() > 1500) return r.Failf("did not reach full speed: %.1f of %.0f u/s (grounded %d)", sp, st->vmax, Grounded(r.local));
+                if (r.StepMs() > 1500) {
+                    char ks[256]; KsLine(ks, sizeof(ks));
+                    return r.Failf("did not reach full speed: %.1f of %.0f u/s (grounded %d; %s)", sp, st->vmax, Grounded(r.local), ks);
+                }
                 return Wait;
             }
             st->pre = sp; st->sp.clear(); st->sp.push_back(sp); st->air = 0;

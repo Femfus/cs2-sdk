@@ -56,6 +56,7 @@ namespace UserCmd {
         StepDedupe  = 1,   // a step with the same button and direction is there already: done
         StepFront   = 2,   // insert at the front instead of after the steps with when <= `when`
         StepOntoFree = 4,  // no spare object: put the button onto a step that has none (see AddStep)
+        StepRetime  = 8,   // with StepOntoFree: that step moves to `when` (kept in time order)
     };
 
     // Both components within 0.01 deg. Copies are exact (measured), so a small tolerance
@@ -89,6 +90,11 @@ namespace UserCmd {
         uint32_t baseBits = 0;
         int64_t heldKeys = -1;
     };
+
+    // Test-only (tests/Tests.hpp DbgSet "dbg.no_spares"): act as if the commands had no spare
+    // step objects behind their live steps, the state in which a key change has no object
+    // for its step (seen in the tests after long unfocused runs).
+    inline bool g_dbgNoSpares = false;
 
     // ---- raw helpers: no SEH, only call them from inside a __try ----
     namespace Raw {
@@ -143,7 +149,8 @@ namespace UserCmd {
         // a tick has one, but the game's later calls on the same command take it back for
         // their own mouse step, and the press was lost (the last call is what gets sent).
         // Then the button goes onto a step that has no button yet (a mouse step), at that
-        // step's time; its view deltas stay (the aimed path strips them anyway).
+        // step's time; its view deltas stay (the aimed path strips them anyway). StepRetime:
+        // at `when` instead (Cmd::SetHeld: a key held from the start of the tick).
         // False if no step could be added: the button bits alone then act one tick later.
         inline bool AddStep(CBaseUserCmdPB* base, uint64_t button, bool pressed, float when, int flags) {
             auto& f = base->subtick_moves;
@@ -151,7 +158,7 @@ namespace UserCmd {
             int n = f.current_size;
             if (!rep || n < 0 || n > kMaxSteps) return false;
             if ((flags & StepDedupe) && HasStep(base, button, pressed)) return true;   // the game's own, or an earlier call's
-            if (n >= rep->allocated_size || n >= f.total_size) {
+            if (g_dbgNoSpares || n >= rep->allocated_size || n >= f.total_size) {
                 if (!(flags & StepOntoFree)) return false;
                 for (int i = 0; i < n; ++i) {
                     CSubtickMoveStep* m = rep->elements[i];
@@ -159,6 +166,13 @@ namespace UserCmd {
                     m->has_bits |= CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED | CSUBTICKMOVESTEP_BITS_WHEN;
                     m->button  = button;
                     m->pressed = pressed;
+                    if (flags & StepRetime) {
+                        m->when = when;
+                        int pos = i;
+                        for (; pos > 0 && rep->elements[pos - 1] && rep->elements[pos - 1]->when > when; --pos)
+                            rep->elements[pos] = rep->elements[pos - 1];
+                        rep->elements[pos] = m;
+                    }
                     return true;
                 }
                 return false;
@@ -308,7 +322,7 @@ namespace UserCmd {
             int alloc = rep ? rep->allocated_size : 0;
             if (alloc > f.total_size) alloc = f.total_size;
             if (alloc > kMaxSteps) alloc = kMaxSteps;
-            if (alloc < n) alloc = n;
+            if (alloc < n || g_dbgNoSpares) alloc = n;
 
             // (the spare objects only exist up to the most steps a command has had so far, and
             // a jitter flip needs up to four key changes, so every reusable object counts)
@@ -864,6 +878,18 @@ namespace UserCmd {
         // else the changed bit cleared. For commands the game built without the key (the
         // tests drive an unfocused game; later Lua). Only valid before anything else edited
         // value / changed on this command (the last sent buttons are read back from them).
+        //
+        // The step falls back onto a button-less step (StepOntoFree: the game's mouse step,
+        // moved to when = 0, StepRetime, so the key counts from the start of the tick like a
+        // spare's step would) when the command has no spare object. The game allocates objects
+        // for the keys it writes itself, but not for ours. Seen in the tests after a long session:
+        // held keys moved nothing for over a minute while anti-aim's walked, the signature of
+        // commands whose only object is a live mouse step (reproduced with the tests' switch
+        // dbg.no_spares). The press got no step; the server only changes movement keys at
+        // steps (the button state alone moved the player 0-1 units in 0.7 s), and SyncKeys
+        // then took the key back out of the button state each tick as nothing had pressed it:
+        // antiaim "off" walked 0.0 units, stop_phys never got up to speed. (Anti-aim walked:
+        // its ViewStrip empties the mouse step, which its key remap then reuses.)
         bool SetHeld(uint64_t button, bool held) {
             if (!cmd) return false;
             __try {
@@ -875,7 +901,7 @@ namespace UserCmd {
                 if (held) *Raw::Value(c) |= button; else *Raw::Value(c) &= ~button;
                 if (was == held) { *Raw::Changed(c) &= ~button; return true; }
                 *Raw::Changed(c) |= button;
-                Raw::AddStep(base, button, held, 0.f, StepDedupe);
+                Raw::AddStep(base, button, held, 0.f, StepDedupe | StepOntoFree | StepRetime);
                 return true;
             } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }

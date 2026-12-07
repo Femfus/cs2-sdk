@@ -210,11 +210,13 @@ namespace Tests {
     // Test-only switches that are not config fields, as "dbg.<name>" (set / cfg.dbg.<name>=):
     //   dbg.hc_verify 0|1    Ragebot::g_hcVerify: the 2D hit chance against the 3D one on every call
     //   dbg.press_ratio 0|1  Ragebot::g_pressAtRatio: the press step at the ready ratio (1) or at 0
+    //   dbg.no_spares 0|1    UserCmd::g_dbgNoSpares: no spare step objects (a key change gets no step)
     // Only g_cfg itself sets them (a validating copy doesn't); Finish puts them back.
     inline bool DbgSet(bool apply, const char* name, const char* value, std::string& err) {
         bool* knob = !strcmp(name, "dbg.hc_verify") ? &Ragebot::g_hcVerify
-                   : !strcmp(name, "dbg.press_ratio") ? &Ragebot::g_pressAtRatio : nullptr;
-        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio)"; return false; }
+                   : !strcmp(name, "dbg.press_ratio") ? &Ragebot::g_pressAtRatio
+                   : !strcmp(name, "dbg.no_spares") ? &UserCmd::g_dbgNoSpares : nullptr;
+        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio, dbg.no_spares)"; return false; }
         if (strcmp(value, "0") && strcmp(value, "1")) { err = std::string("bad value \"") + value + "\" for " + name + " (0 / 1)"; return false; }
         if (apply) {
             *knob = value[0] == '1';
@@ -222,7 +224,7 @@ namespace Tests {
         }
         return true;
     }
-    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; }
+    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; UserCmd::g_dbgNoSpares = false; }
 
     inline bool CfgSet(Config& c, const char* name, const char* value, std::string& err) {
         if (!strncmp(name, "dbg.", 4)) return DbgSet(&c == &g_cfg, name, value, err);
@@ -360,6 +362,8 @@ namespace Tests {
     // thread only): sent by the next game tick, before any new run starts. Under g_runLock.
     inline std::vector<std::string> g_pendingCmds;
     inline volatile bool g_active = false;   // a run is going (read by the hooks)
+    inline volatile bool g_waiting = false;  // a request waits for a map load (MapWaitFrame, render thread)
+    constexpr ULONGLONG kSpawnWaitMs = 20000; // after that load: in the map this long without a live pawn, start anyway
     inline volatile bool g_eject  = false;   // "eject" requested through run.txt
     inline volatile bool g_shutdown = false; // unloading: no new runs (Shutdown)
     inline const char* volatile g_abortWhy = nullptr;   // abort the run at the next game tick (Shutdown)
@@ -651,6 +655,42 @@ namespace Tests {
         __try { value = *UserCmd::Raw::Value(c); changed = *UserCmd::Raw::Changed(c); return true; }
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
+    // Step objects of each tick's final command (read at the next tick, FixChecks), for the
+    // movement scenarios: when held keys do not move the player, whether the commands had an
+    // object for the key steps. Game thread only; KsReset / KsLine around a walk.
+    struct KeyStepStats {
+        int ticks = 0, keyStep = 0, noSpare = 0, mouse = 0, valueKeys = 0, liveMax = 0, objsMin = 1 << 30;
+    };
+    inline KeyStepStats g_ks;
+    inline void KsReset() { g_ks = KeyStepStats{}; }
+    inline void KsLine(char* out, size_t sz) {
+        const KeyStepStats& k = g_ks;
+        snprintf(out, sz, "cmd steps over %d ticks: movement key step %d, button state with movement keys %d, no spare object %d, live mouse step %d, live <= %d, objects >= %d",
+                 k.ticks, k.keyStep, k.valueKeys, k.noSpare, k.mouse, k.liveMax, k.ticks ? k.objsMin : 0);
+    }
+    inline void KsCount(uintptr_t c) {
+        __try {
+            CBaseUserCmdPB* base = UserCmd::Raw::Base(c);
+            if (!base) return;
+            auto& f = base->subtick_moves;
+            int n = f.current_size, alloc = f.rep ? f.rep->allocated_size : 0;
+            if (n < 0 || n > UserCmd::kMaxSteps || alloc < 0 || alloc > UserCmd::kMaxSteps || (n > 0 && !f.rep)) return;
+            bool key = false, mouse = false;
+            for (int i = 0; i < n; ++i) {
+                const CSubtickMoveStep* st = f.rep->elements[i];
+                if (!st) continue;
+                if (UserCmd::Raw::IsKeyStep(st)) key = true;
+                if (st->has_bits & (CSUBTICKMOVESTEP_BITS_PITCH_DELTA | CSUBTICKMOVESTEP_BITS_YAW_DELTA)) mouse = true;
+            }
+            ++g_ks.ticks;
+            if (key) ++g_ks.keyStep;
+            if (mouse) ++g_ks.mouse;
+            if (alloc <= n) ++g_ks.noSpare;
+            if (*UserCmd::Raw::Value(c) & UserCmd::kMoveKeys) ++g_ks.valueKeys;
+            if (n > g_ks.liveMax) g_ks.liveMax = n;
+            if ((alloc > n ? alloc : n) < g_ks.objsMin) g_ks.objsMin = alloc > n ? alloc : n;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
     inline void FixChecks(TickContext& ctx) {
         if (!ctx.cmd.Ok()) return;
         uintptr_t c = ctx.cmd.C();
@@ -663,6 +703,7 @@ namespace Tests {
         if (ctx.tick < 0 || ctx.tick == g_simTick) return;
         // a new tick: the last tick's command is final now
         uint64_t v = 0, ch = 0;
+        if (g_simCmd && g_simTick >= 0) KsCount(g_simCmd);
         if (g_simCmd && g_simTick >= 0 && ReadButtons(g_simCmd, v, ch)) {
             constexpr uint64_t kMask = UserCmd::IN_ATTACK | (1ull << 16);   // IN_SPEED
             g_simHeld = (g_simHeld & ~ch) | (v & ch);
@@ -685,9 +726,30 @@ namespace Tests {
         g_simCmd = c; g_simTick = ctx.tick; g_simAlive = alive;
     }
 
+    // dbg.no_spares: the command's first spare object becomes a live mouse step (angle deltas
+    // 0 at when 0.5, as the game writes one for mouse input), and UserCmd::g_dbgNoSpares hides
+    // the others: the state the tests met after a long session (antiaim "off" walked 0.0
+    // units, stop_phys never got up to speed), where a key step only fits onto that step.
+    inline void DbgMouseStep(uintptr_t c) {
+        __try {
+            CBaseUserCmdPB* base = UserCmd::Raw::Base(c);
+            if (!base) return;
+            auto& f = base->subtick_moves;
+            int n = f.current_size;
+            if (!f.rep || n < 0 || n >= f.rep->allocated_size || n >= f.total_size || n >= UserCmd::kMaxSteps) return;
+            for (int i = 0; i < n; ++i)
+                if (f.rep->elements[i] && UserCmd::Raw::AngleOnly(f.rep->elements[i])) return;   // has one
+            CSubtickMoveStep* st = f.rep->elements[n];
+            if (!st) return;
+            UserCmd::Raw::SetAngleStep(st, 0.5f);
+            f.current_size = n + 1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+
     // hkCreateMove, right after the context is built, before any feature: the held keys.
     inline void PreCmd(TickContext& ctx) {
         FixChecks(ctx);
+        if (UserCmd::g_dbgNoSpares && ctx.cmd.Ok()) { ctx.cmd.Touch(); DbgMouseStep(ctx.cmd.C()); }
         if (g_active) {                                   // "pin.<field>=" held every tick
             AcquireSRWLockExclusive(&g_runLock);
             if (g_run) { std::string e; ApplyCfgParams(*g_run, "pin.", e); }
@@ -783,9 +845,20 @@ namespace Tests {
         // A new run starts only in a map (GameState InMap: in game, local controller, ticking);
         // until then it stays in g_request and OnFrame loads a map for it. "abort", and any
         // request while a run is going (ignored below), are taken at once.
+        // After a map load for the request (g_waiting) the state turns InMap while the local
+        // player is still joining / spawning (measured: "rage" from the main menu failed with
+        // "no live local player" 3.8 s after de_nuke loaded): the run waits for a live pawn too,
+        // up to kSpawnWaitMs in the map, then starts anyway (the scenario says what is missing).
+        static ULONGLONG s_inMapSince = 0;
+        bool inMap = GameState::IsInMap();
+        ULONGLONG nowMs = GetTickCount64();
+        if (!inMap) s_inMapSince = 0;
+        else if (!s_inMapSince) s_inMapSince = nowMs;
+        bool spawned = local && ctx.alive;
+        bool ready = inMap && (!g_waiting || spawned || nowMs - s_inMapSince > kSpawnWaitMs);
         std::string req;
         AcquireSRWLockExclusive(&g_reqLock);
-        if (g_request == "abort" || g_run || GameState::IsInMap()) req.swap(g_request);
+        if (g_request == "abort" || g_run || ready) req.swap(g_request);
         ReleaseSRWLockExclusive(&g_reqLock);
         if (!req.empty()) {
             if (req == "abort") { if (g_run) Finish(true, "abort requested", true); }
@@ -860,7 +933,6 @@ namespace Tests {
         bool        readyLogged = false;
     };
     inline MapWait g_wait;                        // render thread only
-    inline volatile bool g_waiting = false;
     constexpr ULONGLONG kMapWaitMs = 120000;
     // "Loading" without CreateMove ticks and the signon unchanged this long counts as stuck:
     // "map" is sent anyway. Fully signed on (6) but not in game: 15 s; still signing on (a
@@ -968,7 +1040,7 @@ namespace Tests {
         if (st == GameState::InMap) {
             if (!g_wait.readyLogged) {
                 g_wait.readyLogged = true;
-                Log::Info("[test] waiting for map: %s after %.1f s, starting \"%s\" with the next tick", gs, el / 1000.0, g_wait.line.c_str());
+                Log::Info("[test] waiting for map: %s after %.1f s, starting \"%s\" once the local player is alive (up to %llu s)", gs, el / 1000.0, g_wait.line.c_str(), (unsigned long long)(kSpawnWaitMs / 1000));
             }
             return;
         }

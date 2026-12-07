@@ -86,6 +86,8 @@ it goes down or up: `UserCmd::Cmd::SetHeld`).
 - A run whose game ticks stop (main menu, a failed map load) is aborted after 30 s, or
   after the current step's own timeout + 5 s if that is longer (`map` / `spot` allow 90 s
   for a map load). Its cleanup lines go out with the next game tick.
+- A request that waited for a map load starts once the local player is alive in it (up to
+  20 s after the map loaded; then it starts anyway and the scenario says what is missing).
 - Every run starts from the SDK defaults (`Config{}`), not from the player's settings: the
   whole config is saved at the start, reset to the defaults, then the scenario (`TestConfig`,
   its steps, a script's `set`) and the request's `cfg.` / `pin.` keys go on top. The saved
@@ -153,7 +155,7 @@ step); other scenarios get the step / progress / checks part only. Drawing is in
 | Name | Time | What it does |
 |---|---|---|
 | `smoke` | < 1 s | Console commands work (`setang` moves the view), the aim punch, the server hit counter and the engine trace resolve |
-| `bhop` | ~7 s | Jump held through the command: once with bhop off, 4 s with bhop on; jumps and grounded ticks per landing |
+| `bhop` | ~7 s | Jump held through the command: once with bhop off, 4 s with bhop on; jumps and grounded ticks per landing. `trace=1`: one line per tick near the ground (bhop mode, the last command's jump steps and button state) |
 | `antiaim` | ~8 s | W held through the command for 0.7 s with anti-aim off / Backward / Jitter 180 / Spin 45: walk distance and direction, sent yaw, camera |
 | `rage_quick` | ~4 s | `rage` with the AK at 800 units, 15 shots |
 | `rage` | ~37 s | The ragebot against one standing bot; cases below |
@@ -394,7 +396,10 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
 - `pin.<field>=<value>`: the same, and put back before every tick, so no step can change it.
 - Test-only switches, not config fields (also with `set` in a script): `dbg.hc_verify 0|1`
   (the ragebot's 2D hit chance against the 3D one on every call: `hc_eq_max`), `dbg.press_ratio
-  0|1` (the press step at the weapon's ready ratio, default, or always at 0). Back to the
+  0|1` (the press step at the weapon's ready ratio, default, or always at 0), `dbg.no_spares 0|1`
+  (act as if the commands had no spare step objects, and put a mouse step into each one: the
+  state in which held keys did nothing; `antiaim` / `stop_phys` print the key-step counts when
+  they did not walk). Back to the
   defaults when the run ends.
 - `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
   at once, with or without a run. Without a run it changes the player's own config (it
