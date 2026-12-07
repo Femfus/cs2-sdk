@@ -409,6 +409,53 @@ deg, spin >= 30). Measured 2026-12-04, the same before and after the O3 rework: 
 off / Backward / Jitter 180 115.4 units, Spin 45 106.1 (0.4 deg off); scoped AWP on the
 `rage` spot 37.3 / 37.3 / 37.3 / ~28 units (Spin walks a little less, before and after).
 
+## Ragebot / anti-aim checks (T40)
+
+C++ scenarios in `tests/ScenariosRage2.hpp` and two scripts. Every limit has its reason; limits marked
+**provisional** were set without a game run (written while the game was in use) and the first in-game
+run settles them (measured value into the comment, the limit kept or moved with a reason).
+
+```
+python tests/run.py rage_pick rage_geo rage_lat rage_safe aa_server
+python tests/run.py scripts/aw_acc.txt scripts/rage_aa_lag.txt
+python tests/run.py rage_safe ffa=1          # + the FFA case (needs the hvhfix branch, below)
+```
+
+**Watch** (every case of `rage_pick`, `rage_geo` and `rage_safe`): on every tick the ragebot decided
+and on every press:
+
+- aimed point (`Ragebot::g_aimPoint`) inside a capsule of the chosen hitbox: distance to the capsule
+  axis - radius <= 0.02 u. The line along the sent angles + the punch through that capsule <= 0.05 u
+  (rcs on). With multipoint on, every point `BuildPoints` makes for the target that tick inside its
+  capsule (<= 0.02 u). Not provisional: the same capsule cache (`Skeleton::HitboxPointsAt` at
+  `Ragebot::g_tick`), points built at r <= radius x scale; the limits are float round-off bounds.
+- presses: never two in one tick, never on adjacent ticks (`g_pressPrev`), never with the weapon not
+  ready (`ShotInfo::ready > 0`); never at a dead / dormant target; never at a point the eye can't see
+  (re-traced with `Visibility::PointVisible`) and never a wall shot with autowall off; never outside
+  `rage_fov` (head bone, as `Candidates`); never at a team mate (unless the case expects FFA). All 0.
+
+| Scenario | Cases | Checks (limit, reason) |
+|---|---|---|
+| `rage_pick` (check 1) | `fov_line`, `fov_side`, `fov_hidden`, `dist`, `health`, `cycle` | three enemy bots: L on the line at 900, B at `bdist` (450) 48 to the side, H on a spot hidden from the eye closer than B (traced search; none found: H stands at 1,400 in the open and the exposure checks are skipped). `fov_line` puts 6 hits on L, `fov_side` (the view on B) 3 on B: FOV picks L, distance B (H closer but hidden), health L. Every tick after 8 (the visibility state settling, provisional): the chosen bot = the lowest score among the live enemies inside the FOV whose selected centres are visible (ties within 1e-3), and visible; H never chosen in `dist` / `fov_hidden` (the view on H); a target on >= half the ticks; `cycle`: consecutive presses change target every time (>= 4 transitions), never H |
+| `rage_geo` (check 3) | `geo_head`, `geo_all_mp` (all hitboxes, scale 100), `geo_body_mp50`, `geo_rcs_off`, `geo_ssg` (scale 90, hc 60) | the Watch; a decision on >= half the ticks; multipoint points / aim lines were checked (> 0). Damage x0.01 |
+| `rage_lat` (check 4) | `lat_ak`, `lat_deagle` (5 engagements), `lat_ssg`, `lat_awp` (3) | per engagement the ragebot goes on with the weapon ready (nospread, hc 0): on -> found <= 2 ticks (provisional: first decision on that tick or the next, one bot fits the 6-trace budget); found -> press <= 1 (rifle / pistol, provisional) / <= 8 (scoped snipers, provisional: scope 1 tick, the SSG's hc-60 press measured 6-7 after it); press -> hit <= 3 (measured 1 offline); hits >= K - 1 (nospread 98-100 % measured); every press pressed and fired. `k=N` engagements |
+| `rage_safe` (checks 5, 6) | `fov_out`, `fov_edge`, `hidden`, `kill`, `mate_fov`, `mate_dist`, `ffa` (with `ffa=1`) | `fov_out`: FOV 10, bot 30 deg off: no target, no press; `fov_edge`: FOV 20, bot 12 deg off: presses, all inside; `hidden`: the bot on a traced hidden spot, autowall off: no target, no press; `kill`: damage x1 until 3 kills (>= 2 seen), the Watch's dead-target count 0; `mate_fov` / `mate_dist`: a team-mate bot at 300 (40 to the side) with the view on it (FOV and distance would both take it): never aimed / pressed, the enemy behind still shot; `ffa`: `mp_teammates_are_enemies 1` (put back to 0): >= 1 press at the mate |
+| `aa_server` (checks 7, 8, 9) | `off`, `back`, `jit` (90), `spin` (20 a tick), `back_lag`, `jit_lag`, `spin_lag` | a bot copies our commands (`bot_mimic 1`; a probe first: a 90 deg setang turn must reach its yaw within 1.5 s). Its networked `m_angEyeAngles` vs the angles we sent, per tick at the best delay (0-31 ticks): within 2 deg on >= 90 % of 192 ticks (>= 80 % with loss: a lost snapshot leaves a stale value; provisional); Backward / Jitter: server yaw >= 90 deg off the real view on >= 90 % (provisional); Spin: >= 8 of 12 30-deg sectors (provisional); camera never moved (<= 0.5 deg, the `antiaim` limit; provisional under lag) and never on the fake angles; anti-aim active >= 90 %. `_lag` cases: `net_fakelag lag=50` + `net_fakeloss loss=5` (release commands, s2docs), 0 again at the end |
+
+Scripts:
+
+| Script | Checks |
+|---|---|
+| `aw_acc.txt` (check 2) | the thin wall of `aw_fire.txt`, nospread, chest only, damage head x0.1 / body x0.25: Deagle, M4A4, SSG 08, AWP, USP-S: every non-killing hit within 3 of the prediction, mean <= 0.75, >= 3 such hits (`aw_fire.txt`'s limits, AK measured max 0.94 / mean 0.40-0.43; provisional for these guns); per gun min damage = predicted + 5: no press (fail closed; 5 = ~2x the largest error measured); AWP at the thick wall with min damage = predicted + 5: no press; `thin2_ak`: the thin wall nearest `thin2yaw` (89.3, the sweep's first hit; provisional) with the AK |
+| `rage_aa_lag.txt` (check 8) | anti-aim (pitch Down) + ragebot, Deagle nospread at 800: `base_aa` (no lag), `lag_aa1..3` (Backward / Jitter 90 / Spin 20 with `net_fakelag 50` + `net_fakeloss 5`): >= 8/10 hits (P(false fail) 0.09 % at 98 %), nofire <= 10 %, no recoil miss, press -> hit <= 12 ticks (2 x 50 ms = 6.4 ticks + server tick + slack); `lag_ak_jit`: AK spray, binomial floor at 90 %. All provisional under lag |
+
+Not on this branch (`integrate` 067b7a5): FFA support (`GameState::TeammatesAreEnemies`, the ragebot's
+team check letting team mates through on `mp_teammates_are_enemies 1`) and the anti-aim camera fixes
+with their metrics (`view_pitch_absmax`, `aa_leak_frames`, `aa_drawn_*`, OverrideView restore) are on
+the `hvhfix` branch, where `tests/scripts/aa_camera.txt` and `ffa.txt` already are repo scripts. Until
+it is merged, `rage_safe ffa=1` fails its FFA check (the feature is missing, not the test) and
+`aa_server`'s camera checks are the game-thread version (camera read once per tick) of `aa_camera.txt`.
+
 ## Settings from outside
 
 Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a rebuild

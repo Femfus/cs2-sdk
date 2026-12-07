@@ -2280,7 +2280,11 @@ namespace Tests {
         }, 4000 });
     }
 
-    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip, sanity, perf, legit, life_probe"; }
+}   // namespace Tests
+#include "ScenariosRage2.hpp"   // T40: rage_pick, rage_geo, rage_lat, rage_safe, aa_server
+namespace Tests {
+
+    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip, sanity, perf, legit, life_probe, rage_pick, rage_geo, rage_lat, rage_safe, aa_server"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
@@ -2300,6 +2304,11 @@ namespace Tests {
         if (r.scenario == "perf")       { Robust::BuildPerf(r); return true; }
         if (r.scenario == "legit")      { Robust::BuildLegit(r); return true; }
         if (r.scenario == "life_probe") { Robust::BuildLifeProbe(r); return true; }
+        if (r.scenario == "rage_pick")  { BuildRagePick(r); return true; }   // T40 (tests/ScenariosRage2.hpp)
+        if (r.scenario == "rage_geo")   { BuildRageGeo(r); return true; }
+        if (r.scenario == "rage_lat")   { BuildRageLat(r); return true; }
+        if (r.scenario == "rage_safe")  { BuildRageSafe(r); return true; }
+        if (r.scenario == "aa_server")  { BuildAaServer(r); return true; }
         return false;
     }
 }
