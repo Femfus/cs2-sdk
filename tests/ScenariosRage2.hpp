@@ -401,6 +401,7 @@ namespace Rage2 {
         // per case
         int checked = 0, mismatch = 0, hiddenChosen = 0, hidPicked = 0, none = 0;
         std::string firstMis;
+        int rerolls = 0;                 // health: extra shots at L because L and B had the same health
     };
 
     // The rule's best score among the visible enemies (FLT_MAX: none); the chosen one's score and
@@ -442,6 +443,7 @@ namespace Rage2 {
             if (r.First()) {
                 ps->phase = 0; ps->phaseMs = GetTickCount64();
                 ps->checked = ps->mismatch = ps->hiddenChosen = ps->hidPicked = ps->none = 0; ps->firstMis.clear();
+                ps->rerolls = 0;
                 g_cfg.rage_enabled = false;
             }
             uintptr_t lp = 0;
@@ -509,6 +511,29 @@ namespace Rage2 {
             // ---- phase 1: settle the view, then the window ----
             if (ps->phase == 1) {
                 if (GetTickCount64() - ps->phaseMs < 150) return Wait;
+                if (c.kind == PHealth) {
+                    // the health rule needs L and B on different health: the random damage of
+                    // fov_line (6 hits on L) and fov_side (3 on B) left them equal now and then
+                    // (79 / 79, T50). A setup precondition: one more shot at L (FOV mode, the view
+                    // on the line), up to 4 times, then ENV. reroll=1 forces one (to test this path)
+                    uintptr_t l = SlotPawn(ps->lineSlot), b = SlotPawn(ps->side.slot);
+                    int hl = l ? Read<int32_t>(l + EO::m_iHealth) : -1, hb = b ? Read<int32_t>(b + EO::m_iHealth) : -2;
+                    if (hl == hb || (r.ParamI("reroll", 0) && ps->rerolls == 0)) {
+                        if (ps->rerolls >= 4) {
+                            r.Env("%s: L and B still on the same health (%d) after %d extra shots at L: the health rule not checked", c.rc.name, hl, ps->rerolls);
+                            return Next;
+                        }
+                        ++ps->rerolls;
+                        r.Out("%s: L %d / B %d health%s: one more shot at L (%d)", c.rc.name, hl, hb, hl == hb ? " (equal)" : " (reroll=1)", ps->rerolls);
+                        TestConfig(r);
+                        g_cfg.rage_target = Ragebot::SelFov;
+                        g_cfg.rage_autofire = true;
+                        ps->shots0 = Ragebot::g_shots; ps->logStart = ShotLog::g_count;
+                        g_cfg.rage_enabled = true;
+                        ps->phase = 3; ps->phaseMs = GetTickCount64();
+                        return Wait;
+                    }
+                }
                 TestConfig(r);
                 g_cfg.rage_target = (int)c.a;
                 g_cfg.rage_autofire = c.rc.shots > 0;
@@ -588,6 +613,17 @@ namespace Rage2 {
                     }
                 }
                 return Next;
+            }
+            if (ps->phase == 3) {
+                // health re-roll: one shot at L fired and resolved (or 3 s), then the case again
+                Keep(r, *st, ps->side); Keep(r, *st, ps->hid);
+                bool fired = (int)(Ragebot::g_shots - ps->shots0) >= 1;
+                if (fired && !Ragebot::g_pressNow) g_cfg.rage_autofire = false;
+                bool done = (fired && !Pending(ps->logStart)) || GetTickCount64() - ps->phaseMs > 3000;
+                if (!done || !RageOffSafe()) return Wait;
+                g_cfg.rage_enabled = false;
+                ps->phase = 1; ps->phaseMs = GetTickCount64();
+                return Wait;
             }
             return Wait;
         }, 40000 });
@@ -979,6 +1015,8 @@ namespace Rage2 {
         float sentY[kAaRing], sentP[kAaRing], camY[kAaRing]; int sentTick[kAaRing];
         std::vector<int> tk; std::vector<float> by, bp, oy;
         Vector3 cam0{}; float camMax = 0.f; int camLeaks = 0, active = 0, n = 0, lastTick = -1;
+        float wantY = 0.f; int stable = 0, setangs = 0; ULONGLONG setMs = 0;   // phase 0: the level view applied
+        uintptr_t pawn0 = 0; Vector3 prevO{}; int restarts = 0;                // a respawn / teleport mid-case
     };
     inline float AbsDiff(float a, float b) { float d = Aimbot::AngleDiff(a, b); return std::isfinite(d) ? fabsf(d) : 999.f; }
 
@@ -1005,6 +1043,9 @@ namespace Rage2 {
                 r.Cmd("bot_kick; bot_quota 0");
                 r.Cmd("sv_cheats 1; mp_ignore_round_win_conditions 1; mp_respawn_on_death_t 1; mp_respawn_on_death_ct 1; "
                       "mp_autoteambalance 0; mp_limitteams 0; bot_dont_shoot 1; mp_freezetime 0; net_fakelag 0; net_fakeloss 0");
+                // a warmup that runs out restarts the round and respawns us at the spawn's angles
+                // (T50: after a map load the "off" case's camera went to the spawn yaw mid-case)
+                r.Cmd("mp_warmup_pausetimer 1");
                 as->ms = GetTickCount64();
                 return Wait;
             }
@@ -1055,7 +1096,9 @@ namespace Rage2 {
             if (r.First()) {
                 g_cfg.aa_enabled = false;
                 if (lag != as->lagNow || loss != as->lossNow) { r.Cmd("net_fakelag %d; net_fakeloss %d", lag, loss); as->lagNow = lag; as->lossNow = loss; }
-                r.Cmd("setang 0 %.2f 0", ViewAngles(r.client).y);   // level view
+                as->wantY = ViewAngles(r.client).y;
+                r.Cmd("setang 0 %.2f 0", as->wantY);   // level view
+                as->stable = 0; as->setangs = 1; as->setMs = GetTickCount64();
                 as->phase = 0; as->ms = GetTickCount64();
                 as->tk.clear(); as->by.clear(); as->bp.clear(); as->oy.clear();
                 for (int i = 0; i < kAaRing; ++i) as->sentTick[i] = -1;
@@ -1063,7 +1106,25 @@ namespace Rage2 {
                 return Wait;
             }
             if (as->phase == 0) {
+                // the camera baseline only once the level view is really there: on 16 ticks in a
+                // row. After a map load the baseline was taken before the view settled and the
+                // "off" case read a 175.5 deg camera move that anti-aim (off) never made (T50).
+                // Not there within 1 s: the setang again (3 times, then the baseline as it is)
+                if (r.ctx && r.tick != as->lastTick) {
+                    as->lastTick = r.tick;
+                    Vector3 v = ViewAngles(r.client);
+                    as->stable = (fabsf(v.x) <= 0.5f && AbsDiff(v.y, as->wantY) <= 0.5f) ? as->stable + 1 : 0;
+                }
+                bool settled = as->stable >= 16;
+                if (!settled && as->setangs < 3 && GetTickCount64() - as->setMs > 1000) {
+                    r.Cmd("setang 0 %.2f 0", as->wantY);
+                    ++as->setangs; as->setMs = GetTickCount64();
+                }
                 if (GetTickCount64() - as->ms < (lag ? 1000u : 200u)) return Wait;
+                if (!settled && GetTickCount64() - as->ms < 4000u) return Wait;
+                if (!settled) r.Out("%s: the view never held the level setang (yaw %.2f) for 16 ticks in 4 s: baseline taken as it is", c.name, as->wantY);
+                as->lastTick = -1;
+                as->pawn0 = r.local; as->prevO = GetAbsOrigin(r.local);
                 TestConfig(r);
                 g_cfg.aa_pitch = AntiAim::PitchDown;
                 g_cfg.aa_yaw = c.yaw ? c.yaw : AntiAim::YawBackward;
@@ -1078,6 +1139,21 @@ namespace Rage2 {
             if (!r.ctx || r.tick == as->lastTick) return Wait;
             int prevTick = as->lastTick;
             as->lastTick = r.tick;
+            {
+                // respawned or teleported (a round restart puts us on a spawn with its angles: the
+                // camera "moved" for a reason that is not anti-aim): the case again, twice at most
+                Vector3 o = GetAbsOrigin(r.local);
+                bool jumped = r.local != as->pawn0 || Dist2D(o, as->prevO) > 48.f || !IsAlive(r.local);
+                as->prevO = o;
+                if (jumped) {
+                    g_cfg.aa_enabled = false;
+                    if (as->restarts >= 2) return r.Failf("%s: the player was respawned / moved mid-case 3 times", c.name);
+                    ++as->restarts;
+                    r.Out("%s: the player was respawned / moved mid-case (round restart?): the case again (%d/2)", c.name, as->restarts);
+                    r.Goto(r.i);
+                    return Wait;
+                }
+            }
             ++as->n;
             Vector3 cam = ViewAngles(r.client);
             // the previous tick's command went out with the last call's angles (anti-aim runs after

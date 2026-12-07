@@ -719,10 +719,13 @@ namespace MoveVis {
     // the bot's m_vecAbsOrigin and head bone per tick plus the view matrix it reads itself
     // (dwViewMatrix); a new ESP frame (seen at tick T) is graded against those of ticks T-3..T
     // (the frame was drawn inside that window), projected with the game thread's matrix, the
-    // closest one counting. Then a "moving" window per distance: bot_stop 0 for 1 s (the bot
-    // walks), the box and the drawn origin against the ring: a stale origin (a cache several
-    // ticks old) is off by 4+ units a tick of walking and fails "not stale", which a still bot
-    // could never show.
+    // closest one counting. Then a "moving" window per distance: for 1 s the bot is moved 3 units
+    // a tick (192 u/s, a walk) back and forth along the line to us, 0-64 units, by setpos_player
+    // on every tick; the box and the drawn origin against the ring: a stale origin (a cache several
+    // ticks old) is off by 3+ units a tick and fails "not stale", which a still bot could never
+    // show. (The bot's own walk was not reliable here: with bot_stop 0 it saw us and stood aiming,
+    // 0 / 0 / 23 units in 1 s, and with bot_ignore_players 1 as well it still stood, 0 units in
+    // 2.5 s on every distance, T50.)
     // Then: health set to 63 (ent_fire): the bar's health follows within 0.5 s and equals it;
     // optional dormant=x,y,z: the bot moved there (out of view, maybe dormant): no box while
     // dormant; bot_kill (respawn off): no box for the dead bot from 2 frames after its death.
@@ -745,6 +748,7 @@ namespace MoveVis {
         float     vmDiff = 0.f;              // largest |ESP's matrix - the game thread's| element
         int       movSamples = 0, movDrawn = 0, movStale = 0, movBad = 0; float movOrigin = 0.f, movDist = 0.f;
         Vector3   movStart{};
+        int       slideTick = -1, slideTick0 = -1;   // the moving window: last tick moved, its first tick
         ULONGLONG revAt = 0;
     };
     // The game thread's reference of this tick (B1).
@@ -804,13 +808,26 @@ namespace MoveVis {
         }
     }
 
-    // The moving window of "align" (B1): the bot walks (bot_stop 0) for 1 s; every new frame's
-    // box and drawn origin against the game thread's reference ring. Then bot_stop 1 and the
-    // next distance (or the next step).
+    // The moving window of "align" (B1): the bot moved along the line to us every tick for 1 s
+    // (see above); every new frame's box and drawn origin against the game thread's reference
+    // ring. Then the next distance (or the next step).
     inline Res EspMoving(Run& r, EspState& s, const char* name) {
         uintptr_t pawn = 0;
-        EnemySlot(r.local, pawn);
+        int slot = EnemySlot(r.local, pawn);
         ULONGLONG el = GetTickCount64() - s.t0;
+        if (pawn && slot && r.tick != s.slideTick) {
+            // a triangle 0..64 units toward us and back, 3 units a tick (quiet: no log line a tick)
+            if (s.slideTick0 < 0) s.slideTick0 = r.tick;
+            s.slideTick = r.tick;
+            float ph = fmodf((r.tick - s.slideTick0) * 3.f, 128.f), off = ph < 64.f ? ph : 128.f - ph;
+            Vector3 to = GetAbsOrigin(r.local) - s.movStart; to.z = 0.f;
+            float len = Len2D(to);
+            if (len > 1.f) {
+                Vector3 p = s.movStart + to * (off / len);
+                int idx = s.rs->idxMode == 1 ? slot - 1 : slot;
+                Console::ExecF("setpos_player %d %.1f %.1f %.1f 64", idx, p.x, p.y, s.movStart.z + 4.f);
+            }
+        }
         ESPTest::Snapshot(*s.fr);
         const ESPTest::Frame& f = *s.fr;
         if (el >= 150 && f.frame != s.lastFrame) {
@@ -831,11 +848,10 @@ namespace MoveVis {
             }
         }
         if (el < 1150) return Wait;
-        r.Cmd("bot_stop 1");
         bool moved = s.movDist >= 32.f;
-        r.Out("%s moving: the bot walked %.0f units; %d/%d frames drew it, %d off the reference, drawn origin max %.2f units off",
+        r.Out("%s moving: the bot moved %.0f units (setpos_player a tick); %d/%d frames drew it, %d off the reference, drawn origin max %.2f units off",
               name, s.movDist, s.movDrawn, s.movSamples, s.movBad, s.movOrigin);
-        if (!moved) r.Env("%s moving: the bot walked only %.0f units in 1 s with bot_stop 0 (>= 32 needed to tell a stale origin): not checked", name, s.movDist);
+        if (!moved) r.AddCheck(false, "%s moving: the bot moved only %.0f units in 1 s (setpos_player every tick, >= 32 needed to tell a stale origin)", name, s.movDist);
         else {
             r.AddCheck(s.movDrawn > 0 && s.movStale == 0, "%s moving: the drawn origin follows the walking bot (max %.2f units off ticks T-3..T, <= 2; %d of %d frames stale)",
                        name, s.movOrigin, s.movStale, s.movDrawn);
@@ -927,11 +943,11 @@ namespace MoveVis {
             r.AddCheck(d > 0 && s.hpBad == 0, "%s: health bar drawn with the bot's health: %d frame(s) off", c.name, s.hpBad);
             r.AddCheck(d > 0 && s.stale == 0, "%s: the drawn origin is the pawn's of ticks T-3..T (max %.2f units off, <= 2: not stale)", c.name, s.eOrigin);
             r.AddCheck(s.vmDiff <= 1e-3f, "%s: ESP's view matrix == the one the game thread reads (largest element difference %g; the player does not turn)", c.name, s.vmDiff);
-            // the moving window (B1): bot_stop 0, 1 s
+            // the moving window (B1): the bot moved every tick for 1 s (EspMoving)
             s.phase = 1; s.t0 = GetTickCount64();
             s.movSamples = s.movDrawn = s.movStale = s.movBad = 0; s.movOrigin = 0.f; s.movDist = 0.f;
             s.movStart = pawn ? GetAbsOrigin(pawn) : Vector3{};
-            r.Cmd("bot_stop 0");
+            s.slideTick = s.slideTick0 = -1;
             return Wait;
         }, 6000 });
 

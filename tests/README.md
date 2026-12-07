@@ -109,7 +109,7 @@ What keeps the harness from touching a real game or the player's own setup:
 Verification of these (in game, T44):
 
 ```
-python tests/run.py diag                                   # 3 probes a case, deploy_tick, gate -> attack_gate
+python tests/run.py diag                                   # 3 probes a case, deploy_tick, bitonly -> fired, gate -> attack_gate
 python tests/run.py rage_pick rage_safe aa_server          # raw-trace hidden checks, scan counts, lag ENV / +2
 python tests/run.py scripts/rage_aa_lag.txt scripts/aw_acc.txt scripts/cond.txt
 python tests/run.py bhop_long move_env esp_align vis_cost perf legit life_probe
@@ -478,6 +478,10 @@ anti-aim off walk, active >= 90 % of the ticks, sent yaw different from the view
 deg, spin >= 30). Measured 2026-12-04, the same before and after the O3 rework: AK out,
 off / Backward / Jitter 180 115.4 units, Spin 45 106.1 (0.4 deg off); scoped AWP on the
 `rage` spot 37.3 / 37.3 / 37.3 / ~28 units (Spin walks a little less, before and after).
+Spin 45 walks off by its phase (the offset's distance to the nearest multiple of 45: the keys only say
+8 directions, and at 45 a tick the phase never changes). The spin used to go on from where an earlier
+spin left it (a spin at 20 a tick before: phase 15, "sent yaw - view 15..165", 15.0 deg off in 3 of 5
+runs, T50); it now starts at offset 0 whenever it starts or its speed changes (`AntiAim::g_spin`).
 
 ## Ragebot / anti-aim checks (T40)
 
@@ -511,18 +515,18 @@ and on every press:
 
 | Scenario | Cases | Checks (limit, reason) |
 |---|---|---|
-| `rage_pick` (check 1) | `fov_line`, `fov_side`, `fov_hidden`, `dist`, `health`, `cycle` | three enemy bots: L on the line at 900, B at `bdist` (450) 48 to the side, H on a spot hidden from the eye closer than B (traced search; none found: H stands at 1,400 in the open and the exposure checks are `[ENV]`, T44 B2). Hidden / visible is re-checked independently of the ragebot (T44 B5): a raw `Trace::Ray` with `kMaskShot` from the eye to every skeleton bone (not `Visibility::PointVisible` / `BuildPoints`): H must have no bone seen, and a chosen bot with no bone seen fails. `fov_line` puts 6 hits on L, `fov_side` (the view on B) 3 on B: FOV picks L, distance B (H closer but hidden), health L. Every tick after 8 (the visibility state settling, provisional): the chosen bot = the lowest score among the live enemies inside the FOV whose selected centres are visible (ties within 1e-3), and visible; H never chosen in `dist` / `fov_hidden` (the view on H); a target on >= half the ticks; `cycle`: consecutive presses change target every time (>= 4 transitions), never H |
+| `rage_pick` (check 1) | `fov_line`, `fov_side`, `fov_hidden`, `dist`, `health`, `cycle` | three enemy bots: L on the line at 900, B at `bdist` (450) 48 to the side, H on a spot hidden from the eye closer than B (traced search; none found: H stands at 1,400 in the open and the exposure checks are `[ENV]`, T44 B2). Hidden / visible is re-checked independently of the ragebot (T44 B5): a raw `Trace::Ray` with `kMaskShot` from the eye to every skeleton bone (not `Visibility::PointVisible` / `BuildPoints`): H must have no bone seen, and a chosen bot with no bone seen fails. `fov_line` puts 6 hits on L, `fov_side` (the view on B) 3 on B: FOV picks L, distance B (H closer but hidden), health L. The random damage can leave L and B on the same health (79 / 79, T50): `health` then first fires one more shot at L (FOV mode, view on the line), up to 4 times, else `[ENV]`; `reroll=1` forces one such shot (to test that path). Every tick after 8 (the visibility state settling, provisional): the chosen bot = the lowest score among the live enemies inside the FOV whose selected centres are visible (ties within 1e-3), and visible; H never chosen in `dist` / `fov_hidden` (the view on H); a target on >= half the ticks; `cycle`: consecutive presses change target every time (>= 4 transitions), never H |
 | `rage_geo` (check 3) | `geo_head`, `geo_all_mp` (all hitboxes, scale 100), `geo_body_mp50`, `geo_rcs_off`, `geo_ssg` (scale 90, hc 60) | the Watch; a decision on >= half the ticks; multipoint points / aim lines were checked (> 0). Damage x0.01 |
 | `rage_lat` (check 4) | `lat_ak`, `lat_deagle` (5 engagements), `lat_ssg`, `lat_awp` (3) | per engagement the ragebot goes on with the weapon ready (nospread, hc 0): on -> found <= 2 ticks (provisional: first decision on that tick or the next, one bot fits the 6-trace budget); found -> press <= 1 (rifle / pistol, provisional) / <= 8 (scoped snipers, provisional: scope 1 tick, the SSG's hc-60 press measured 6-7 after it); press -> hit <= 3 (measured 1 offline); hits >= K - 1 (nospread 98-100 % measured); every press pressed and fired. `k=N` engagements |
 | `rage_safe` (checks 5, 6) | `fov_out`, `fov_edge`, `hidden`, `kill`, `mate_fov`, `mate_dist`, `ffa` (with `ffa=1`) | `fov_out`: FOV 10, bot 30 deg off: no target, no press, and the ragebot scanned on >= half the case's ticks (T44 B3: "no press" means nothing if it never ran); `fov_edge`: FOV 20, bot 12 deg off: presses, all inside; `hidden`: the bot on a traced hidden spot (raw-trace checked, still hidden at the end; no spot: `[ENV]`), autowall off: no target, no press, scanned on >= half the ticks; `kill`: damage x1 until 3 kills (>= 2 seen), the Watch's dead-target count 0; `mate_fov` / `mate_dist`: a team-mate bot at 300 (40 to the side) with the view on it (FOV and distance would both take it): never aimed / pressed, the enemy behind still shot; `ffa`: `mp_teammates_are_enemies 1` (put back to 0): >= 1 press at the mate |
-| `aa_server` (checks 7, 8, 9) | `off`, `back`, `jit` (90), `spin` (20 a tick), `back_lag`, `jit_lag`, `spin_lag` | a bot copies our commands (`bot_mimic 1`; a probe first: a 90 deg setang turn must reach its yaw within 1.5 s). Its networked `m_angEyeAngles` vs the angles we sent, per tick at the best delay (0-31 ticks): within 2 deg on >= 90 % of 192 ticks (>= 80 % with loss: a lost snapshot leaves a stale value; provisional); Backward / Jitter: server yaw >= 90 deg off the real view on >= 90 % (provisional); Spin: >= 8 of 12 30-deg sectors (provisional); camera never moved (<= 0.5 deg, the `antiaim` limit; provisional under lag) and never on the fake angles; anti-aim active >= 90 %. `_lag` cases: `net_fakelag lag=50` + `net_fakeloss loss=5` (release commands, s2docs), 0 again at the end. T44 B4: the lag must show: a `_lag` case passes its lag check only when its best delay >= the no-lag cases' best delay + 2 ticks (T43 measured 1-2 ticks without lag); smaller (fake lag not applied on loopback) or no no-lag baseline: `[ENV]` with that reason |
+| `aa_server` (checks 7, 8, 9) | `off`, `back`, `jit` (90), `spin` (20 a tick), `back_lag`, `jit_lag`, `spin_lag` | a bot copies our commands (`bot_mimic 1`; a probe first: a 90 deg setang turn must reach its yaw within 1.5 s). Its networked `m_angEyeAngles` vs the angles we sent, per tick at the best delay (0-31 ticks): within 2 deg on >= 90 % of 192 ticks (>= 80 % with loss: a lost snapshot leaves a stale value; provisional); Backward / Jitter: server yaw >= 90 deg off the real view on >= 90 % (provisional); Spin: >= 8 of 12 30-deg sectors (provisional); camera never moved (<= 0.5 deg, the `antiaim` limit; provisional under lag; the baseline is taken once the case's level `setang` has held for 16 ticks, setang again every 1 s up to 3 times: after a map load the baseline came before the view settled, a fake 175.5 deg move in `off`, T50) and never on the fake angles; anti-aim active >= 90 %. `_lag` cases: `net_fakelag lag=50` + `net_fakeloss loss=5` (release commands, s2docs), 0 again at the end. T44 B4: the lag must show: a `_lag` case passes its lag check only when its best delay >= the no-lag cases' best delay + 2 ticks (T43 measured 1-2 ticks without lag); smaller (fake lag not applied on loopback) or no no-lag baseline: `[ENV]` with that reason |
 
 Scripts:
 
 | Script | Checks |
 |---|---|
 | `aw_acc.txt` (check 2) | the thin wall of `aw_fire.txt`, nospread, chest only, damage head x0.1 / body x0.25: Deagle, M4A4, SSG 08, AWP, USP-S: every non-killing hit within 3 of the prediction, mean <= 0.75, >= 3 such hits (`aw_fire.txt`'s limits, AK measured max 0.94 / mean 0.40-0.43; provisional for these guns); per gun min damage = predicted + 5: no press (fail closed; 5 = ~2x the largest error measured); AWP at the thick wall with min damage = predicted + 5: no press; `thin2_ak`: the thin wall nearest `thin2yaw` (89.3, the sweep's first hit; provisional) with the AK |
-| `rage_aa_lag.txt` (check 8) | anti-aim (pitch Down) + ragebot, Deagle nospread at 800: `base_aa` (no lag), `lag_aa1..3` (Backward / Jitter 90 / Spin 20 with `net_fakelag 50` + `net_fakeloss 5`): `expect_binom hits 0.98 0.001` (T44 D6: was a hard-coded >= 8), nofire <= 10 %, no recoil miss, press -> hit <= 12 ticks (2 x 50 ms = 6.4 ticks + server tick + slack) and, in the lag cases, `latency_min >= $latmin` (3 ticks: the lag must show, T44 B4); `lag_ak_jit`: AK spray, binomial floor at 90 %. All provisional under lag |
+| `rage_aa_lag.txt` (check 8) | anti-aim (pitch Down) + ragebot, Deagle nospread at 800: `base_aa` (no lag), `lag_aa1..3` (Backward / Jitter 90 / Spin 20 with `net_fakelag 50` + `net_fakeloss 5`): `expect_binom hits 0.98 0.001` (T44 D6: was a hard-coded >= 8), nofire <= 10 %, no recoil miss, press -> hit <= 12 ticks (2 x 50 ms = 6.4 ticks + server tick + slack); `lag_ak_jit`: AK spray, binomial floor at 90 %. All provisional under lag. Lag can't be tested on the loopback listen server: `net_fakelag` has no effect there (`latency_min` 1 with lag 50, as without; `aa_server` reports its lag cases `[ENV]` for the same reason). The T44 B4 proof `latency_min >= 3` always failed and the script language has no ENV for a metric, so it was removed (T50): on loopback the lag cases run without lag |
 
 Not on this branch (`integrate` 067b7a5): FFA support (`GameState::TeammatesAreEnemies`, the ragebot's
 team check letting team mates through on `mp_teammates_are_enemies 1`) and the anti-aim camera fixes
@@ -1017,9 +1021,11 @@ Independent reference (T44 B1): the ESP hook's own origin / matrix are no longer
 thread records per tick the bot's `m_vecAbsOrigin`, its head bone and the view matrix it reads itself
 (`dwViewMatrix`); an ESP frame seen at tick T is graded against ticks T-3..T (interpolated, the closest
 counts), projected with the game thread's matrix. Per distance, after the still second: a moving second
-(`bot_stop 0`, then `bot_stop 1`): "not stale" (drawn origin within 2 units of the reference) and the box
+(the bot moved by `setpos_player` on every tick, 3 units a tick = 192 u/s, back and forth 0-64 units along the
+line to us. The bot's own walk was not reliable: with `bot_stop 0` it saw us and stood aiming, 0 / 0 / 23
+units, always `[ENV]`; with `bot_ignore_players 1` too it still stood, 0 units in 2.5 s, T50): "not stale" (drawn origin within 2 units of the reference) and the box
 on the walking bot (>= 90 %, provisional). A stale origin is several units off per tick of walking, so the
-check can fail; a bot that walked < 32 units gives `[ENV]`. Also: ESP's view matrix == the game thread's.
+check can fail; a bot that moved < 32 units fails (the test moves it itself). Also: ESP's view matrix == the game thread's.
 
 ### `vis_cost`
 
@@ -1101,7 +1107,7 @@ from timing, kept so it shows instead of `unknown`.
 | `detect` | the weapon's `m_fLastShotTime` moved within 8 ticks: the client DID fire, ShotLog's next-attack-tick signal missed it (a counting problem, not a shot problem) | `C_CSWeaponBase::m_fLastShotTime` | medium |
 | `credit` | a later press within 4 ticks was credited with a fire seen on its own press tick (ShotLog gives a fire to the newest unfired press): the fire was probably this press's | ShotLog fire ticks | **unverified** |
 | `unread` | the press tick's sent command could not be read at all (not in the history / a faulting read): nothing about the gate is known. Its own label since T44 R1-3 (was `attack_gate`); `gap` in the detail is set only when that press tick itself was not read. A weapon field whose read faults reads -1 (not 0: a failed clip read is no longer "clip 0" -> `reload`) | the sent command history | n/a |
-| `attack_gate` | the command never carried a usable press: the sent command for the press tick was read, and: the press was not in the command after the ragebot (`after_rage 0`), the sent command has neither the bit nor a step (`sent 0`), the sent command has the button bit but no pressed IN_ATTACK step (acts a tick late / no fresh press), the step's `when` outside [0, 1), or `attack1_start_history_index` outside the input history (unverified: whether the server rejects that) | the sent command (`CUserCmd` +0x60 / +0x68, subtick steps, `CSGOUserCmdPB::attack1_start_history_index`, input history) | high (no step / no bit), unverified (history index) |
+| `attack_gate` | the command never carried a usable press: the sent command for the press tick was read, and: the press was not in the command after the ragebot (`after_rage 0`), the sent command has neither the bit nor a step (`sent 0`), the step's `when` outside [0, 1), or `attack1_start_history_index` outside the input history (unverified: whether the server rejects those two). NOT the gate (T50): the button bit with no pressed IN_ATTACK step. T44 assumed that acts a tick late; measured (`diag` `bitonly`), the game fires it, so such a press that did not fire is `unknown` | the sent command (`CUserCmd` +0x60 / +0x68, subtick steps, `CSGOUserCmdPB::attack1_start_history_index`, input history) | high (no press in the command), unverified (`when` / history index) |
 | `cancelled` | the press was in the command after the ragebot (`after_rage 1`) but the sent command has neither the bit nor a pressed step: something later in CreateMove (anti-aim / strafer / SyncKeys) took it out | the same, two reads | high |
 | `server_reject` | (server truth only, `truth on`) the client predicted the shot but the server logged no bullet: counted from fired misses whose truth class is `nofire`; not part of the client `nofire` count | `ShotLog::Shot::tclass` | high (with truth), n/a without |
 | `unknown` | none of these: ready, clip, no anim, a press step at a valid time with a history entry was sent, and still no fire | | |
@@ -1156,10 +1162,15 @@ let a pressed probe go the Hold way (T44 #11). Checks: `control` (AK out and rea
 ticks after it, past the 4-tick switch window) -> `deploy` through the `m_nDeployTick` path (`Diag::DeployByTick`;
 T44 R1-4: the first case passed by construction); `reload` (`sv_infinite_ammo 2`,
 the clip tapped empty, the probe 20 ticks later while it reloads) -> `reload`; `freeze` (`mp_warmup_end;
-mp_freezetime 4; mp_restartgame 1`, the probe 16 ticks into the freeze time) -> `freeze`; `gate`
+mp_freezetime 4; mp_restartgame 1`, the probe 16 ticks into the freeze time) -> `freeze`; `bitonly`
 (`dbg.no_spares` + `dbg.no_alloc`, and the dbg mouse step skipped: the command has no step object for the
-press) -> `attack_gate` only (T44 R1-1: with the mouse step the press borrowed it and fired, so the old
-"fired, attack_gate or cancelled" could not fail). Leaves the
+press, so it goes out as the attack bit alone) -> `fired`, with the sent command read and no attack step in
+it. This was the T44 `gate` case wanting `attack_gate`; it failed `fired` 3/3 (T50): the game fires a
+bit-only press, so that premise and the label's claim were dropped. `gate` (`Diag::g_probeDrop`: the probe's
+press recorded but left out of the command, the way a press a feature drops before the command goes out
+looks) -> `attack_gate` with `after_rage 0`. No way is known to make the server refuse a press that did go
+out (`when` outside [0, 1) and the history index are unverified), so this is the only tested path of the
+label. `gate=0` skips both. Leaves the
 server in warmup with `sv_infinite_ammo 1` and `mp_freezetime 0`.
 
 ## Adding a scenario

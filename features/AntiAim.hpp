@@ -154,9 +154,18 @@ namespace AntiAim {
         return true;
     }
 
+    // Spin state: the offset this tick, the speed it was stepped with, and whether spin was
+    // the selected mode on the last Run call (anti-aim on, yaw Spin). Spin selected again after
+    // anti-aim off or another yaw mode starts at 0; a shot, a ladder or a grenade (anti-aim
+    // skipped for a while, spin still selected) does not restart it.
+    inline float g_spin = 0.f, g_spinSpeed = 0.f;
+    inline bool  g_spinSel = false;
+
     // Called from hkCreateMove after the original (while active).
     inline void Run(TickContext& ctx) {
         g_active = false;
+        bool spinWas = g_spinSel;
+        g_spinSel = g_cfg.aa_enabled && !g_stop && g_cfg.aa_yaw == YawSpin;
         if (!g_cfg.aa_enabled || g_stop || !ctx.cmd.Ok()) return;
         if (g_cfg.aa_pitch == PitchNone && g_cfg.aa_yaw == YawNone) return;
         if (!LocalCanAA(ctx)) return;
@@ -181,7 +190,6 @@ namespace AntiAim {
         // calls (64 fps: +20 on every tick). (Its own tick memory, not ctx.newTick: the
         // step also comes when anti-aim starts on a later call of a tick.)
         static bool  s_flip = false;
-        static float s_spin = 0.f;
         static int   s_tick = -1;
         int  tick    = ctx.tick;
         bool newTick = tick != s_tick;
@@ -201,9 +209,17 @@ namespace AntiAim {
                 break;
             }
             case YawSpin:
-                if (newTick) s_spin = Normalize(s_spin + g_cfg.aa_spin_speed);
-                yawOff  = s_spin;
-                yawNext = Normalize(s_spin + g_cfg.aa_spin_speed);
+                // The spin starts at offset 0 every time it starts (and when its speed changes),
+                // not where an earlier spin left it. The keys can only say 8 directions (45 deg
+                // apart), so the walk is off by the offset's distance to the nearest multiple of
+                // 45: at speeds that cycle through many offsets that averages out, but at 45 a
+                // tick the offset keeps one phase for good. Carried over from a spin at 20 a tick
+                // (default) that phase was 15 and the player walked 15 deg off for the whole
+                // spin (antiaim spin45: "sent yaw - view 15..165", off by 15.0 in 3 of 5 runs).
+                if (!spinWas || g_cfg.aa_spin_speed != g_spinSpeed) { g_spin = 0.f; g_spinSpeed = g_cfg.aa_spin_speed; }
+                else if (newTick) g_spin = Normalize(g_spin + g_cfg.aa_spin_speed);
+                yawOff  = g_spin;
+                yawNext = Normalize(g_spin + g_cfg.aa_spin_speed);
                 break;
             default:
                 break;
