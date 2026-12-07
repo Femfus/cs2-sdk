@@ -61,9 +61,11 @@ namespace TestOverlay {
 // %APPDATA%\MollySDK\tests\results\<scenario>-<yyyymmdd-hhmmss>.txt, and the last log
 // line of a run is always "DONE <scenario> pass=N fail=M env=K result=<path>" (env: cases
 // given up for environment reasons, tests/Script.hpp EnvHandle: neither failures nor passes).
-// While a run is active the SDK config is a copy set by the scenario (the player's own
-// config is put back at the end, in memory only: autoload.json on disk is never
-// touched), and the game's per-tick features run even when CS2 is not focused.
+// While a run is active the SDK config is the run's own: the SDK defaults (Config{}) plus
+// what the scenario and the request's cfg./pin. keys set, never the player's settings.
+// The player's own config is put back whole at the end, however the run ends (in memory
+// only: autoload.json on disk is never touched). The game's per-tick features run even
+// when CS2 is not focused.
 namespace Tests {
 
     enum Res { Next, Wait, Fail };
@@ -545,7 +547,13 @@ namespace Tests {
         InterlockedIncrement(&g_runsStarted);
         r->runStart = r->stepStart = GetTickCount64();
         r->client = client; r->local = local;
+        // The player's config is saved whole and the run starts from the SDK defaults
+        // (Config{}), never from what the player set in the menu / with "set" / a profile:
+        // the scenario (TestConfig, its steps, a script's "set") and the request's cfg./pin.
+        // keys go on top. Finish puts the saved copy back on every ending (pass, fail, abort,
+        // stall, eject). Whole-struct copies: new Config fields are covered without a list here.
         g_savedCfg = g_cfg;
+        g_cfg = Config{};
         g_run = std::move(r);
         g_active = true;
         g_rageQpc = g_rageMaxQpc = 0; g_rageCalls = 0;
@@ -574,8 +582,10 @@ namespace Tests {
     }
 
     // run.txt "set <field> <value>" / "get [field]": answered at once (render thread, like
-    // the menu's own edits), with or without a run. While a run is active this is the run's
-    // config copy (the player's comes back at the end). Answer lines: "CFG <field> = <value>"
+    // the menu's own edits), with or without a run. Without a run it changes the player's
+    // config (it stays, but the next run starts from the defaults, not from it); while a run
+    // is active it changes the run's config only (the player's comes back at the end, and a
+    // menu edit or profile load made during a run is lost the same way). Answer lines: "CFG <field> = <value>"
     // or "CFG error: ...", then "CFG END".
     inline void CfgCommand(const std::string& line) {
         char verb[8] = {}, field[64] = {};

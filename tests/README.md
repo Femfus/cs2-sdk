@@ -86,8 +86,13 @@ it goes down or up: `UserCmd::Cmd::SetHeld`).
 - A run whose game ticks stop (main menu, a failed map load) is aborted after 30 s, or
   after the current step's own timeout + 5 s if that is longer (`map` / `spot` allow 90 s
   for a map load). Its cleanup lines go out with the next game tick.
-- The scenario's SDK config is a copy: the player's config is put back in memory at the
-  end. `autoload.json` on disk is never touched.
+- Every run starts from the SDK defaults (`Config{}`), not from the player's settings: the
+  whole config is saved at the start, reset to the defaults, then the scenario (`TestConfig`,
+  its steps, a script's `set`) and the request's `cfg.` / `pin.` keys go on top. The saved
+  config is put back whole when the run ends, however it ends (pass, fail, abort, timeout,
+  no game ticks, eject), in memory only: `autoload.json` on disk is never touched. Nothing
+  is read from the player's config during a run; a new config field is covered without
+  any change here.
 
 ## Overlay
 
@@ -384,7 +389,7 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
 `r,g,b,a`). Every value goes through `ConfigIO::Sanitize` (the menu's ranges).
 
 - `cfg.<field>=<value>` in a run: checked at the start (a typo or bad value fails the run at
-  once), set on top of the scenario's start config (`TestConfig` ends with it, so it wins
+  once), set on top of the SDK defaults and the scenario's start config (`TestConfig` ends with it, so it wins
   over the scenario's defaults, but a step that sets the field per case still sets it later).
 - `pin.<field>=<value>`: the same, and put back before every tick, so no step can change it.
 - Test-only switches, not config fields (also with `set` in a script): `dbg.hc_verify 0|1`
@@ -392,9 +397,12 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
   0|1` (the press step at the weapon's ready ratio, default, or always at 0). Back to the
   defaults when the run ends.
 - `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
-  at once, with or without a run. During a run it changes the run's copy.
-- After a run the player's config comes back as before (in memory; `autoload.json` is never
-  written), whatever the run or a `set` changed meanwhile.
+  at once, with or without a run. Without a run it changes the player's own config (it
+  stays, but no run reads it: the next run starts from the defaults, so set a run's settings
+  with `cfg.` / `pin.` or in the script). During a run it changes the run's config only.
+- After a run the player's config comes back exactly as it was when the run started (in
+  memory; `autoload.json` is never written), whatever the run, a `set`, a menu edit or a
+  profile load changed meanwhile: menu edits made during a run are lost.
 
 ```
 python tests/run.py rage_quick cfg.rage_multipoint=1 cfg.rage_head_scale=90
@@ -433,8 +441,9 @@ end
 Each instruction is one runner step named after its line, so the
 overlay shows the line, the case and its checks as for the C++ scenarios. A bad line fails the
 run with `script x.txt, line N: ...` (unknown verb / metric / setting / variable, wrong
-arguments, `repeat` without `end`), never a crash. Scripts start from `TestConfig` (the
-ragebot only, off; head only; hc 0) plus the request's `cfg.` settings.
+arguments, `repeat` without `end`), never a crash. Scripts start from the SDK defaults plus `TestConfig` (the
+ragebot only, off; head only; hc 0) plus the request's `cfg.` settings, never from the
+player's own settings.
 
 | Verb | What it does |
 |---|---|
@@ -729,9 +738,10 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
 
-Chams survival (map change, disconnect, eject while drawing): `set` changes the player's own
-config, so chams stay on between runs and across the disconnect, and the next run loads de_nuke
-from the main menu:
+Chams survival (map change, disconnect, eject while drawing): `set` outside a run changes the
+player's own config, so chams stay on between runs and across the disconnect (the runs
+themselves start from the defaults and turn chams on with their own `set`), and the next run
+loads de_nuke from the main menu:
 
 ```
 python tests/run.py set chams_enabled 1 && python tests/run.py set chams_xqz 1
