@@ -230,6 +230,15 @@ namespace Tests {
     inline void PushRageSetup(Run& r, std::shared_ptr<RageState> st, float timescale, int nospread) {
         // 0 setup
         r.steps.push_back({ "setup", [st, timescale, nospread](Run& r) -> Res {
+            if (!r.First()) {
+                // mp_warmup_start begins with a freeze time of its own, mp_freezetime 0 or not
+                // (T43: ~11 s here; every ak300 press in it did not fire: "freeze 165 (100 %)").
+                // Wait until it is over and we are alive, 1.5 s at least (the restart takes a moment).
+                Tests::RoundState rs = Tests::ReadRound(r.client);
+                if (r.StepMs() < 1500 || (rs.ok && rs.freeze) || !r.local || !IsAlive(r.local)) return Wait;
+                r.Out("setup: warmup freeze time over after %.1f s", r.StepMs() / 1000.f);
+                return Next;
+            }
             if (st->cases.empty()) return r.Failf("no known case in cases=%s", r.Param("cases", ""));
             if (!Console::Ok()) return r.Failf("console commands unavailable (see the [console] line at injection)");
             if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first (offline with bots)");
@@ -254,8 +263,8 @@ namespace Tests {
             ShotLog::Reset();
             Diag::Reset();
             ShotLog::g_enabled = true;
-            return Next;
-        }, 3000 });
+            return Wait;
+        }, 40000 });
 
         // 1 spot: stand on it with a clear line of sight to the farthest case
         r.steps.push_back({ "spot", [st](Run& r) -> Res {
@@ -679,6 +688,14 @@ namespace Tests {
             if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first");
             TestConfig(r);
             r.Cmd("sv_cheats 1; engine_no_focus_sleep 0; sv_autobunnyhopping 0");
+            // the bhop / strafer spot (de_nuke, the user's pick, T43; tests/ScenariosMoveVis.hpp
+            // kMoveSpotNuke): spot=x,y,z moves it, spot=here (any other map: here) stays put
+            const char* sp = r.Param("spot", GameState::MapIs("de_nuke") ? "1210,-1968,-352" : "here");
+            float x, y, z;
+            if (strcmp(sp, "here") && sscanf_s(sp, "%f,%f,%f", &x, &y, &z) == 3) {
+                r.Cmd("setpos %.1f %.1f %.1f", x, y, z);
+                r.Out("move spot: setpos %.0f %.0f %.0f (spot=here keeps the player where it stands)", x, y, z);
+            }
             return Next;
         }, 1000 });
         auto settle = [](Run& r) -> Res {
@@ -2340,8 +2357,12 @@ namespace Tests {
                 Diag::Reset();
                 return Wait;
             }
-            return r.StepMs() > (DWORD)(r.ParamF("setupwait", 5.f) * 1000.f) ? Next : Wait;   // the warmup restart respawns us
-        }, 20000 });
+            // the warmup restart respawns us, and starts with a freeze time of its own (~7-10 s measured
+            // with mp_freezetime 0, T43: a probe 6-7 s in read freeze 1 and did not fire): wait it out
+            if (r.StepMs() <= (DWORD)(r.ParamF("setupwait", 5.f) * 1000.f)) return Wait;
+            Tests::RoundState rs = Tests::ReadRound(r.client);
+            return (rs.ok && rs.freeze) || !r.local || !IsAlive(r.local) ? Wait : Next;
+        }, 40000 });
         // 1 the AK out, ready, aimed at the floor
         r.steps.push_back({ "ak", [st](Run& r) -> Res {
             if (r.First()) st->gave = 0;
@@ -2414,8 +2435,9 @@ namespace Tests {
         r.steps.push_back({ "back to warmup", [](Run& r) -> Res {
             if (!r.ParamI("freeze", 1)) return Next;
             if (r.First()) { r.Cmd("mp_freezetime 0; mp_warmup_pausetimer 1; mp_warmup_start"); return Wait; }
-            return r.StepMs() > 5000 && r.local && IsAlive(r.local) ? Next : Wait;
-        }, 20000 });
+            Tests::RoundState rs = Tests::ReadRound(r.client);   // the warmup restart's own freeze time (setup)
+            return r.StepMs() > 5000 && r.local && IsAlive(r.local) && !(rs.ok && rs.freeze) ? Next : Wait;
+        }, 40000 });
         // attack_gate: the step pool hidden and the allocator off
         r.steps.push_back({ "gate", [](Run& r) -> Res {
             if (!r.ParamI("gate", 1)) { r.Out("  gate case skipped (gate=0)"); return Next; }

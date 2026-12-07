@@ -112,4 +112,6 @@ set rage_enabled 0
 strafe off
 expect target_ticks == 0
 expect slow_ticks == 0
-expect speed_ratio_max >= 0.9
+# speed_ratio_max needs the ragebot's model (Ragebot::g_acc, a target): with no bot it reads 0 (T43).
+# The AK's max speed is 215: 0.9 x 215 = 193.5
+expect speed_max >= 193.5

@@ -57,14 +57,45 @@ namespace MoveVis {
 
     // A straight lane for movement bursts: where the player stands, the most open of 16
     // directions with `need` units clear; else (on de_nuke) the rage spot along its yaw.
-    struct Lane { Vector3 start{}; float yaw = 0.f, clear = 0.f; };
+    // The bhop / strafer spot (de_nuke, the user's pick, T43): the lane is looked for there first.
+    // spot=x,y,z moves it, spot=here keeps the player where it stands (any other map: here).
+    inline const char* kMoveSpotNuke = "1210,-1968,-352";
+    struct Lane { Vector3 start{}; float yaw = 0.f, clear = 0.f; int spotState = 0; ULONGLONG spotAt = 0; };
+    // 0 = not yet, 1 = moved there (wait for the setpos), 2 = done. Returns Wait while moving.
+    inline Res GoMoveSpot(Run& r, int& state, ULONGLONG& at) {
+        if (state == 0) {
+            state = 2;
+            const char* sp = r.Param("spot", GameState::MapIs("de_nuke") ? kMoveSpotNuke : "here");
+            float x, y, z;
+            if (strcmp(sp, "here") && sscanf_s(sp, "%f,%f,%f", &x, &y, &z) == 3) {
+                r.Cmd("setpos %.1f %.1f %.1f", x, y, z);
+                r.Out("move spot: setpos %.0f %.0f %.0f (spot=here keeps the player where it stands)", x, y, z);
+                state = 1; at = GetTickCount64();
+                return Wait;
+            }
+            return Next;
+        }
+        if (state == 1) {
+            // the setpos lands: grounded and still for 300 ms (at most 3 s; T43: a lane measured
+            // 600 ms after the setpos started 66 units off the spot)
+            ULONGLONG el = GetTickCount64() - at;
+            bool still = Grounded(r.local) && Speed2D(Velocity(r.local)) < 1.f;
+            if (el < 300 || (!still && el < 3000)) return Wait;
+            state = 2;
+        }
+        return Next;
+    }
     inline Res FindLane(Run& r, Lane& lane, float need, ULONGLONG& movedAt) {
         if (!Trace::Ok()) return r.Failf("engine trace unavailable");
+        if (GoMoveSpot(r, lane.spotState, lane.spotAt) == Wait) return Wait;
         if (movedAt && GetTickCount64() - movedAt < 600) return Wait;   // the setpos lands
         Vector3 o = GetAbsOrigin(r.local);
         float view = ViewAngles(r.client).y, bestYaw = view, best = -1.f;
-        for (int k = 0; k < 16; ++k) {
-            float yaw = Aimbot::AngleDiff(view + k * 22.5f, 0.f);
+        // 72 absolute directions (5 deg; was 16 from the view: the move spot's best lane is narrow,
+        // T43 measured 997-1,136 units there depending on the view the setpos left)
+        (void)view;
+        for (int k = 0; k < 72; ++k) {
+            float yaw = Aimbot::AngleDiff(k * 5.f, 0.f);
             float c = HullClear(r, o, yaw, need + 64.f);
             if (c > best) { best = c; bestYaw = yaw; }
         }
@@ -175,7 +206,7 @@ namespace MoveVis {
         }
         const int   want  = r.ParamI("landings", 50);
         const float burst = r.ParamF("burst", 4.f);
-        const float need  = r.ParamF("lane", 1200.f);
+        const float need  = r.ParamF("lane", 1100.f);   // 1,100: the move spot (1210 -1968 -352) has 1,136 at best (T43); was 1,200
         r.cleanup = { "sv_autobunnyhopping 0" };
 
         // 0 setup
@@ -193,6 +224,7 @@ namespace MoveVis {
         // 2 lane
         r.steps.push_back({ "lane", [st, need](Run& r) -> Res {
             if (std::find(st->modes.begin(), st->modes.end(), "strafe") == st->modes.end()) {
+                if (GoMoveSpot(r, st->lane.spotState, st->lane.spotAt) == Wait) return Wait;
                 st->lane.start = GetAbsOrigin(r.local); st->lane.yaw = ViewAngles(r.client).y;   // standing only: no lane needed
                 return Next;
             }
@@ -342,7 +374,7 @@ namespace MoveVis {
         }
         const int   want  = r.ParamI("ticks", 300);
         const float burst = r.ParamF("burst", 4.f);
-        const float need  = r.ParamF("lane", 1200.f);
+        const float need  = r.ParamF("lane", 1100.f);   // 1,100: the move spot (1210 -1968 -352) has 1,136 at best (T43); was 1,200
         r.cleanup = { "sv_autobunnyhopping 0" };
 
         r.steps.push_back({ "setup", [st](Run& r) -> Res {

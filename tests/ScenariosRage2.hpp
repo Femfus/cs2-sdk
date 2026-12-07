@@ -99,6 +99,8 @@ namespace Rage2 {
              wallNoAw = 0, outFov = 0, team = 0, teamTicks = 0;
         float fovWorst = 0.f;
         int  lastPressTick = -100;
+        int  aliveTick[65] = {};        // per slot: the last tick (first call) the pawn was seen alive
+        int  firstTick = -1;            // the watch's first tick: a press before it can't be judged dead or alive
         std::vector<int> pressSlots;
         std::string first;              // the first violation, for the report
 
@@ -113,7 +115,12 @@ namespace Rage2 {
         void Tick(Run& r) {
             if (!r.ctx || !r.local || r.ctx->tick == lastTick) return;
             lastTick = r.ctx->tick;
+            if (firstTick < 0) firstTick = r.ctx->tick;
             ++ticks;
+            for (int sl = 1; sl <= 64; ++sl) {
+                uintptr_t sp = SlotPawn(sl);
+                if (sp && IsAlive(sp) && Read<int32_t>(sp + EO::m_iHealth) > 0) aliveTick[sl] = r.ctx->tick;
+            }
             const Vector3 eye = r.ctx->eye;
             int localTeam = TeamOf(r.local);
             // ---- this tick's decision ----
@@ -180,7 +187,20 @@ namespace Rage2 {
                 lastPressTick = s.tick;
                 if (s.ready > 0) { ++notReady; Note("press tick %d: weapon ready in %d ticks", s.tick, s.ready); }
                 uintptr_t p = s.pawn;
-                if (!p || !IsAlive(p) || Read<int32_t>(p + EO::m_iHealth) <= 0) { ++dead; Note("press tick %d: target slot %d dead", s.tick, s.slot); }
+                // dead at the press: not alive now and not seen alive on the press tick either. Tick
+                // runs on a tick's first CreateMove call; a press on a later call of tick T is seen
+                // here on T + 1, when this very shot's kill (press -> hit 1 tick) may already show
+                // (T43: kill "press tick 232851: target slot 31 dead", 1 of 3 presses, every kill)
+                bool deadNow = !p || !IsAlive(p) || Read<int32_t>(p + EO::m_iHealth) <= 0;
+                // (and T43 again: "press #1 ... seen alive last on tick 0": the case's first press came on
+                // the tick before the watch's first one; the shot killed it by then)
+                bool seenAlive = (s.slot >= 1 && s.slot <= 64 && aliveTick[s.slot] >= s.tick) || s.tick < firstTick;
+                if (deadNow && !seenAlive) {
+                    ++dead;
+                    Note("press tick %d: target slot %d dead (seen alive last on tick %d, read on %d; pawn %s the slot's, health %d, alive %d, press #%ld)",
+                         s.tick, s.slot, s.slot >= 1 && s.slot <= 64 ? aliveTick[s.slot] : -1, r.ctx->tick,
+                         p && p == SlotPawn(s.slot) ? "==" : "!=", p ? Read<int32_t>(p + EO::m_iHealth) : -1, p && IsAlive(p) ? 1 : 0, presses);
+                }
                 else if (IsDormant(p)) { ++dormant; Note("press tick %d: target slot %d dormant", s.tick, s.slot); }
                 if (s.wall) {
                     if (!g_cfg.rage_autowall) { ++wallNoAw; Note("press tick %d: a wall shot with autowall off", s.tick); }
@@ -496,8 +516,13 @@ namespace Rage2 {
                         }
                     }
                 }
+                // the shots reached: autofire off (no more damage: the health order L < B < H stays),
+                // the choice still watched until 10 ticks were checked (T43: fov_side's 3 presses came
+                // within 5 checked ticks after the settling, too few for the ">= 10 ticks" check)
+                bool shotsDone = c.rc.shots > 0 && (int)(Ragebot::g_shots - ps->shots0) >= c.rc.shots;
+                if (shotsDone && !Ragebot::g_pressNow) g_cfg.rage_autofire = false;
                 bool done = GetTickCount64() - ps->winMs >= (ULONGLONG)c.ms ||
-                            (c.rc.shots > 0 && (int)(Ragebot::g_shots - ps->shots0) >= c.rc.shots);
+                            (shotsDone && (c.kind == PCycle || ps->checked >= 10));
                 if (!done) return Wait;
                 if (!RageOffSafe()) return Wait;
                 if (Pending(ps->logStart) && GetTickCount64() - ps->winMs < (ULONGLONG)c.ms + 1000) return Wait;

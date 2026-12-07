@@ -417,6 +417,11 @@ off / Backward / Jitter 180 115.4 units, Spin 45 106.1 (0.4 deg off); scoped AWP
 
 ## Ragebot / anti-aim checks (T40)
 
+`mp_warmup_start` begins with a freeze time of its own (~7-11 s measured in T43, `mp_freezetime 0` or not):
+the rage setup (`PushRageSetup`) waits until `m_bFreezePeriod` is clear. Script `setup` still waits a
+fixed `setupwait` (5 s, tests/Script.hpp): run rage scripts with `setupwait=15` until it waits for the freeze
+flag too (presses in it are labelled `freeze`).
+
 C++ scenarios in `tests/ScenariosRage2.hpp` and two scripts. Every limit has its reason; limits marked
 **provisional** were set without a game run (written while the game was in use) and the first in-game
 run settles them (measured value into the comment, the limit kept or moved with a reason).
@@ -876,7 +881,7 @@ run settles them (change the limit and its comment together).
 
 Knife. Modes (`modes=stand,strafe`): `stand` = jump held in place with the bhop (`Movement::g_testHold`),
 until `landings` (50) landings; `strafe` = W + jump + auto-strafe Directional in bursts of `burst` s (4) along
-a lane: the most open of 16 directions where the player stands with `lane` (1,200) units clear (hull path:
+a lane: the most open of 72 directions (5 deg) with `lane` (1,100) units clear, from the move spot (de_nuke `1210 -1968 -352`, the user's pick, T43: 1,164 units along yaw 90 measured; `spot=x,y,z` moves it, `spot=here` stays where the player stands; `bhop` starts there too) (hull path:
 eye and knee height, centre and +-16 to the sides), else, on de_nuke, the rage spot. A burst ends before the
 lane does, at a wall (a one-tick speed loss > 30 %) or after `burst` s; the player goes back to the start and
 the next one begins (up to 60). Per landing, as the `bhop` scenario samples it: grounded ticks between two
@@ -1049,7 +1054,7 @@ the bhop mode, the strafer's state, anti-aim and the counters.
 
 ### `diag` (the self check)
 
-`python tests/run.py diag [freeze=0] [gate=0]`: no bot; aims at the floor; a probe press = attack pressed on one
+`python tests/run.py diag [freeze=0] [gate=0]`: no bot; setup and the return to warmup wait until the warmup restart's own freeze time is over (~7-11 s even with `mp_freezetime 0`, T43); aims at the floor; a probe press = attack pressed on one
 tick (value + changed + a step at 0 + the history entry, `UserCmd::Cmd::Press`) and let go on the next, judged
 fired when the weapon's next attack tick moved within 4 ticks. Checks: `control` (AK out and ready) fired;
 `deploy` (the Deagle selected, the probe the tick after it is active) -> `deploy`; `reload` (`sv_infinite_ammo 2`,

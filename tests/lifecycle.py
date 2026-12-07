@@ -36,6 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUN = os.path.join(ROOT, "tests", "run.py")
 # written by the DLL when the game state changes (tests/run.py game_state reads it too)
 STATE = os.path.join(os.environ.get("APPDATA", ""), "MollySDK", "tests", "state.txt")
+LOG = os.path.join(os.environ.get("APPDATA", ""), "MollySDK", "log.txt")
 
 TH32CS_SNAPPROCESS = 0x2
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -262,6 +263,17 @@ def main():
         ok, _ = step(tag + " eject", ["--eject"])
         if not ok:
             return 3
+        # run.py refuses to inject while log.txt was written < 3 s ago without loaded.txt ("another
+        # copy is loaded"): the unload's own last lines make it look live right after an eject
+        # (T43: loop 1's reinject hit that 0.4 s after the eject). Let it go quiet first (<= 10 s).
+        t0 = time.time()
+        while time.time() - t0 < 10:
+            try:
+                if time.time() - os.path.getmtime(LOG) >= 3.5:
+                    break
+            except OSError:
+                break
+            time.sleep(0.25)
         ok, life = step(tag + " reinject", ["life_probe"])
         if not ok:
             return 3
