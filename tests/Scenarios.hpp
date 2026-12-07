@@ -2340,10 +2340,18 @@ namespace Tests {
     //               case passed by construction); the check also wants Diag::DeployByTick;
     //   reload      sv_infinite_ammo 2, the clip fired empty (taps), the probe at clip 0;
     //   freeze      mp_warmup_end + mp_freezetime 4 + mp_restartgame 1, the probe in the freeze time;
-    //   gate        dbg.no_spares + dbg.no_alloc on and the dbg mouse step off
-    //               (g_dbgSkipMouseStep): the command has no step object at all for the press,
-    //               so it must be labelled attack_gate (T44 R1-1: with the mouse step the press
-    //               borrowed it, fired, and "fired" passed; it can fail now).
+    //   bitonly     dbg.no_spares + dbg.no_alloc on and the dbg mouse step off
+    //               (g_dbgSkipMouseStep): the command has no step object for the press, so it
+    //               goes out with the attack bit and no pressed step. Measured (T50): the game
+    //               FIRES such a press (the T44 premise "bit only = attack_gate" was wrong, the
+    //               old gate case failed fired 3/3), so this case wants fired, with the sent
+    //               command read and no attack step in it (else the case tested nothing);
+    //   gate        the probe's press left out of the command (Diag::g_probeDrop: recorded as
+    //               a press, never written: after_rage 0, sent 0), the way a press that a
+    //               feature drops before the command goes out looks: attack_gate. No server
+    //               refusal of a press that did go out is known to force (when / history index
+    //               outside their range are unverified), so this is the label's only tested path.
+    //   gate=0 skips both.
     constexpr int kDiagVotes = 3;
     inline void BuildDiag(Run& r) {
         struct Vote { std::string label; bool ok; };
@@ -2500,10 +2508,11 @@ namespace Tests {
             Tests::RoundState rs = Tests::ReadRound(r.client);   // the warmup restart's own freeze time (setup)
             return r.StepMs() > 5000 && r.local && IsAlive(r.local) && !(rs.ok && rs.freeze) ? Next : Wait;
         }, 40000 });
-        // attack_gate: the step pool hidden, the allocator off and no dbg mouse step to borrow
-        size_t gateArm = r.steps.size();
-        r.steps.push_back({ "gate", [arm](Run& r) -> Res {
-            if (!r.ParamI("gate", 1)) { r.Out("  gate case skipped (gate=0)"); return Next; }
+        // bitonly: the step pool hidden, the allocator off and no dbg mouse step to borrow: the
+        // press goes out as the bit alone, and the game fires it
+        size_t bitArm = r.steps.size();
+        r.steps.push_back({ "bitonly", [arm](Run& r) -> Res {
+            if (!r.ParamI("gate", 1)) { r.Out("  bitonly case skipped (gate=0)"); return Next; }
             if (r.First()) {
                 UserCmd::g_dbgNoSpares = true; UserCmd::g_dbgNoAlloc = true; g_dbgSkipMouseStep = true;
                 r.Cmd("setang 89 0 0");
@@ -2513,9 +2522,29 @@ namespace Tests {
             arm();
             return Next;
         }, 6000 });
-        r.steps.push_back(result("gate", "attack_gate", gateArm, [](bool fired, int why, const Diag::Rec&) { return !fired && why == Diag::NfGate; }));
-        r.steps.push_back({ "gate off", [](Run& r) -> Res {
+        r.steps.push_back(result("bitonly", "fired, sent with the bit and no attack step", bitArm, [](bool fired, int, const Diag::Rec& rec) {
+            return fired && rec.fin.ok && rec.fin.atkBit && !rec.fin.atkStep;
+        }));
+        r.steps.push_back({ "bitonly off", [](Run& r) -> Res {
             UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false;
+            (void)r;
+            return Next;
+        }, 0 });
+        // attack_gate: the press dropped before the command went out
+        size_t gateArm = r.steps.size();
+        r.steps.push_back({ "gate", [arm](Run& r) -> Res {
+            if (!r.ParamI("gate", 1)) { r.Out("  gate case skipped (gate=0)"); return Next; }
+            if (r.First()) { Diag::g_probeDrop = true; return Wait; }
+            if (r.StepMs() < 300 || ReadyIn(r) > 0) return Wait;
+            Diag::g_probeDrop = true;      // (Diag::Stop / Reset clear it)
+            arm();
+            return Next;
+        }, 6000 });
+        r.steps.push_back(result("gate", "attack_gate", gateArm, [](bool fired, int why, const Diag::Rec& rec) {
+            return !fired && why == Diag::NfGate && rec.afterRage == 0;
+        }));
+        r.steps.push_back({ "gate off", [](Run& r) -> Res {
+            Diag::g_probeDrop = false;
             (void)r;
             return Next;
         }, 0 });

@@ -190,18 +190,24 @@ namespace Diag {
     inline int  g_probeTick = -1;        // the tick it pressed on
     inline int  g_probeRelease = -1;     // let go on the first tick >= this one
     inline int  g_probeRelTick = -1;     // the tick the release was written on (-1: not yet)
+    // diag "gate": the probe's press is left out of the command (recorded as a press, never
+    // written), the way a press a feature drops before the command goes out looks: after_rage 0,
+    // sent 0 -> attack_gate. Off again with Reset / Stop (every run's start and end) / the case's end.
+    inline bool g_probeDrop = false;
 
     inline void Reset() {
         for (int i = 0; i < ShotLog::kMax; ++i) g_rec[i] = Rec{};
         for (int i = 0; i < kProbes; ++i) g_probe[i] = Rec{};
         g_seen = 0; g_probeN = 0; g_probeArm = 0; g_probeTick = g_probeRelease = g_probeRelTick = -1;
+        g_probeDrop = false;
     }
     // A probe pressed and not let go yet (a run ended / a new one started in between): the
     // release goes out the Hold way (Tests::g_releaseButtons, a release step for a few ticks,
     // written by PreCmd with or without a run), so attack is never left held (T44 #11).
     inline void Stop() {
-        if (g_probeTick >= 0 && g_probeRelTick < 0) { Tests::g_releaseButtons |= UserCmd::IN_ATTACK; Tests::g_releaseTick = -1; }
+        if (g_probeTick >= 0 && g_probeRelTick < 0 && !g_probeDrop) { Tests::g_releaseButtons |= UserCmd::IN_ATTACK; Tests::g_releaseTick = -1; }
         g_probeArm = 0; g_probeTick = g_probeRelease = g_probeRelTick = -1;
+        g_probeDrop = false;
     }
 
     inline int TickBase(uintptr_t ctrl) { return (ctrl && Ragebot::m_nTickBase) ? (int)Read<uint32_t>(ctrl + Ragebot::m_nTickBase) : -1; }
@@ -357,12 +363,13 @@ namespace Diag {
         // exactly press + 1: a skipped tick no longer leaves attack held (T44 #11). No command
         // that tick: the Hold-style release (Stop) instead.
         if (g_probeTick == tick && g_probeRelTick < 0) {
-            if (ctx.cmd.Ok()) ctx.cmd.Press(UserCmd::IN_ATTACK);
+            if (ctx.cmd.Ok() && !g_probeDrop) ctx.cmd.Press(UserCmd::IN_ATTACK);
             g_probeRelease = tick + 1;
         } else if (g_probeRelease >= 0 && tick >= g_probeRelease) {
             if (g_probeRelTick < 0) g_probeRelTick = tick;
             if (tick == g_probeRelTick) {
-                if (ctx.cmd.Ok()) ctx.cmd.Release(UserCmd::IN_ATTACK);
+                if (g_probeDrop) {}                                  // nothing was pressed
+                else if (ctx.cmd.Ok()) ctx.cmd.Release(UserCmd::IN_ATTACK);
                 else { Tests::g_releaseButtons |= UserCmd::IN_ATTACK; Tests::g_releaseTick = -1; }
             } else { g_probeRelease = -1; g_probeTick = -1; g_probeRelTick = -1; }
         }
@@ -437,7 +444,10 @@ namespace Diag {
         if (r.gap || !r.fin.ok) return NfUnread;                       // no sent command read for the press tick: unknown, not the gate
         if (r.afterRage == 0) return NfGate;                           // the press was not in the command after the ragebot
         if (r.afterRage == 1 && !r.fin.atkBit && !r.fin.atkStep) return NfCancelled;
-        if (!r.fin.atkStep) return NfGate;                             // bit only: acts a tick late / not a fresh press
+        if (!r.fin.atkBit && !r.fin.atkStep) return NfGate;            // sent with neither: the press never went out
+        // bit only, no pressed step: NOT the gate. Measured (T50, diag bitonly): the game fires
+        // such a press on its own tick, so a bit-only press that did not fire has another cause
+        if (!r.fin.atkStep) return NfUnknown;
         if (!(r.fin.atkWhen >= 0.f && r.fin.atkWhen < 1.f)) return NfGate;
         if (r.fin.hist < 0 || r.fin.hist >= r.fin.histN) return NfGate;   // unverified: no attack history entry
         return NfUnknown;
