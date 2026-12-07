@@ -90,6 +90,7 @@ namespace Tests {
         int         env = 0;                 // cases given up for environment reasons (tests/Script.hpp EnvHandle): ENV, not FAIL
         bool        envFail = false;         // failMsg is an environment problem (counted in env, not fail)
         bool        focusSleepOff = false;   // "engine_no_focus_sleep 0" sent at Start (the overlay frame check)
+        bool        warm = false;            // the overlay warm-up is over, the first step may run (RunTick)
         // per-tick context (set before every step call)
         int         tick = -1;
         uintptr_t   client = 0, local = 0;
@@ -466,13 +467,17 @@ namespace Tests {
             bool on = r.ParamI("overlay", 1) != 0 && !hidden;
             r.Out("overlay: %s (overlay=%d%s, %.1f s)", ov, r.ParamI("overlay", 1), hidden ? ", hidden by F8" : "", s);
             if (on) {
-                // ~30 fps x run time, a little under (unfocused frame rate). Only when Start could
-                // send "engine_no_focus_sleep 0": without it an unfocused game draws ~20 fps.
-                int want = r.focusSleepOff ? (int)(25.0 * s) : 1;
+                // ~30 fps x run time, a little under (unfocused frame rate), less 2 frames for
+                // the first panel frame's lag (it only matters on short runs). Only when Start
+                // could send "engine_no_focus_sleep 0": without it an unfocused game draws ~20 fps.
+                // A run is never shorter than the warm-up (RunTick: kWarmFrames frames or
+                // kWarmMs first), so a run whose steps take 0 s still has frames to count.
+                int rate = (int)(25.0 * s) - 2;
+                int want = r.focusSleepOff && rate > 1 ? rate : 1;
                 bool inside = frames > 0 && rc[2] > 0.f && rc[3] > 0.f && rc[0] >= 0.f && rc[1] >= 0.f &&
                               rc[0] + rc[2] <= scr[0] + 0.5f && rc[1] + rc[3] <= scr[1] + 0.5f;
                 r.AddCheck(frames > 0 && frames >= want, "overlay: panel drawn in %d frames (> 0, >= %d%s)", frames, want,
-                           r.focusSleepOff ? " = 25/s" : ": engine_no_focus_sleep not sent, no frame rate floor");
+                           r.focusSleepOff ? " = 25/s less 2" : ": engine_no_focus_sleep not sent, no frame rate floor");
                 r.AddCheck(inside, "overlay: panel rect %.0f,%.0f %.0fx%.0f inside the screen %.0fx%.0f", rc[0], rc[1], rc[2], rc[3], scr[0], scr[1]);
             } else r.AddCheck(frames == 0, "overlay: hidden, panel drawn in %d frames (== 0)", frames);
         }
@@ -730,6 +735,24 @@ namespace Tests {
         g_cfg.rage_autostop = cfgSave;
     }
 
+    // Overlay warm-up: the first step runs once the panel of this run has drawn kWarmFrames
+    // frames, or kWarmMs after the start (whichever comes first; at once with overlay=0 or
+    // F8). Without it a run whose steps all finish on the first tick (probe, cmd,
+    // cfg_roundtrip: 0.0 s) ends before the render thread drew a single frame, and the
+    // overlay check in Finish failed although the overlay was fine. A real overlay problem
+    // still fails: a released-by-time warm-up leaves too few frames for the floor there.
+    constexpr int       kWarmFrames = 3;
+    constexpr ULONGLONG kWarmMs = 500;
+    inline bool OverlayWarm(const Run& r) {
+        char ov[160]; float rc[4] = {}, scr[2] = {}; bool hidden = false;
+        int frames = TestOverlay::Stats(ov, sizeof(ov), rc, scr, &hidden);
+        if (r.ParamI("overlay", 1) == 0 || hidden || frames >= kWarmFrames) return true;
+        if (GetTickCount64() - r.runStart < kWarmMs) return false;
+        Log::Warn("[test] overlay warm-up: %d/%d panel frames after %llu ms, the run starts anyway",
+                  frames, kWarmFrames, (unsigned long long)kWarmMs);
+        return true;
+    }
+
     // OnCreateMove with g_runLock held.
     inline void RunTick(TickContext& ctx) {
         int tick = ctx.tick;
@@ -765,6 +788,11 @@ namespace Tests {
         if (tick == r.tick) return;              // once per tick (CreateMove also runs per frame)
         r.tick = tick; r.client = client; r.local = local;
         TestOverlay::Publish(r);                 // the overlay's snapshot (tests/Overlay.hpp)
+        if (!r.warm) {
+            if (!OverlayWarm(r)) return;
+            r.warm = true;
+            r.stepStart = GetTickCount64();      // the first step's timeout counts from here
+        }
         if (r.i >= r.steps.size()) { Finish(false, nullptr, true); return; }
         Step& s = r.steps[r.i];
         r.jumped = false;
