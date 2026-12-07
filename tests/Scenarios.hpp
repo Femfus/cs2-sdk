@@ -955,6 +955,7 @@ namespace Tests {
         float   vmax = 0.f, thr = 0.f, pre = 0.f;
         std::vector<float> sp;
         int     air = 0;
+        LONG    dropped0 = 0, made0 = 0;      // UserCmd::g_stepsDropped / StepAlloc::g_made at setup
         struct Res { int mode; float pre; std::vector<float> sp; int toThr, toFive, air; std::string states; };
         std::vector<Res> res;
     };
@@ -981,6 +982,7 @@ namespace Tests {
             if (Ragebot::g_stopFail) return r.Failf("auto-stop is off in this build (see the [ragebot] auto-stop line at injection)");
             TestConfig(r);
             r.Cmd("sv_cheats 1; engine_no_focus_sleep 0; host_timescale 1");
+            st->dropped0 = UserCmd::g_stepsDropped; st->made0 = StepAlloc::g_made;
             Vector3 o = GetAbsOrigin(r.local), eye = EyePos(r.local), low = o; low.z += 40.f;
             float view = ViewAngles(r.client).y;
             for (int k = 0; k < 8; ++k) {
@@ -1068,6 +1070,9 @@ namespace Tests {
             r.AddCheck(doff < 25.f, "off: first tick after letting go took %.1f u/s off (< 25: friction only)", doff);
             r.AddCheck(off.toThr < 0 || off.toThr > q.toThr, "off (friction) under thr after %d ticks, slower than quick (%d)", off.toThr, q.toThr);
             r.AddCheck(!q.air && !f.air, "on the ground all the time (air ticks quick %d, full %d)", q.air, f.air);
+            // every key change had a step object (the first stop tick needs a release and a press)
+            r.AddCheck(UserCmd::g_stepsDropped == st->dropped0, "no key change lost for want of a step object (%ld dropped; step objects made %ld)",
+                       (long)(UserCmd::g_stepsDropped - st->dropped0), (long)(StepAlloc::g_made - st->made0));
             return Next;
         }, 0 });
     }
@@ -2172,7 +2177,101 @@ namespace Tests {
         }, 3000 });
     }
 
-    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip"; }
+
+    // ---- scenario "steps": a command gets as many step objects as its key changes need ----
+    // On 8 ticks the step puts six button steps into the live command (press + release of
+    // forward, back and left at when 0.1 .. 0.6, through UserCmd::Raw::AddStep as the features
+    // do) with the game's own spare objects hidden (dbg.no_spares for that call: only objects
+    // the SDK made, engine/StepAlloc.hpp, count), then takes them out again (RemoveSteps; the
+    // button state is never touched, so nothing of it is sent). Checks per tick: all six were
+    // added, the live list then passes the server's step check (GateOk: <= 32, time order),
+    // and the list is intact before and after (every object up to allocated_size non-null and
+    // there once; none of the objects it held went missing).
+    struct StepListInfo { int n = 0, alloc = 0; bool ok = false; CSubtickMoveStep* el[UserCmd::kMaxSteps] = {}; };
+    inline bool ReadStepList(uintptr_t c, StepListInfo& o) {
+        o = StepListInfo{};
+        __try {
+            CBaseUserCmdPB* base = UserCmd::Raw::Base(c);
+            if (!base) return false;
+            auto& f = base->subtick_moves;
+            o.n = f.current_size;
+            o.alloc = f.rep ? f.rep->allocated_size : 0;
+            if (o.n < 0 || o.alloc < o.n || o.alloc > UserCmd::kMaxSteps || (o.alloc && !f.rep)) return false;
+            o.ok = true;
+            for (int i = 0; i < o.alloc; ++i) {
+                o.el[i] = f.rep->elements[i];
+                if (!o.el[i]) o.ok = false;
+                for (int j = 0; j < i; ++j) if (o.el[j] == o.el[i]) o.ok = false;
+            }
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    struct StepsTry { int added = 0, live = 0, gate = 0; bool gateOk = false, fault = false; };
+    inline StepsTry StepsAddRemove(uintptr_t c) {
+        using namespace UserCmd;
+        constexpr uint64_t keys[3] = { IN_FORWARD, IN_BACK, IN_MOVELEFT };
+        StepsTry t;
+        bool hid = g_dbgNoSpares;
+        g_dbgNoSpares = true;
+        __try {
+            CBaseUserCmdPB* base = Raw::Base(c);
+            if (base) {
+                for (int i = 0; i < 6; ++i)
+                    if (Raw::AddStep(base, keys[i / 2], (i & 1) == 0, 0.1f * (i + 1), StepPlain)) ++t.added;
+                t.live = base->subtick_moves.current_size;
+                t.gateOk = Raw::GateOk(base, t.gate);
+                for (uint64_t k : keys) Raw::RemoveSteps(base, k);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { t.fault = true; }
+        g_dbgNoSpares = hid;
+        return t;
+    }
+    inline void BuildSteps(Run& r) {
+        struct St { int done = 0, ok = 0, last = -1; LONG made0 = 0; std::string fails; };
+        auto st = std::make_shared<St>();
+        r.steps.push_back({ "steps", [st](Run& r) -> Res {
+            if (r.First()) {
+                if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first");
+                TestConfig(r);
+                Hold(0);
+                st->made0 = StepAlloc::g_made;
+                return Wait;
+            }
+            if (!r.ctx || !r.ctx->cmd.Ok() || r.tick == st->last) return Wait;
+            uintptr_t c = r.ctx->cmd.C();
+            if (r.ctx->cmd.HasStep(UserCmd::IN_FORWARD, true) || r.ctx->cmd.HasStep(UserCmd::IN_BACK, true) ||
+                r.ctx->cmd.HasStep(UserCmd::IN_MOVELEFT, true)) return Wait;   // a key of the player's: another tick
+            st->last = r.tick;
+            StepListInfo before, after;
+            if (!ReadStepList(c, before)) return Wait;
+            r.ctx->cmd.Touch();
+            StepsTry t = StepsAddRemove(c);
+            bool read = ReadStepList(c, after);
+            bool kept = read;
+            for (int i = 0; i < before.alloc && kept; ++i) {
+                bool in = false;
+                for (int j = 0; j < after.alloc && !in; ++j) in = after.el[j] == before.el[i];
+                kept = in;
+            }
+            bool pass = !t.fault && t.added == 6 && t.live == before.n + 6 && t.gateOk && before.ok && read && after.ok &&
+                        kept && after.n == before.n && after.alloc >= before.alloc;
+            char b[256];
+            snprintf(b, sizeof(b), "tick %d: live %d, objects %d -> %d; added %d of 6 (live %d), gate %s (%d), list intact %d/%d, objects kept %d%s",
+                     r.tick, before.n, before.alloc, after.alloc, t.added, t.live, t.gateOk ? "ok" : "FAIL", t.gate,
+                     before.ok, after.ok, kept, t.fault ? ", FAULT" : "");
+            r.Out("%s", b);
+            if (pass) ++st->ok; else { st->fails += "\n  "; st->fails += b; }
+            if (++st->done < 8) return Wait;
+            r.AddCheck(StepAlloc::Ok() && !UserCmd::g_dbgNoAlloc, "step allocator on (%s; objects made so far %ld, this run %ld)",
+                       StepAlloc::Ok() ? "resolved" : (StepAlloc::g_tried ? "failed closed" : "not resolved"),
+                       (long)StepAlloc::g_made, (long)(StepAlloc::g_made - st->made0));
+            r.AddCheck(st->ok == st->done, "%d of %d commands took six key steps with the game's spares hidden, list intact%s",
+                       st->ok, st->done, st->fails.c_str());
+            return Next;
+        }, 4000 });
+    }
+
+    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
@@ -2181,6 +2280,7 @@ namespace Tests {
         if (r.scenario == "rage_moving"){ BuildMove(r, true);  return true; }
         if (r.scenario == "rage_settings"){ BuildSettings(r); return true; }
         if (r.scenario == "stop_phys")  { BuildStopPhys(r); return true; }
+        if (r.scenario == "steps")      { BuildSteps(r); return true; }
         if (r.scenario == "smoke")      { BuildSmoke(r); return true; }
         if (r.scenario == "bhop")       { BuildBhop(r); return true; }
         if (r.scenario == "antiaim")    { BuildAntiAim(r); return true; }

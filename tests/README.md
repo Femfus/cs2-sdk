@@ -163,6 +163,7 @@ step); other scenarios get the step / progress / checks part only. Drawing is in
 | `rage_move` | ~77 s | Shooting while strafing: auto-stop off / Quick / Full, a Deagle, Quick with anti-aim, the same with hit chance 0, an SSG's early stop after its bolt (below) |
 | `rage_moving` | ~12 s | The ragebot against a walking bot (AK, Deagle): hit rate and miss reasons (below) |
 | `stop_phys` | ~5 s | Auto-stop physics without a bot: speed per tick for off / Quick / Full (below) |
+| `steps` | < 1 s | Six key steps put into 8 live commands with the game's spare step objects hidden: all added (new objects from `engine/StepAlloc.hpp`), the server's step check passes, no object lost or doubled; then taken out again (below) |
 | `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot); checks the origin is read (finite, not 0) and all 32 traces came back (0-4000 units) |
 | `cmd` | < 1 s | Sends one console line: `cmd c=sv_cheats+1` (`+` = space); checks it went out. With no `c=` (a full-suite run) it sends a harmless `echo` line, so it passes instead of failing on usage |
 
@@ -314,7 +315,10 @@ then per case: still, A held to full speed, then off = A let go (friction), Quic
 ragebot's auto-stop forced through `Tests::ApplyMove` (`g_forceStop`: the real `Ragebot::StopPre / StopDecide /
 StopApply`, as if a target held the shot back; the ragebot itself is off, no bot). Speed after k commands, k = 0..16.
 Checks: the first stopped command takes >= 30 u/s off (friction alone ~17: a write one tick late fails this), Quick
-under 0.34 x max speed in <= 6 ticks, Full under 5 u/s in <= 11 and stays there, off slower than Quick, never in the air.
+under 0.34 x max speed in <= 6 ticks, Full under 5 u/s in <= 11 and stays there, off slower than Quick, never in the air,
+and no key change went without a step object (`UserCmd::g_stepsDropped`; the first stop tick needs a release and a
+press, and a command often had a single spare object: before the step allocator the first tick then only released,
+"17.3 u/s off", in about half of the runs; `cfg.dbg.no_spares=1 cfg.dbg.no_alloc=1` still shows that).
 Measured 2026-12-04, AK (max 215, line 73.1): Quick / Full 213 178 145 114 87 61 (under the line after 5), Full 36 12 5 0
 (under 5 after 9); off 213 196 180 165 152 ... (under the line after 13).
 
@@ -361,6 +365,15 @@ the bot moving (> 10 u/s) at >= half of them, hit rate >= 30 % (AK) / 20 % (Deag
 50-75 %, Deagle 40-60 %; 47 of 49 misses were `lagcomp/moved`: a miss resolves 16 ticks after the press, by then a
 walking bot has always moved > 2 units, so that reason does not tell lag compensation from spread here.
 
+### `steps`
+
+On 8 ticks: press + release of forward, back and left at when 0.1 .. 0.6 go into the live command through
+`UserCmd::Raw::AddStep` with `dbg.no_spares` on for that call (only objects the SDK made count as spares, so every
+step needs one from the allocator or an earlier run), then `RemoveSteps` takes them out again (the button state is
+never touched). Checks: the allocator resolved, and per command all six added, the server's step check (`GateOk`)
+passes with them, the list is intact before and after (every object up to `allocated_size` there once) and keeps
+every object it had.
+
 ### `bhop`
 
 Stands where you are. Phase 1: jump held 1.5 s with bhop off: must jump at most once (a
@@ -397,9 +410,11 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
 - Test-only switches, not config fields (also with `set` in a script): `dbg.hc_verify 0|1`
   (the ragebot's 2D hit chance against the 3D one on every call: `hc_eq_max`), `dbg.press_ratio
   0|1` (the press step at the weapon's ready ratio, default, or always at 0), `dbg.no_spares 0|1`
-  (act as if the commands had no spare step objects, and put a mouse step into each one: the
-  state in which held keys did nothing; `antiaim` / `stop_phys` print the key-step counts when
-  they did not walk). Back to the
+  (act as if the commands had none of the game's spare step objects, and put a mouse step into
+  each one: the state in which held keys did nothing; the objects the SDK makes,
+  `engine/StepAlloc.hpp`, still count, so the steps go out; `antiaim` / `stop_phys` print the
+  key-step counts when they did not walk), `dbg.no_alloc 0|1` (never make new step objects:
+  with `dbg.no_spares` the shortage as it was before the allocator). Back to the
   defaults when the run ends.
 - `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
   at once, with or without a run. Without a run it changes the player's own config (it

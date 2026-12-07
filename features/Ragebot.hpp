@@ -1228,6 +1228,7 @@ namespace Ragebot {
                 else if (st->has_bits & (CSUBTICKMOVESTEP_BITS_PITCH_DELTA | CSUBTICKMOVESTEP_BITS_YAW_DELTA)) ++mouse;
             }
             int room = objects - other - (mouse > 0 ? 1 : 0);
+            if (!g_dbgNoAlloc) room += StepAlloc::Headroom(f);   // objects the allocator can still make
             uint64_t prev = Raw::PrevSentKeys(c);
             uint64_t k = prev;
             for (int pass = 0; pass < 2; ++pass)          // releases first, then presses

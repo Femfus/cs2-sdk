@@ -5,6 +5,7 @@
 #include <cstdint>
 #include "../interfaces/CUserCMD.hpp"
 #include "../math/Vector.hpp"
+#include "StepAlloc.hpp"
 
 // One user command, for one CreateMove call (ROADMAP O3). Every feature that edits the
 // command (bhop, ragebot, aimbot, anti-aim, the tests, later Lua) goes through this
@@ -92,9 +93,14 @@ namespace UserCmd {
     };
 
     // Test-only (tests/Tests.hpp DbgSet "dbg.no_spares"): act as if the commands had no spare
-    // step objects behind their live steps, the state in which a key change has no object
-    // for its step (seen in the tests after long unfocused runs).
+    // step objects of the game's behind their live steps, the state in which a key change had
+    // no object for its step (seen in the tests after long unfocused runs). Objects the SDK
+    // made (engine/StepAlloc.hpp) still count, so with the allocator the steps still go out.
     inline bool g_dbgNoSpares = false;
+    // Test-only (dbg.no_alloc): never make new step objects (the behaviour before the allocator).
+    inline bool g_dbgNoAlloc = false;
+    // Key changes / button steps that got no step object (tests: stop_phys, "steps").
+    inline volatile LONG g_stepsDropped = 0;
 
     // ---- raw helpers: no SEH, only call them from inside a __try ----
     namespace Raw {
@@ -102,6 +108,66 @@ namespace UserCmd {
         inline CBaseUserCmdPB* Base(uintptr_t c)    { return Pb(c)->base; }
         inline uint64_t*       Value(uintptr_t c)   { return reinterpret_cast<uint64_t*>(c + kButtonValue); }
         inline uint64_t*       Changed(uintptr_t c) { return reinterpret_cast<uint64_t*>(c + kButtonChanged); }
+
+        using StepField = RepeatedPtrField_t<CSubtickMoveStep>;
+
+        // Objects the list holds (live + spare), within the sanity bounds.
+        inline int AllocOf(const StepField& f) {
+            int alloc = f.rep ? f.rep->allocated_size : 0;
+            if (alloc > f.total_size) alloc = f.total_size;
+            if (alloc > kMaxSteps) alloc = kMaxSteps;
+            if (alloc < f.current_size) alloc = f.current_size;
+            return alloc;
+        }
+
+        // A spare object (behind the live steps) we may use: any, or with dbg.no_spares only
+        // one the SDK made.
+        inline bool SpareUsable(const CSubtickMoveStep* st) {
+            return st && (!g_dbgNoSpares || StepAlloc::Ours(st));
+        }
+
+        // One more spare object from the game's allocator (engine/StepAlloc.hpp), or null.
+        // f.rep may move: re-read it after.
+        inline CSubtickMoveStep* NewSpare(StepField& f) {
+            if (g_dbgNoAlloc) return nullptr;
+            return StepAlloc::NewSpare(f);
+        }
+
+        // Index of a usable spare object, making one when there is none; -1 if none.
+        inline int SpareIndex(StepField& f) {
+            int n = f.current_size;
+            int alloc = AllocOf(f);
+            for (int i = n; i < alloc; ++i) if (SpareUsable(f.rep->elements[i])) return i;
+            if (!NewSpare(f)) return -1;
+            return f.rep->allocated_size - 1;
+        }
+
+        // Up to `max` usable spare objects into out (no new ones). Returns how many.
+        inline int CollectSpares(const StepField& f, CSubtickMoveStep** out, int max) {
+            int n = f.current_size, alloc = AllocOf(f), k = 0;
+            for (int i = n; i < alloc && k < max; ++i)
+                if (SpareUsable(f.rep->elements[i])) out[k++] = f.rep->elements[i];
+            return k;
+        }
+
+        // The list becomes `out` (no objects, the first `live` of them live), followed by every
+        // other object it holds (spares not in out, dbg.no_spares' hidden ones): no object is
+        // lost or listed twice, whatever subset of them out names.
+        inline void Commit(StepField& f, CSubtickMoveStep* const* out, int no, int live) {
+            auto* rep = f.rep;
+            if (!rep) return;
+            int alloc = AllocOf(f);
+            CSubtickMoveStep* old[kMaxSteps];
+            for (int i = 0; i < alloc; ++i) old[i] = rep->elements[i];
+            int w = 0;
+            for (int i = 0; i < no && w < alloc; ++i) rep->elements[w++] = out[i];
+            for (int i = 0; i < alloc && w < alloc; ++i) {
+                bool in = false;
+                for (int j = 0; j < no && !in; ++j) in = out[j] == old[i];
+                if (!in) rep->elements[w++] = old[i];
+            }
+            f.current_size = live;
+        }
 
         inline bool HasStep(CBaseUserCmdPB* base, uint64_t button, bool pressed) {
             auto& f = base->subtick_moves;
@@ -137,7 +203,7 @@ namespace UserCmd {
         }
 
         // A button step (press or release) at `when` (fraction of the tick), from a spare
-        // step object.
+        // step object, or a new one when there is none (engine/StepAlloc.hpp).
         //
         // The step list is a protobuf RepeatedPtrField: Clear() keeps the message objects
         // (allocated_size) and only resets current_size, so a spare one can be reused
@@ -145,21 +211,23 @@ namespace UserCmd {
         // again each time. Steps are kept in time order: after the steps with when <=
         // `when` (StepFront: at the very front).
         //
-        // StepOntoFree, when there is no spare object: measured (ragebot), the first call of
-        // a tick has one, but the game's later calls on the same command take it back for
-        // their own mouse step, and the press was lost (the last call is what gets sent).
-        // Then the button goes onto a step that has no button yet (a mouse step), at that
-        // step's time; its view deltas stay (the aimed path strips them anyway). StepRetime:
-        // at `when` instead (Cmd::SetHeld: a key held from the start of the tick).
+        // The game only makes objects for the steps it writes itself, so a command often had
+        // one spare or none for ours (and later calls of the game on the same command take a
+        // spare back for their own mouse step); the allocator now makes the missing ones.
+        // StepOntoFree, when no object can be had at all (allocator off, or at its cap): the
+        // button goes onto a step that has no button yet (a mouse step), at that step's time;
+        // its view deltas stay (the aimed path strips them anyway). StepRetime: at `when`
+        // instead (Cmd::SetHeld: a key held from the start of the tick).
         // False if no step could be added: the button bits alone then act one tick later.
         inline bool AddStep(CBaseUserCmdPB* base, uint64_t button, bool pressed, float when, int flags) {
             auto& f = base->subtick_moves;
-            auto* rep = f.rep;
             int n = f.current_size;
-            if (!rep || n < 0 || n > kMaxSteps) return false;
+            if (n < 0 || n > kMaxSteps || (n > 0 && !f.rep)) return false;
             if ((flags & StepDedupe) && HasStep(base, button, pressed)) return true;   // the game's own, or an earlier call's
-            if (g_dbgNoSpares || n >= rep->allocated_size || n >= f.total_size) {
-                if (!(flags & StepOntoFree)) return false;
+            int si = n < kMaxSteps ? SpareIndex(f) : -1;
+            auto* rep = f.rep;                                     // after SpareIndex: it may have grown the list
+            if (si < 0 || !rep) {
+                if (!(flags & StepOntoFree) || !rep) { InterlockedIncrement(&g_stepsDropped); return false; }
                 for (int i = 0; i < n; ++i) {
                     CSubtickMoveStep* m = rep->elements[i];
                     if (!m || m->button) continue;
@@ -175,10 +243,12 @@ namespace UserCmd {
                     }
                     return true;
                 }
+                InterlockedIncrement(&g_stepsDropped);
                 return false;
             }
-            CSubtickMoveStep* st = rep->elements[n];
+            CSubtickMoveStep* st = rep->elements[si];
             if (!st) return false;
+            rep->elements[si] = rep->elements[n];                  // the spare to slot n (a swap among the spares)
             SetButtonStep(st, button, pressed, when);
             int pos = n;
             if (flags & StepFront) {
@@ -293,8 +363,9 @@ namespace UserCmd {
         //
         // The key steps are rebuilt: at when = 0 the keys go from what the previous command left
         // held to the mapped start state, then at each of the player's key steps to the mapped
-        // new state. Step objects come from the replaced key steps and the list's spare ones; if
-        // they run out the rest is dropped and the next tick's when = 0 steps catch up.
+        // new state. Step objects come from the replaced key steps, the list's spare ones and
+        // new ones (engine/StepAlloc.hpp); only if none can be had is the rest dropped (the next
+        // tick's when = 0 steps then catch up).
         //
         // forced >= 0 (Cmd::SetMoveKeys, ragebot auto-stop): the keys are held all tick, whatever
         // key steps the list has: every key step is replaced, and only the when = 0 change from
@@ -319,13 +390,10 @@ namespace UserCmd {
             auto* rep = f.rep;
             int n = f.current_size;
             if (n < 0 || n > kMaxSteps || (n > 0 && !rep)) return;
-            int alloc = rep ? rep->allocated_size : 0;
-            if (alloc > f.total_size) alloc = f.total_size;
-            if (alloc > kMaxSteps) alloc = kMaxSteps;
-            if (alloc < n || g_dbgNoSpares) alloc = n;
 
-            // (the spare objects only exist up to the most steps a command has had so far, and
-            // a jitter flip needs up to four key changes, so every reusable object counts)
+            // (the game's spare objects only exist up to the most steps a command has had so
+            // far, and a jitter flip needs up to four key changes: reusable objects first, then
+            // new ones from the allocator for the rest)
             // events: key changes to send, in time order
             struct Ev { uint64_t key; bool pressed; float when; };
             Ev ev[kMaxSteps]; int ne = 0;
@@ -367,8 +435,7 @@ namespace UserCmd {
                     pool[np++] = st;
                 }
             }
-            for (int i = n; i < alloc && np < kMaxSteps; ++i)
-                if (CSubtickMoveStep* st = rep->elements[i]) pool[np++] = st;
+            if (rep) np += CollectSpares(f, pool + np, kMaxSteps - np);
 
             // the key changes between the points, releases first at each
             uint64_t cur = prevSent;
@@ -381,8 +448,16 @@ namespace UserCmd {
                 cur = target;
             }
 
+            // objects the events still lack: new ones (the live steps stay within kMaxSteps)
+            while (np < ne && nk + np < kMaxSteps) {
+                CSubtickMoveStep* st = NewSpare(f);
+                if (!st) break;
+                pool[np++] = st;
+            }
+            rep = f.rep;
             // apply as many events as there are objects; the keys then end where the steps end
             int use = ne < np ? ne : np;
+            if (use < ne) InterlockedAdd(&g_stepsDropped, ne - use);
             uint64_t sent = prevSent;
             for (int i = 0; i < use; ++i)
                 sent = ev[i].pressed ? (sent | ev[i].key) : (sent & ~ev[i].key);
@@ -403,8 +478,7 @@ namespace UserCmd {
                 }
                 int live = no;
                 for (int i = use; i < np && no < kMaxSteps; ++i) { ClearStep(pool[i]); out[no++] = pool[i]; }
-                for (int i = 0; i < no; ++i) rep->elements[i] = out[i];
-                f.current_size = live;
+                Commit(f, out, no, live);
             }
 
             *value   = (*value   & ~kMoveKeys) | sent;
@@ -675,13 +749,6 @@ namespace UserCmd {
     }
 
     namespace Raw {
-        inline int AllocOf(const decltype(CBaseUserCmdPB::subtick_moves)& f) {
-            int alloc = f.rep ? f.rep->allocated_size : 0;
-            if (alloc > f.total_size) alloc = f.total_size;
-            if (alloc > kMaxSteps) alloc = kMaxSteps;
-            if (alloc < f.current_size) alloc = f.current_size;
-            return alloc;
-        }
         inline bool SaveSteps(uintptr_t c, CBaseUserCmdPB* base, StepSnap& s) {
             s.ok = false;
             auto& f = base->subtick_moves;
@@ -705,6 +772,17 @@ namespace UserCmd {
             if (!s.ok) return;
             auto& f = base->subtick_moves;
             if (f.rep) {
+                // objects made since the snapshot (engine/StepAlloc.hpp) may sit in slots the
+                // snapshot names: they go behind its objects, so none is lost or listed twice
+                int now = AllocOf(f);
+                CSubtickMoveStep* cur[kMaxSteps];
+                for (int i = 0; i < now; ++i) cur[i] = f.rep->elements[i];
+                int w = s.alloc;
+                for (int i = 0; i < now && w < now; ++i) {
+                    bool in = false;
+                    for (int j = 0; j < s.alloc && !in; ++j) in = s.el[j] == cur[i];
+                    if (!in) { ClearStep(cur[i]); f.rep->elements[w++] = cur[i]; }
+                }
                 for (int i = 0; i < s.alloc; ++i) {
                     CSubtickMoveStep* st = s.el[i];
                     f.rep->elements[i] = st;

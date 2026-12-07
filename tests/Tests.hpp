@@ -210,13 +210,17 @@ namespace Tests {
     // Test-only switches that are not config fields, as "dbg.<name>" (set / cfg.dbg.<name>=):
     //   dbg.hc_verify 0|1    Ragebot::g_hcVerify: the 2D hit chance against the 3D one on every call
     //   dbg.press_ratio 0|1  Ragebot::g_pressAtRatio: the press step at the ready ratio (1) or at 0
-    //   dbg.no_spares 0|1    UserCmd::g_dbgNoSpares: no spare step objects (a key change gets no step)
+    //   dbg.no_spares 0|1    UserCmd::g_dbgNoSpares: none of the game's spare step objects count
+    //                        (only the ones the SDK makes, engine/StepAlloc.hpp)
+    //   dbg.no_alloc 0|1     UserCmd::g_dbgNoAlloc: no new step objects (with no_spares: a key
+    //                        change gets no step, the state before the allocator)
     // Only g_cfg itself sets them (a validating copy doesn't); Finish puts them back.
     inline bool DbgSet(bool apply, const char* name, const char* value, std::string& err) {
         bool* knob = !strcmp(name, "dbg.hc_verify") ? &Ragebot::g_hcVerify
                    : !strcmp(name, "dbg.press_ratio") ? &Ragebot::g_pressAtRatio
-                   : !strcmp(name, "dbg.no_spares") ? &UserCmd::g_dbgNoSpares : nullptr;
-        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio, dbg.no_spares)"; return false; }
+                   : !strcmp(name, "dbg.no_spares") ? &UserCmd::g_dbgNoSpares
+                   : !strcmp(name, "dbg.no_alloc") ? &UserCmd::g_dbgNoAlloc : nullptr;
+        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio, dbg.no_spares, dbg.no_alloc)"; return false; }
         if (strcmp(value, "0") && strcmp(value, "1")) { err = std::string("bad value \"") + value + "\" for " + name + " (0 / 1)"; return false; }
         if (apply) {
             *knob = value[0] == '1';
@@ -224,7 +228,7 @@ namespace Tests {
         }
         return true;
     }
-    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; UserCmd::g_dbgNoSpares = false; }
+    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; }
 
     inline bool CfgSet(Config& c, const char* name, const char* value, std::string& err) {
         if (!strncmp(name, "dbg.", 4)) return DbgSet(&c == &g_cfg, name, value, err);
@@ -665,8 +669,9 @@ namespace Tests {
     inline void KsReset() { g_ks = KeyStepStats{}; }
     inline void KsLine(char* out, size_t sz) {
         const KeyStepStats& k = g_ks;
-        snprintf(out, sz, "cmd steps over %d ticks: movement key step %d, button state with movement keys %d, no spare object %d, live mouse step %d, live <= %d, objects >= %d",
-                 k.ticks, k.keyStep, k.valueKeys, k.noSpare, k.mouse, k.liveMax, k.ticks ? k.objsMin : 0);
+        snprintf(out, sz, "cmd steps over %d ticks: movement key step %d, button state with movement keys %d, no spare object %d, live mouse step %d, live <= %d, objects >= %d; step objects made %ld (allocator %s), steps dropped %ld",
+                 k.ticks, k.keyStep, k.valueKeys, k.noSpare, k.mouse, k.liveMax, k.ticks ? k.objsMin : 0,
+                 (long)StepAlloc::g_made, StepAlloc::Ok() ? "on" : (StepAlloc::g_tried ? "off" : "unused"), (long)UserCmd::g_stepsDropped);
     }
     inline void KsCount(uintptr_t c) {
         __try {
