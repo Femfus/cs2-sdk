@@ -552,8 +552,9 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
   each one: the state in which held keys did nothing; the objects the SDK makes,
   `engine/StepAlloc.hpp`, still count, so the steps go out; `antiaim` / `stop_phys` print the
   key-step counts when they did not walk), `dbg.no_alloc 0|1` (never make new step objects:
-  with `dbg.no_spares` the shortage as it was before the allocator). Back to the
-  defaults when the run ends.
+  with `dbg.no_spares` the shortage as it was before the allocator), `dbg.rage_anygroup 0|1`
+  (the ragebot's old rule: a head point / head spread ray counts when it meets any capsule first,
+  T53). Back to the defaults when the run ends.
 - `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
   at once, with or without a run. Without a run it changes the player's own config (it
   stays, but no run reads it: the next run starts from the defaults, so set a run's settings
@@ -896,6 +897,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `rage_jump.txt` | shot-tick model error standing / running / jumping; AK / Deagle / AWP jumping: no air shot, no press on takeoff / landing (held: `tick_held`); scoped SSG jumping / bhop / hc 0: air shots in the apex window, predicted and real speed under 0.34 x max; slow walk; BetterPoint fallback at 1500 | model error 0 (8e-8 jumping); AK / Deagle / AWP 0 presses in 20 s, ~50 takeoff / landing holds |
 | `rage_runshoot.txt` | running / strafing / walking AK (Quick, Full) and Deagle: every press judged and every shot under 0.34 x max, binomial floors | |
 | `rage_targets.txt` | standing / crouching / walking bot (bots can't jump from the console) | |
+| `rage_aa_target.txt` | the ragebot vs anti-aim poses (T53), head only, multipoint off / on, 800 / 1500: (a) facing us pitch 0, (b) backward + pitch down, (c) backward, (d) facing us pitch down, (e) jitter around backward + down. Pose: the bot mimics us with our anti-aim on, then `mimic off` and our anti-aim off before any shot (a mimicking bot faces us on our press ticks); each case checks the pose at the presses (`press_pitch_*`, `press_yaw_rel_*`). Per case an AA line: head / body hits, `body_first` (by group), `aw_body_first`, `group_rejects`. Params `wpn` (deagle / ssg08), `ns` (1 nospread, 0 spread + hit chance `hc`), `shots`; `cfg.dbg.rage_anygroup=1` runs the old rule | not yet measured (see below) |
 | `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (no fewer than 8 segments on a tick the step pool did not cap, >= 1.5 on average, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
 | `chams.txt` | chams: hook verified and materials made; an enemy bot in front drawn with our material (no team / XQZ draws); a team mate in view not drawn with `chams_team` 0, drawn with 1; flat / shaded / glow each draw; the bot behind the thin wall (`bot_visible` 0) drawn by the XQZ pass; still drawn after `bot_kill` + respawn; nothing drawn when off | ~30 entries a frame per bot (9,400-9,600 in 1 s), the same through the wall |
 | `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
@@ -917,6 +919,25 @@ python tests/run.py --eject && python tests/run.py scripts/chams.txt   # unload 
 
 Measured 2026-12-05: both runs pass, `unload: all hooks returned` with chams drawing, `unloaded.txt`
 `result=ok`, the game keeps running.
+
+Anti-aim target metrics (`rage_aa_target.txt`, T53): `bot_pitch` / `bot_yaw_rel` (now: the bot's
+eye pitch, + = down, and how far its eye yaw is off the bot -> us line, 0 facing us, 180 its back to
+us), `bot_pitch_min` / `_max`, `bot_yaw_rel_min` / `_max` (over the case's sampled ticks, from `mark`),
+`press_pitch_min` / `_max`, `press_yaw_rel_min` / `_max` (at the presses), `head_presses` (presses
+aimed at the head), `body_first` (of those, the ones whose eye -> point line enters another hit group
+first on the client capsules of the press tick: the bullet registers that group), `aw_first_n` /
+`aw_body_first` (the same by the engine's own trace: `Autowall::Damage`'s hitgroup of the first
+target record, open-air head presses), `body_hits` (hits - head - killed), `group_rejects`
+(`Ragebot::g_groupRejects`: head points the ragebot dropped because their line meets another group
+first). The case's AA line: `head H/N  body B  killed K  body_first F/P (head .. chest .. neck ..)
+aw_body_first ..  group_rejects ..  pose pitch lo..hi yaw_rel lo..hi`.
+
+Ragebot rule behind it (`features/Ragebot.hpp`, "the aimed hit group"): a head point counts only when
+the line to it meets the head capsule first (`GroupOk`; a wallbang head point only when the engine's
+hitgroup is the head), and the hit chance / exact seed of a head point count only the spread rays
+whose first capsule is the head (`HitChanceWith` / `SeedHits`, `aimGroup`). Body points take any
+group, with the damage of the group met first. `dbg.rage_anygroup 1` (test switch) restores the old
+rule (any capsule) for a baseline in the same build.
 
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument

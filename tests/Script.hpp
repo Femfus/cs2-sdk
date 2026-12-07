@@ -47,6 +47,11 @@ namespace Tests { namespace Script {
         float speed, after; bool air; int toPress;
         bool groundNow; int groundAfter;          // on the ground before the press command / after it (-1 unknown)
         float pspeed, vmax; bool window, fallback, wall; float dmg; bool airNext; float pair, pvz; int hc;   // Ragebot::g_shot / g_acc at the press
+        // anti-aim targets (rage_aa_target.txt): the aimed hitbox, the hit group the eye -> point
+        // line enters first (client capsules; -1 none) and the engine's (autowall trace; -1 not
+        // asked / unavailable), the target's eye pitch and its yaw off the target -> us line
+        int aimHb = -1, firstGroup = -1, awGroup = -1;
+        float bPitch = NAN, bYawRel = NAN;
     };
     struct CaseRun {
         std::string name = "-", desc;
@@ -58,6 +63,9 @@ namespace Tests { namespace Script {
         // the first enemy bot
         int botSamples = 0, botDuckTicks = 0, botAirTicks = 0, botDmg = 0, botDeaths = 0, botHp = -1;
         float botSpMax = 0.f;
+        // its eye pitch and yaw off the bot -> us line (0 facing us, 180 its back to us), per tick
+        long groupRej0 = 0;                 // Ragebot::g_groupRejects at the case start
+        int botAngN = 0; float botPitchMin = 1e9f, botPitchMax = -1e9f, botYawRelMin = 1e9f, botYawRelMax = -1e9f;
         uintptr_t botPawn = 0;
         Vector3 botPrev{};
         bool botHave = false;
@@ -276,6 +284,11 @@ namespace Tests { namespace Script {
         float inaccErrMax = 0.f, spreadErrMax = 0.f;
         float lcHeadMax = 0.f, lcHeadP95 = 0.f, lcPosMax = 0.f, lcPosP95 = 0.f, lcAngMax = 0.f, lcAngP95 = 0.f;
         Diag::Counts why;                   // no-fire / miss reasons (tests/Diag.hpp)
+        // anti-aim targets: head-aimed presses, those whose line meets another group first
+        // (client capsules / the engine's autowall trace), the target's pose at the presses
+        int headP = 0, bodyFirst = 0, awFirstN = 0, awBodyFirst = 0, poseN = 0;
+        float pPitchMin = 1e9f, pPitchMax = -1e9f, pYawRelMin = 1e9f, pYawRelMax = -1e9f;
+        int firstGroups[11] = {};           // head-aimed presses by the group met first (0: none)
     };
     // value at the 95th percentile (nearest rank) of v (sorted here), 0 for none
     inline float P95(std::vector<float>& v) {
@@ -480,6 +493,17 @@ namespace Tests { namespace Script {
             x.spMax = fmaxf(x.spMax, p.speed); x.spSum += p.speed; ++x.spN;
             x.afterMax = fmaxf(x.afterMax, p.after);
             if (p.toPress >= 0) ttp.push_back(p.toPress);
+            if (p.aimHb == Ragebot::HbHead) {
+                ++x.headP;
+                if (p.firstGroup != 1) ++x.bodyFirst;
+                ++x.firstGroups[p.firstGroup >= 1 && p.firstGroup <= 10 ? p.firstGroup : 0];
+                if (p.awGroup >= 0) { ++x.awFirstN; if (p.awGroup != 1) ++x.awBodyFirst; }
+            }
+            if (std::isfinite(p.bPitch)) {
+                ++x.poseN;
+                x.pPitchMin = fminf(x.pPitchMin, p.bPitch); x.pPitchMax = fmaxf(x.pPitchMax, p.bPitch);
+                x.pYawRelMin = fminf(x.pYawRelMin, p.bYawRel); x.pYawRelMax = fmaxf(x.pYawRelMax, p.bYawRel);
+            }
         }
         std::sort(ttp.begin(), ttp.end());
         if (!ttp.empty()) { x.ttpMed = ttp[ttp.size() / 2]; x.ttpMax = ttp.back(); }
@@ -487,6 +511,30 @@ namespace Tests { namespace Script {
         return x;
     }
     inline float HitRate(const Stats& x) { return x.shots ? 100.f * x.hits / x.shots : 0.f; }
+
+    // The bot's eye pitch (m_angEyeAngles.x, + = down) and how far its eye yaw is turned off the
+    // line from it to `local` (0 = facing us, 180 = its back to us). False without a pawn.
+    inline bool BotPose(uintptr_t local, uintptr_t pawn, float& pitch, float& yawRel) {
+        if (!local || !pawn) return false;
+        Vector3 ea = Read<Vector3>(pawn + EO::m_angEyeAngles);
+        if (!std::isfinite(ea.x) || !std::isfinite(ea.y)) return false;
+        float toUs = Aimbot::CalcAngle(GetAbsOrigin(pawn), GetAbsOrigin(local)).y;
+        pitch = ea.x;
+        yawRel = fabsf(Aimbot::AngleDiff(ea.y, toUs));
+        return true;
+    }
+
+    // The hit group the line eye -> point enters first on the target's capsules (client
+    // model, the press tick's capsule cache): what a bullet along it registers. -1 none.
+    inline int FirstGroup(uintptr_t pawn, int tick, const Vector3& eye, const Vector3& point) {
+        Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+        int n = pawn ? Skeleton::HitboxPointsAt(pawn, tick, caps, Skeleton::kMaxBoxes) : 0;
+        Vector3 d = point - eye;
+        float len = d.Length();
+        if (n <= 0 || !(len > 1.f)) return -1;
+        int i = Ragebot::FirstCapsule(eye, d * (1.f / len), len + 64.f, caps, n);
+        return i >= 0 ? caps[i].group : -1;
+    }
 
     // A capsule centre of the bot's head (HbHead) or chest (HbChest): the ragebot's own points.
     inline bool BotPoint(uintptr_t pawn, const Vector3& eye, int hb, Vector3& p, int& group) {
@@ -672,6 +720,32 @@ namespace Tests { namespace Script {
             else if (m == "aa_drawn_leaks") v = AntiAim::g_drawnLeaks - c.st.aaDrawn0;
             else if (m == "aa_drawn_real") v = AntiAim::g_drawnReal - c.st.aaDrawnReal0;
             else if (m == "view_pitch_absmax") v = c.st.pitchAbsMax;
+            else hit = false;
+            if (hit) return true;
+        }
+        // anti-aim target metrics: their own chain too (C1061)
+        {
+            bool hit = true;
+            // anti-aim targets (rage_aa_target.txt): the bot's pose now / over the case's ticks / at
+            // the presses, and head-aimed presses whose line meets another hit group first
+            if (m == "bot_pitch" || m == "bot_yaw_rel") {
+                float bp2 = 0.f, by2 = 0.f;
+                v = botNow(bp) && BotPose(r.local, bp, bp2, by2) ? (m == "bot_pitch" ? bp2 : by2) : kNoSamples;
+            }
+            else if (m == "bot_pitch_min") v = c.botAngN ? c.botPitchMin : kNoSamples;
+            else if (m == "bot_pitch_max") v = c.botAngN ? c.botPitchMax : kNoSamples;
+            else if (m == "bot_yaw_rel_min") v = c.botAngN ? c.botYawRelMin : kNoSamples;
+            else if (m == "bot_yaw_rel_max") v = c.botAngN ? c.botYawRelMax : kNoSamples;
+            else if (m == "press_pitch_min") v = x.poseN ? x.pPitchMin : kNoSamples;
+            else if (m == "press_pitch_max") v = x.poseN ? x.pPitchMax : kNoSamples;
+            else if (m == "press_yaw_rel_min") v = x.poseN ? x.pYawRelMin : kNoSamples;
+            else if (m == "press_yaw_rel_max") v = x.poseN ? x.pYawRelMax : kNoSamples;
+            else if (m == "head_presses") v = x.headP;
+            else if (m == "body_first") v = x.headP ? x.bodyFirst : kNoSamples;
+            else if (m == "aw_first_n") v = x.awFirstN;
+            else if (m == "aw_body_first") v = x.awFirstN ? x.awBodyFirst : kNoSamples;
+            else if (m == "body_hits") v = x.hits - x.head - x.killed;
+            else if (m == "group_rejects") v = (double)(Ragebot::g_groupRejects - c.groupRej0);
             else hit = false;
             if (hit) return true;
         }
@@ -971,6 +1045,27 @@ namespace Tests { namespace Script {
         return o;
     }
 
+    // The case's anti-aim target line ("" without a head-aimed press): head hits / hits that
+    // did not kill, body hits, the head-aimed presses whose line met another group first
+    // (client capsules, by group; the engine's autowall trace), the bot's pose at the presses.
+    inline std::string AaSummary(const State& S) {
+        Stats x = Compute(S);
+        if (!x.headP) return {};
+        char b[400];
+        int o = snprintf(b, sizeof(b), "  %-13s head %d/%d  body %d  killed %d  body_first %d/%d (",
+                         "", x.head, x.hits - x.killed, x.hits - x.head - x.killed, x.killed, x.bodyFirst, x.headP);
+        static const char* kG[11] = { "none", "head", "chest", "stomach", "arm_l", "arm_r", "leg_l", "leg_r", "neck", "g9", "g10" };
+        bool first = true;
+        for (int g = 0; g <= 10 && o > 0 && o < (int)sizeof(b) - 32; ++g)
+            if (x.firstGroups[g]) { o += snprintf(b + o, sizeof(b) - o, "%s%s %d", first ? "" : " ", kG[g], x.firstGroups[g]); first = false; }
+        if (o > 0 && o < (int)sizeof(b) - 160)
+            o += snprintf(b + o, sizeof(b) - o, ")  aw_body_first %d/%d  group_rejects %ld  pose pitch %.0f..%.0f yaw_rel %.0f..%.0f",
+                          x.awBodyFirst, x.awFirstN, (long)(Ragebot::g_groupRejects - S.cur.groupRej0),
+                          x.poseN ? x.pPitchMin : 0.f, x.poseN ? x.pPitchMax : 0.f,
+                          x.poseN ? x.pYawRelMin : 0.f, x.poseN ? x.pYawRelMax : 0.f);
+        return b;
+    }
+
     // The case's prediction / server truth line ("" when nothing was predicted).
     inline std::string TruthSummary(const State& S) {
         Stats x = Compute(S);
@@ -1095,6 +1190,8 @@ namespace Tests { namespace Script {
         r.Out("%s", line.c_str());
         std::string t = TruthSummary(S);
         if (!t.empty()) { S.table.push_back(t); r.Out("%s", t.c_str()); }
+        std::string a = AaSummary(S);
+        if (!a.empty()) { S.table.push_back(a); r.Out("%s", a.c_str()); }
     }
     // A fresh case `idx` (its stats from now on). StartCase: the next case; a retry after an
     // environment problem (EnvHandle) starts the same one again.
@@ -1105,6 +1202,7 @@ namespace Tests { namespace Script {
         S.cur.idx = idx;
         S.cur.logStart = ShotLog::g_count;
         S.cur.tpHeld0 = Ragebot::g_tpHeld; S.cur.seedHeld0 = Ragebot::g_seedHeld;
+        S.cur.groupRej0 = Ragebot::g_groupRejects;
         S.foundTick = -1; S.needAfter = false;
         S.stuckTicks = S.hiddenChecks = 0;
         ShotLog::g_tag = S.cur.idx;
@@ -1315,6 +1413,12 @@ namespace Tests { namespace Script {
             float bvo = Read<Vector3>(pawn + EO::m_vecViewOffset).z;
             if (bvo > 1.f && bvo < 56.f) ++c.botDuckTicks;
             if (!Grounded(pawn)) ++c.botAirTicks;
+            float bp = 0.f, by = 0.f;
+            if (BotPose(r.local, pawn, bp, by)) {
+                ++c.botAngN;
+                c.botPitchMin = fminf(c.botPitchMin, bp); c.botPitchMax = fmaxf(c.botPitchMax, bp);
+                c.botYawRelMin = fminf(c.botYawRelMin, by); c.botYawRelMax = fmaxf(c.botYawRelMax, by);
+            }
         } else c.botHave = false;
         // hit feedback: the damage of each new event (a tick with 2+ events: counted apart)
         long hs = HitFx::g_spawned.load();
@@ -1506,6 +1610,18 @@ namespace Tests { namespace Script {
             S.cur.presses.push_back({ psp, now || leashed ? -1.f : sp, !pgr, S.foundTick >= 0 ? r.tick - S.foundTick : -1,
                                       pgr, now || leashed ? -1 : (gr ? 1 : 0), si.pspeed, acc.vmax > 1.f ? acc.vmax : S.cur.vmax,
                                       si.air && si.pred && si.pair <= kWindowAir, si.fallback, si.wall, si.dmg, si.air, si.pair, si.pvz, si.hc });
+            {   // anti-aim targets: the aimed group vs the group the line meets first, the target's pose
+                Press& pr = S.cur.presses.back();
+                pr.aimHb = si.hitbox;
+                pr.firstGroup = FirstGroup(si.pawn, si.tick, si.eye, si.point);
+                float bp = 0.f, by = 0.f;
+                if (BotPose(r.local, si.pawn, bp, by)) { pr.bPitch = bp; pr.bYawRel = by; }
+                if (si.hitbox == Ragebot::HbHead && !si.wall && r.ctx && Autowall::Begin(r.local, r.ctx->weapon)) {
+                    int hg = 0, walls = 0;
+                    float d = Autowall::Damage(si.eye, si.point, si.pawn, hg, walls);
+                    if (d > 0.f && walls == 0) pr.awGroup = hg;
+                }
+            }
             S.needAfter = now;
             S.foundTick = -1;                     // the next press counts from the target found again
         }
@@ -2497,6 +2613,7 @@ namespace Tests { namespace Script {
             c.aliveTicks = c.airTicks = c.duckTicks = c.walkingTicks = c.takeoffs = c.landings = 0;
             c.spSum = c.spMax = c.spRatioMax = 0.f;
             c.botSamples = c.botDuckTicks = c.botAirTicks = c.botDmg = c.botDeaths = 0; c.botSpMax = 0.f;
+            c.botAngN = 0; c.botPitchMin = c.botYawRelMin = 1e9f; c.botPitchMax = c.botYawRelMax = -1e9f;
             c.errMax = 0.f; c.errSum = 0.0; c.errN = 0;
             for (int& t : c.penTicks) t = 0;
             c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0;
