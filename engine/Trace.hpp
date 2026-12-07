@@ -6,6 +6,9 @@
 #include "../memory/Pattern.hpp"
 #include "../offsets/patterns.hpp"
 #include "../math/Vector.hpp"
+#include "GameState.hpp"
+#include <atomic>
+#include <cmath>
 
 // Engine ray trace (CGameTraceManager::TraceShape), shared by the third-person camera
 // collision and the visibility check.
@@ -18,6 +21,19 @@
 //
 // MUST be called on the game thread (CreateMove, OverrideView): the physics query
 // structures are not safe to use from the render thread.
+//
+// When it may trace (Ok()): resolved, in a map right now (GameState::InWorldNow: the
+// published state is InMap and the signon state still "full") and not paused by a fault.
+// While a map loads the physics world is torn down and rebuilt, the local pawn's origin
+// reads NaN, and OverrideView (third-person camera collision) keeps running: a trace
+// there faulted inside TraceShape (log of 2026-12-05, dm_hvh_cross_nixware at signon 3),
+// and the fault used to switch tracing off for the rest of the injection (ragebot and
+// visibility dead on every later map). Now:
+//   - no trace unless in a map, no trace with a start / end that is not a finite map
+//     position (|x| < kMaxCoord), none without a trace manager;
+//   - a fault pauses tracing (GameState::MapPause): back on at the next map or after 10 s
+//     in the same map, at most 3 faults per map (then the next map). One line per pause /
+//     resume, one line per change of State() (ready / paused / not in a map).
 namespace Trace {
 
     // masks the game itself passes to its trace filter (client.dll build 2000951)
@@ -76,6 +92,20 @@ namespace Trace {
         inline tTraceShape fTraceShape = nullptr;
         inline volatile LONG g_calls   = 0;   // debug
 
+        // The bullet's own filter tweaks (FireBullet, client+0x888224 / +0x88823F on build
+        // 2000951, read by Autowall::Resolve): right after InitFilter it does
+        //   or byte [filter+39h], 2            ; a query flag
+        //   or qword [filter+10h], 4000000000h ; +0x10 = the "interacts exclude" contents
+        // so a bullet ignores contents bit 38. The line traces with kMaskShot (visibility,
+        // ragebot points) did not, and stopped on world geometry a bullet passes: online on
+        // dm_nixware_mirage_d every one of 41393 visibility traces ended on the world (index
+        // 0) 35-650 units out, none on a target (log of 2026-12-05 14:38). Now a kMaskShot
+        // trace gets them too (g_shotPlain: a debug trace without them, for the comparison).
+        inline uint32_t g_shotByteOff = 0, g_shotQOff = 0;
+        inline uint8_t  g_shotByte = 0;
+        inline uint64_t g_shotQ = 0;
+        inline bool     g_shotPlain = false;   // game thread: this trace without the tweaks
+
         inline int32_t Disp(uintptr_t a) { return Read<int32_t>(a); }
         inline uintptr_t RelAt(uintptr_t a, int off, int len) { return a + len + Disp(a + off); }
 
@@ -86,7 +116,7 @@ namespace Trace {
             *hitEnt = 0;
             __try {
                 void* mgr = *reinterpret_cast<void**>(g_mgrGlobal);
-                if (!mgr) return 1.f;
+                if (!mgr) return -2.f;   // no physics world (loading): not traced
                 alignas(16) uint8_t ray[0x60]    = {};
                 alignas(16) uint8_t filter[0x80] = {};
                 alignas(16) uint8_t trace[0x200] = {};
@@ -105,6 +135,10 @@ namespace Trace {
                 filter[0x39] = 0x49;
                 filter[0x40] = 0;
                 fInitFilter(filter, reinterpret_cast<void*>(skip), mask, layer, 0x0F);
+                if (mask == kMaskShot && g_shotQ && !g_shotPlain) {
+                    filter[g_shotByteOff] |= g_shotByte;
+                    *reinterpret_cast<uint64_t*>(filter + g_shotQOff) |= g_shotQ;
+                }
 
                 fTraceShape(mgr, ray, start, end, filter, trace);
                 InterlockedIncrement(&g_calls);
@@ -113,13 +147,61 @@ namespace Trace {
                 if (!(f >= 0.f && f <= 1.f)) return 1.f;
                 return f;
             } __except (EXCEPTION_EXECUTE_HANDLER) {
-                g_ok = false;
                 return -1.f;
             }
         }
+
+        // ---- pause after a fault, gate on the game state ----
+        constexpr float kMaxCoord = 65536.f;   // maps are within +-16384
+        inline GameState::MapPause g_pause{ "trace", 10000, 3 };
+        inline std::atomic<long>   g_refused{ 0 };
+        inline std::atomic<int>    g_gateLogged{ -1 };   // last State() logged
+
+        inline bool Finite(const Vector3& v) {
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) &&
+                   fabsf(v.x) < kMaxCoord && fabsf(v.y) < kMaxCoord && fabsf(v.z) < kMaxCoord;
+        }
+
+        inline void Pause(const Vector3& start, const Vector3& end) {
+            int n = g_pause.Fault();
+            char st[96]; GameState::Summary(st, sizeof(st));
+            Log::Error("[trace] exception inside TraceShape (%s, signon %d, start %.0f %.0f %.0f end %.0f %.0f %.0f): "
+                       "tracing paused until %s (fault %d on this map)",
+                       st, GameState::SignonNow(), start.x, start.y, start.z, end.x, end.y, end.z, g_pause.Until(), n);
+        }
     }
 
-    inline bool Ok() { return detail::g_ok; }
+    // Why tracing is (not) available now.
+    enum Gate : int { GateReady = 0, GateUnresolved, GatePaused, GateNotInMap };
+    inline const char* GateName(int g) {
+        switch (g) { case GateReady: return "ready"; case GateUnresolved: return "not resolved";
+                     case GatePaused: return "paused after a fault"; case GateNotInMap: return "not in a map"; default: return "?"; }
+    }
+    inline int State() {
+        using namespace detail;
+        int g;
+        if (!g_ok) g = GateUnresolved;
+        else {
+            if (g_pause.Paused()) g = GatePaused;
+            else if (!GameState::InWorldNow()) g = GateNotInMap;
+            else g = GateReady;
+        }
+        // one line per change (resolution failures already logged at load)
+        int was = g_gateLogged.exchange(g, std::memory_order_relaxed);
+        if (was != g && was != -1 && g != GateUnresolved) {
+            if (g == GateReady) Log::Info("[trace] ready (was: %s)", GateName(was));
+            else                Log::Warn("[trace] off: %s (visibility, ragebot, autowall wait; camera collision off)", GateName(g));
+        }
+        return g;
+    }
+
+    // Tracing may run now (see the top). Callers check this before tracing.
+    inline bool Ok() { return State() == GateReady; }
+    // Resolved at load and not paused: the menu's "trace unavailable" notes.
+    inline bool Available() { return detail::g_ok && !detail::g_pause.paused.load(std::memory_order_relaxed); }
+    inline long Faults()  { return detail::g_pause.faults.load(); }
+    inline long Resumes() { return detail::g_pause.resumes.load(); }
+    inline long Refused() { return detail::g_refused.load(); }
 
     // Resolves everything once. Safe to call more than once.
     inline bool Resolve() {
@@ -186,29 +268,51 @@ namespace Trace {
     }
 
     // True when the trace result's hit entity offset was found (Ray fills `hit`).
-    inline bool HasHitEntity() { return detail::g_ok && detail::o_hitEntity != 0; }
+    // From Autowall::Resolve (the offsets are validated there: byte < 0x50, qword <= 0x48, aligned).
+    inline void SetShotFilter(uint32_t byteOff, uint8_t byteVal, uint32_t qOff, uint64_t qVal) {
+        if (byteOff >= 0x50 || qOff > 0x48 || (qOff & 7)) return;
+        detail::g_shotByteOff = byteOff; detail::g_shotByte = byteVal;
+        detail::g_shotQOff = qOff; detail::g_shotQ = qVal;
+        Log::Ok("[trace] bullet filter tweaks for kMaskShot traces: +0x%X |= 0x%02X, +0x%X |= 0x%llX",
+                byteOff, byteVal, qOff, (unsigned long long)qVal);
+    }
+    inline bool HasShotFilter() { return detail::g_shotQ != 0; }
+    inline bool HasHitEntity() { return detail::g_ok && detail::o_hitEntity != 0; }   // (resolution only)
 
     // Like Fraction, and `hit` = the entity the trace stopped on: the pawn for a player,
     // the world entity for map geometry, 0 when nothing was hit (or HasHitEntity() is false).
-    // A fault also returns 1 (clear) and turns Ok() off: a visibility caller must check
-    // Ok() after the call (Visibility::PointVisible does, and reports hidden).
+    // `traced` says whether a trace ran: false when tracing is not available (Ok()), the
+    // start / end is not a finite map position, there is no physics world, or it faulted
+    // (tracing pauses then, Ok() turns false). The result is 1 (clear) then: a visibility
+    // caller must use `traced` (Visibility::PointVisible does, and reports hidden).
     inline float Ray(uintptr_t skip, const Vector3& start, const Vector3& end,
-                     uint64_t mask, uint8_t layer, float half, uintptr_t& hit) {
-        hit = 0;
-        if (!detail::g_ok) return 1.f;
+                     uint64_t mask, uint8_t layer, float half, uintptr_t& hit, bool& traced) {
+        hit = 0; traced = false;
+        if (!Ok()) return 1.f;
+        if (!detail::Finite(start) || !detail::Finite(end) || !std::isfinite(half)) {
+            detail::g_refused.fetch_add(1, std::memory_order_relaxed);
+            return 1.f;
+        }
         float f = detail::RawFraction(skip, &start, &end, mask, layer, half, &hit);
+        if (f == -2.f) { detail::g_refused.fetch_add(1, std::memory_order_relaxed); hit = 0; return 1.f; }
         if (f < 0.f) {
-            Log::Error("[trace] exception inside TraceShape: tracing disabled");
+            detail::Pause(start, end);
             hit = 0;
             return 1.f;
         }
+        traced = true;
         return f;
+    }
+    inline float Ray(uintptr_t skip, const Vector3& start, const Vector3& end,
+                     uint64_t mask, uint8_t layer, float half, uintptr_t& hit) {
+        bool traced;
+        return Ray(skip, start, end, mask, layer, half, hit, traced);
     }
 
     // Fraction of the way from start to end before something matching `mask` is hit
     // (1 = clear). `skip` is ignored by the filter (normally the local pawn).
     // half = 0 traces a line, otherwise a cube of that half-size.
-    // Returns 1 when tracing is unavailable; an exception turns tracing off for good.
+    // Returns 1 when tracing is unavailable or the trace did not run (see Ray).
     inline float Fraction(uintptr_t skip, const Vector3& start, const Vector3& end,
                           uint64_t mask, uint8_t layer, float half = 0.f) {
         uintptr_t ent;

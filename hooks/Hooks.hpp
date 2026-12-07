@@ -364,6 +364,7 @@ namespace Hooks {
         g_client_base = Offsets::ClientBase();
         GameState::NotePresentThread();
         GameState::Update();                         // main menu / loading / in a map (engine/GameState.hpp)
+        AntiAim::SampleCamera(g_client_base);        // a sent fake angle in the camera now? (counted, tests)
         { Profile::Scope z(pzCache);
         EntityCache::Update(g_client_base); }        // the one entity-list walk per frame
         uintptr_t local_pawn = EntityCache::g_localPawn;
@@ -489,6 +490,7 @@ namespace Hooks {
         ShotLog::Resolve();        // server hit counter (shot log / tests)
         Console::Resolve();        // client console commands (tests)
         GameState::Resolve();      // main menu / loading / in a map: engine IsInGame, signon, level name
+        GameState::ResolveCvars(); // mp_teammates_are_enemies (FFA team checks), sv_airaccelerate / sv_air_max_wishspeed (strafer)
 
         WNDCLASSEXA wc = { sizeof(wc), 0, DefWindowProcA, 0, 0, GetModuleHandleA(nullptr),
                            nullptr, nullptr, nullptr, nullptr, "tmp_dx11", nullptr };
@@ -567,6 +569,10 @@ namespace Hooks {
                 else Log::Info("GetRawInputData hooked @ %p", f);
             }
         }
+        // the camera back on the real view before each frame is set up from it (online the
+        // game copies sent anti-aim / strafe angles into it after CreateMove)
+        ThirdPerson::g_beforeView = [] { AntiAim::RestoreCamera(g_client_base); };
+        ThirdPerson::g_afterView  = [](const void* vs) { AntiAim::SampleDrawn(vs); };
         if (!ThirdPerson::Install()) Log::Warn("third person unavailable");
         CreateMove::Install();
         if (!Chams::Install()) Log::Warn("chams unavailable");
@@ -588,9 +594,15 @@ namespace Hooks {
         // The camera only gets the real view back from RestoreView on the next command, so
         // wait (up to 2 s: the game may be paused or hitching) until no fake angle is pending.
         // The first 100 ms also let a call that read g_stop before it was set finish.
+        // Online, prediction can copy a fake into the camera up to a round trip later
+        // (AntiAim::RestoreView), so also until the last fake is 500 ms old.
         AntiAim::g_stop = true;
         Sleep(100);
-        for (int i = 0; i < 38 && *(volatile bool*)&AntiAim::g_fakeSent; ++i) Sleep(50);
+        auto pending = []() {
+            ULONGLONG lf = AntiAim::g_lastFakeMs.load();
+            return *(volatile bool*)&AntiAim::g_fakeSent || (lf && GetTickCount64() - lf < 500);
+        };
+        for (int i = 0; i < 38 && pending(); ++i) Sleep(50);
         if (*(volatile bool*)&AntiAim::g_fakeSent)
             Log::Warn("unload: fake angles still pending after 2 s (no new command); the camera may keep them");
         g_unloading = true;

@@ -271,7 +271,7 @@ namespace Menu {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Only your shots are aimed; your camera does not move. Smoothing is ignored.");
         ImGui::Checkbox("Visible only", &g_cfg.aimbot_vis_only);
-        if (g_cfg.aimbot_vis_only && !Trace::Ok()) {
+        if (g_cfg.aimbot_vis_only && !Trace::Available()) {
             ImGui::SameLine(); ImGui::TextDisabled("(trace unavailable: off)");
         }
         ImGui::Checkbox("Draw FOV circle", &g_cfg.aimbot_draw_fov);
@@ -321,7 +321,7 @@ namespace Menu {
         ImGui::BeginDisabled(!g_cfg.esp_vis_check);
         ImGui::ColorEdit4("Hidden", g_cfg.esp_col_hidden, ImGuiColorEditFlags_NoInputs);
         ImGui::EndDisabled();
-        if (g_cfg.esp_vis_check && !Trace::Ok())
+        if (g_cfg.esp_vis_check && !Trace::Available())
             ImGui::TextDisabled("Engine trace unavailable: visibility is off.");
         ImGui::EndDisabled();
 

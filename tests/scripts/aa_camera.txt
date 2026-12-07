@@ -1,0 +1,104 @@
+# Anti-aim never moves the camera (features/AntiAim.hpp RestoreView / NoteView / SampleCamera),
+# also with network latency. HvH server log of 2026-12-05: the sent pitch 89 got into the
+# player's own view online (prediction re-runs unacknowledged commands with their sent angles
+# and copies them into the camera at any call, also older ones). Simulated here with net_fakelag
+# / net_fakeloss on the local server (put back to 0 at the end whatever happens).
+# Knife, in the open arena, the view level (pitch 0), anti-aim pitch Down:
+#   lag0:        Backward, W held, no lag (the old local case)
+#   lag80:       Backward, W held, net_fakelag 80
+#   lag80_jit:   Jitter 90 + bhop + Subtick strafe, net_fakelag 80
+#   lag150_loss: Spin 30, W held, net_fakelag 150 + net_fakeloss 5
+# Each: the view pitch stays within 1 deg of level on every sampled tick (view_pitch_absmax) and
+# Present never saw a sent angle in the camera (aa_leak_frames == 0), no frame was drawn with one
+# (aa_drawn_leaks == 0; aa_drawn_real >= 1 shows the CViewSetup angles are read right). aa_restores / aa_cam_leaks
+# (camera put back on a later call of the same command: the online case) are printed.
+# Run: python tests/run.py scripts/aa_camera.txt [secs=3 lag=80]
+param secs 3
+param lag 80
+param biglag 150
+param arena 360
+param reach 1000
+spot nuke
+setup
+leash 0
+set aa_enabled 0
+set aa_pitch 1
+set aa_yaw_offset 0
+weapon knife
+arena $arena $reach
+wait 1
+case lag0 anti-aim Backward, W, no lag
+arena $arena $reach
+set aa_yaw 1
+set aa_enabled 1
+move w
+wait 0.5
+mark
+wait $secs
+move off
+set aa_enabled 0
+expect view_pitch_absmax <= 1
+expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
+expect aa_restores >= 0
+expect aa_cam_leaks >= 0
+case lag80 anti-aim Backward, W, net_fakelag $lag
+cmd net_fakelag $lag
+wait 1
+arena $arena $reach
+set aa_yaw 1
+set aa_enabled 1
+move w
+wait 0.5
+mark
+wait $secs
+move off
+set aa_enabled 0
+expect view_pitch_absmax <= 1
+expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
+expect aa_restores >= 0
+expect aa_cam_leaks >= 0
+case lag80_jit anti-aim Jitter 90, bhop + Subtick strafe, net_fakelag $lag
+arena $arena $reach
+set aa_yaw 2
+set aa_jitter 90
+set strafe_mode 2
+set aa_enabled 1
+move w
+bhop on
+wait 0.5
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect view_pitch_absmax <= 1
+expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
+expect aa_restores >= 0
+expect aa_cam_leaks >= 0
+case lag150_loss anti-aim Spin 30, W, net_fakelag $biglag + net_fakeloss 5
+cmd net_fakelag $biglag; net_fakeloss 5
+wait 1
+arena $arena $reach
+set aa_yaw 3
+set aa_spin_speed 30
+set aa_enabled 1
+move w
+wait 0.5
+mark
+wait $secs
+move off
+set aa_enabled 0
+cmd net_fakelag 0; net_fakeloss 0
+expect view_pitch_absmax <= 1
+expect aa_leak_frames == 0
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
+expect aa_restores >= 0
+expect aa_cam_leaks >= 0

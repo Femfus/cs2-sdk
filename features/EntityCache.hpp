@@ -5,6 +5,7 @@
 #include "../memory/Memory.hpp"
 #include "../math/Vector.hpp"
 #include "EntityList.hpp"
+#include "../engine/GameState.hpp"
 
 // One walk of the entity list per frame, shared by ESP, glow and the aimbot.
 //
@@ -56,7 +57,8 @@ namespace EntityCache {
                 p.armor      = Read<int32_t>(pawn + EO::m_ArmorValue);
                 p.alive      = IsAlive(pawn);
                 p.dormant    = IsDormant(pawn);
-                p.enemy      = g_localTeam < 0 || p.team != g_localTeam;
+                // deathmatch / FFA (mp_teammates_are_enemies 1): everyone is an enemy
+                p.enemy      = g_localTeam < 0 || GameState::IsEnemyTeam(p.team, g_localTeam);
                 p.origin     = GetAbsOrigin(pawn);
 
                 struct Name { char s[32]; };

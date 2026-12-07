@@ -1,0 +1,89 @@
+# Online check on someone else's server (no server commands, no map, no setpos, no bots):
+# only SDK settings (set) and the player's own keys. Anti-aim camera, bhop, auto-strafe.
+# The player should stand somewhere open and keep hands off for ~40 s. Turns left a little
+# per case (W held + strafe from the view) so the run doesn't head straight into a wall.
+# Run: python tests/run.py scripts/online_move.txt
+param secs 4
+param skip 40t
+set aa_enabled 0
+set aa_pitch 1
+set aa_yaw_offset 0
+set strafe_mode 0
+wait 0.5
+case aa_stand anti-aim Backward + pitch Down, standing
+set aa_yaw 1
+set aa_enabled 1
+wait 0.5
+mark
+wait $secs
+set aa_enabled 0
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
+expect aa_leak_frames >= 0
+expect aa_restores >= 0
+expect aa_cam_leaks >= 0
+case bhop_only bhop + W, strafe off
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+expect jumps >= 2
+expect ground_ticks_max <= 1
+expect subtick_view_angles >= 0
+case strafe_dir bhop + W, strafe Directional (classic if the server has subtick view angles off)
+set strafe_mode 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect jumps >= 2
+expect ground_ticks_max <= 1
+expect strafe_classic_ticks >= 0
+expect dv2_air_avg > 0
+expect speed_max >= 0
+expect stab_gain_pct >= 0
+expect stab_stable >= 0
+case strafe_sub bhop + W, strafe Subtick
+set strafe_mode 2
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect jumps >= 2
+expect strafe_classic_ticks >= 0
+expect dv2_air_avg > 0
+expect speed_max >= 0
+expect stab_stable >= 0
+case aa_bhop anti-aim Jitter 40 + bhop + Subtick strafe (camera + strafe together)
+set aa_yaw 2
+set aa_jitter 40
+set strafe_mode 2
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
+expect aa_leak_frames >= 0
+expect jumps >= 2
+expect dv2_air_avg > 0
+expect speed_max >= 0

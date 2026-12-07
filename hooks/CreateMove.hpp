@@ -117,6 +117,7 @@ namespace CreateMove {
         { Profile::Scope z(pzHit); HitFx::Tick(ctx); }
         { Profile::Scope z(pzPen); PenCrosshair::Tick(ctx); }
         { Profile::Scope z(pzVg);  VelocityGraph::Tick(ctx); }   // after the auto-strafe: sees whether it acted
+        AntiAim::NoteView(ctx.client);   // the real camera as this call leaves it (RestoreView's target)
         if (pzTick) pzTick->Add(pre + (Profile::Now() - t1), true);
         return ret;
     }
