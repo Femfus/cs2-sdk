@@ -144,6 +144,10 @@ namespace Tests { namespace Script {
             std::vector<float> adirVals;            // air heading errors (dir p95)
             std::vector<float> wishVals;            // one-segment ticks: velocity change direction vs the plan's wish (deg)
             float prevVx = 0.f, prevVy = 0.f;
+            // speed lost, by why (tests/Diag.hpp ClassifyLoss): ticks that lost > kLossMin, the worst one
+            int lossN[Diag::LsCount] = {};
+            struct LossTick { int tick = -1, why = -1, groundRun = 0; float from = 0.f, to = 0.f; bool airBefore = false, gr = false;
+                              Diag::TickInfo t; bool tOk = false; } lossWorst;
         } st;
         StrafeRun stabSt;                   // st as it was when frozen (stabFrozen)
     };
@@ -266,6 +270,7 @@ namespace Tests { namespace Script {
         int tclass[ShotLog::TCount] = {};
         float inaccErrMax = 0.f, spreadErrMax = 0.f;
         float lcHeadMax = 0.f, lcHeadP95 = 0.f, lcPosMax = 0.f, lcPosP95 = 0.f, lcAngMax = 0.f, lcAngP95 = 0.f;
+        Diag::Counts why;                   // no-fire / miss reasons (tests/Diag.hpp)
     };
     // value at the 95th percentile (nearest rank) of v (sorted here), 0 for none
     inline float P95(std::vector<float>& v) {
@@ -291,6 +296,7 @@ namespace Tests { namespace Script {
     constexpr double kStabMaxCv    = 1.0;     // std / mean of d(v^2) per strafed air tick
     constexpr double kStabMaxWishP95 = 5.0;   // deg: one-segment ticks, velocity change vs the wish
     constexpr int    kStabMinJumps = 2;
+    constexpr float  kLossMin      = 0.5f;    // u/s: a tick that lost more gets a speed-loss reason (tests/Diag.hpp)
 
     struct StabNums {
         double gain = -1.0, kept = -1.0, model = -1.0, cv = -1.0, lost = -1.0, ground = -1.0, drop = 0.0;
@@ -320,6 +326,33 @@ namespace Tests { namespace Script {
             std::vector<float> v = st.wishVals; x.wishP95 = P95(v); x.wishMax = v.back(); x.wishN = (int)v.size();
         }
         return x;
+    }
+    // Speed lost in the case, by why (tests/Diag.hpp ClassifyLoss): the top 3 and the worst tick
+    // (speed before / after, what the tick before sent). "" when nothing lost > kLossMin.
+    inline std::string LossWhy(const CaseRun::StrafeRun& st) {
+        int total = 0;
+        for (int n : st.lossN) total += n;
+        if (!total) return {};
+        std::string o = "speed lost on " + std::to_string(total) + " tick(s): " + Diag::Top3(st.lossN, Diag::kLossNames, Diag::LsCount, total);
+        const auto& w = st.lossWorst;
+        if (w.tick >= 0) {
+            char b[400];
+            int k = snprintf(b, sizeof(b), "; worst tick %d: %.1f -> %.1f u/s (%s, %s -> %s, ground run %d", w.tick, w.from, w.to,
+                             w.why >= 0 && w.why < Diag::LsCount ? Diag::kLossNames[w.why] : "?", w.airBefore ? "air" : "ground",
+                             w.gr ? "ground" : "air", w.groundRun);
+            if (w.tOk && k > 0 && k < (int)sizeof(b)) {
+                const Diag::TickInfo& t = w.t;
+                static const char* kBhop[] = { "release", "press ground", "press air", "repress" };
+                k += snprintf(b + k, sizeof(b) - k, "; tick before: sent %d, steps %d (%d borrowed), jump bit %d step %d@%.2f, bhop %s@%.2f, "
+                              "strafer '%s' segs %d/%d pool %d%s, aa %d, restores %ld, steps dropped %ld, alloc short %ld",
+                              t.ok ? 1 : 0, t.cmd.steps, t.cmd.borrowed, t.cmd.jumpBit ? 1 : 0, t.cmd.jumpStep ? 1 : 0, t.cmd.jumpWhen,
+                              t.bhopMode >= 0 && t.bhopMode <= 3 ? kBhop[t.bhopMode] : "?", t.bhopWhen, t.strafeWhy ? t.strafeWhy : "-",
+                              t.segs, t.want, t.pool, t.capped ? " capped" : "", t.aa ? 1 : 0, t.restores, t.dropped, t.allocShort);
+            }
+            if (k > 0 && k < (int)sizeof(b)) snprintf(b + k, sizeof(b) - k, ")");
+            o += b;
+        }
+        return o;
     }
     // STABLE (true) or UNSTABLE with the reasons in `why`.
     inline bool StabVerdict(const StabNums& x, std::string& why) {
@@ -352,7 +385,13 @@ namespace Tests { namespace Script {
         if (x.wishN > 0 && o > 0 && o < (int)sizeof(b)) o += snprintf(b + o, sizeof(b) - o, " | wish p95 %.1f max %.1f (%d)", x.wishP95, x.wishMax, x.wishN);
         if (o > 0 && o < (int)sizeof(b)) o += snprintf(b + o, sizeof(b) - o, " | %s%s%s%s", ok ? "STABLE" : "UNSTABLE", ok ? "" : " (", why.c_str(), ok ? "" : ")");
         if (!c.marked && o > 0 && o < (int)sizeof(b)) snprintf(b + o, sizeof(b) - o, " [no mark: from the case start]");
-        return b;
+        std::string line = b;
+        if (!ok) {   // why it is unstable: the speed lost, by reason (tests/Diag.hpp)
+            const CaseRun::StrafeRun& st = StabSt(c);
+            int total = 0; for (int n : st.lossN) total += n;
+            if (total) line += " why: " + Diag::Top3(st.lossN, Diag::kLossNames, Diag::LsCount, total);
+        }
+        return line;
     }
 
     inline Stats Compute(const State& S) {
@@ -438,6 +477,7 @@ namespace Tests { namespace Script {
         }
         std::sort(ttp.begin(), ttp.end());
         if (!ttp.empty()) { x.ttpMed = ttp[ttp.size() / 2]; x.ttpMax = ttp.back(); }
+        x.why = Diag::Count(start, count);
         return x;
     }
     inline float HitRate(const Stats& x) { return x.shots ? 100.f * x.hits / x.shots : 0.f; }
@@ -649,6 +689,14 @@ namespace Tests { namespace Script {
             else if (m == "stab_stable") { std::string why; v = StabVerdict(sx, why) ? 1.0 : 0.0; }
             else return false;
         }
+        // speed lost, by why (tests/Diag.hpp; the same ticks as stab_*)
+        else if (m.compare(0, 5, "loss.") == 0) {
+            int k = Diag::NameIndex(Diag::kLossNames, Diag::LsCount, m.substr(5));
+            if (k < 0) return false;
+            v = StabSt(c).lossN[k];
+        }
+        else if (m == "loss_n") { int t = 0; for (int n : StabSt(c).lossN) t += n; v = t; }
+        else if (m == "loss_worst") { const auto& w = StabSt(c).lossWorst; v = w.tick >= 0 ? w.from - w.to : 0.0; }
         // velocity graph (-1 / -9999 = no sample / landed jump)
         else if (m == "vg_samples") v = VelocityGraph::g_samples.load() - c.st.vgSamples0;
         else if (m == "vg_matched") v = c.st.vgN;
@@ -732,6 +780,17 @@ namespace Tests { namespace Script {
     base:
         static const char* kReason[ShotLog::RCount] = { "-", "occlusion", "moved", "recoil", "spread", "resolver", "unknown" };
         if (m == "misses.wall") { v = x.wallMisses; return true; }
+        // why presses did not fire / shots missed (tests/Diag.hpp)
+        if (m.compare(0, 7, "nofire.") == 0) {
+            int k = Diag::NameIndex(Diag::kNoFireNames, Diag::NfCount, m.substr(7));
+            if (k < 1) return false;
+            v = x.why.nf[k]; return true;
+        }
+        if (m.compare(0, 9, "missdiag.") == 0) {
+            int k = Diag::NameIndex(Diag::kMissNames, Diag::MdCount, m.substr(9));
+            if (k < 1) return false;
+            v = x.why.md[k]; return true;
+        }
         if (m.compare(0, 7, "misses.") == 0) {
             for (int k = 1; k < ShotLog::RCount; ++k) if (m.compare(7, std::string::npos, kReason[k]) == 0) { v = x.reasons[k]; return true; }
             for (int k = 1; k < ShotLog::TCount; ++k)
@@ -886,6 +945,23 @@ namespace Tests { namespace Script {
         return b;
     }
 
+    // Why a failing expect failed (tests/Diag.hpp), by its metric: presses that did not fire,
+    // misses, or the speed lost (movement metrics). "" when there is nothing to say.
+    inline std::string WhyFor(const State& S, const std::string& m) {
+        auto is = [&](const char* p) { return m.compare(0, strlen(p), p) == 0; };
+        if (is("nofire") || m == "shots" || m == "presses") {
+            Stats x = Compute(S);
+            return x.why.nofire || x.why.nf[Diag::NfServerReject] ? Diag::NoFireWhy(x.why) : std::string();
+        }
+        if (is("misses") || is("missdiag") || is("hitrate") || m == "hits") {
+            Stats x = Compute(S);
+            return x.why.misses ? Diag::MissWhy(x.why) : std::string();
+        }
+        if (is("stab_") || is("jump_gain") || is("jumps") || is("vg_gain") || is("vg_lost") || is("loss") || is("ground_ticks"))
+            return LossWhy(StabSt(S.cur));
+        return {};
+    }
+
     inline void CloseCase(Run& r, State& S) {
         if (S.cur.idx < 0 && S.cur.presses.empty() && S.cur.logStart >= ShotLog::g_count) return;   // nothing in the implicit case
         // autowall shots: predicted damage vs the health the bot lost, one line per 8 shots
@@ -947,6 +1023,33 @@ namespace Tests { namespace Script {
             r.Out("  %s stability: %d whole air ticks, %d without gain (by the strafer's reason the tick before: %s); %d takeoff(s) scaled to the game's bhop cap",
                   S.cur.name.c_str(), fs.airN, fs.airN - fs.airPos, why.empty() ? "-" : why.c_str(), fs.capDrops);
         }
+        {   // why (tests/Diag.hpp): presses that did not fire, misses by diagnosis, speed lost
+            Stats wx = Compute(S);
+            if (wx.why.nofire || wx.why.nf[Diag::NfServerReject]) r.Out("[why] %s: %s", S.cur.name.c_str(), Diag::NoFireWhy(wx.why).c_str());
+            if (Diag::MissDiagnosed(wx.why)) r.Out("[why] %s: %s", S.cur.name.c_str(), Diag::MissWhy(wx.why).c_str());
+            if (!S.cur.env && (S.cur.st.jumps > 0 || S.cur.st.ticks > 0)) {
+                std::string lw = LossWhy(StabSt(S.cur));
+                if (!lw.empty()) r.Out("[why] %s: %s", S.cur.name.c_str(), lw.c_str());
+            }
+            if (r.ParamI("verbose", 0) || wx.why.nofire) {   // each press that did not fire (12 at most)
+                int shown = 0;
+                for (int i = S.cur.logStart; i < ShotLog::g_count && shown < 12; ++i) {
+                    if (ShotLog::g_shots[i].state != ShotLog::NoFire) continue;
+                    ++shown;
+                    r.Out("  nofire: tick %d %s: %s", ShotLog::g_shots[i].in.tick, Diag::kNoFireNames[Diag::NoFireOf(i)],
+                          i < Diag::g_seen ? Diag::NoFireDetail(Diag::g_rec[i]).c_str() : "(no diagnostics)");
+                }
+            }
+            if (r.ParamI("verbose", 0))   // each miss's diagnosis numbers
+                for (int i = S.cur.logStart; i < ShotLog::g_count; ++i) {
+                    if (ShotLog::g_shots[i].state != ShotLog::Miss) continue;
+                    Diag::MissInfo mi = Diag::MissOf(i);
+                    r.Out("  miss: tick %d %s / %s: seed err %.3f deg, target sim age %d t, render age %d t, ent mismatch %d, punch diff %.3f, "
+                          "target landed %d duck %d, yaw delta %.1f, ping %d, skipped tick %d", ShotLog::g_shots[i].in.tick,
+                          ShotLog::ReasonName(ShotLog::g_shots[i]), Diag::kMissNames[mi.why], mi.seedErr, mi.simAge, mi.renderAge,
+                          mi.entMismatch ? 1 : 0, mi.punchDiff, mi.landed ? 1 : 0, mi.duck ? 1 : 0, mi.yawDelta, mi.ping, mi.lagTick ? 1 : 0);
+                }
+        }
         std::string line = Summary(S);
         S.table.push_back(line);
         r.Out("%s", line.c_str());
@@ -1005,7 +1108,18 @@ namespace Tests { namespace Script {
             // above it) is the game's rule, not a loss of the strafer / bhop: counted apart
             bool cap = takeoff && s.airPeak > sp + 1.f && sp >= 0.98f * fmaxf(s.takeoffMax, sp);
             if (cap) ++s.capDrops;
-            else if (s.prevSp - sp > s.dropMax) { s.dropMax = s.prevSp - sp; s.dropKind = takeoff ? 1 : ((gr || !airBefore) ? 2 : 0); }
+            else {
+                if (s.prevSp - sp > s.dropMax) { s.dropMax = s.prevSp - sp; s.dropKind = takeoff ? 1 : ((gr || !airBefore) ? 2 : 0); }
+                // why (tests/Diag.hpp): by what the tick before did (its sent command, the strafer, the counters)
+                if (s.prevSp - sp > kLossMin) {
+                    bool tOk = Diag::g_last.tick == r.tick - 1;
+                    Diag::TickInfo none;
+                    int why = Diag::ClassifyLoss(airBefore, gr, takeoff, sp, tOk ? Diag::g_last : none);
+                    ++s.lossN[why];
+                    if (s.prevSp - sp > s.lossWorst.from - s.lossWorst.to)
+                        s.lossWorst = { r.tick, why, s.groundRun, s.prevSp, sp, airBefore, gr, tOk ? Diag::g_last : none, tOk };
+                }
+            }
         }
         if (gr) ++s.groundRun;
         else if (!takeoff) s.airPeak = fmaxf(s.airPeak, sp);
@@ -1896,6 +2010,7 @@ namespace Tests { namespace Script {
             r.Cmd("mp_warmup_pausetimer 1; mp_warmup_start");
             r.Cmd("mp_damage_scale_ct_head 0.05; mp_damage_scale_t_head 0.05; mp_damage_scale_ct_body 0.02; mp_damage_scale_t_body 0.02");
             ShotLog::Reset();
+            Diag::Reset();
             ShotLog::g_enabled = true;
             ShotLog::g_noSpread = false;
             S.cur.logStart = 0;
@@ -2275,7 +2390,10 @@ namespace Tests { namespace Script {
             Num(a[3], x);
             if (S.cur.idx >= 0) StabFreeze(S.cur);
             if (!Metric(S, r, a[1], v)) return r.Failf("metric %s unavailable", a[1].c_str());
-            r.AddCheck(Compare(v, a[2], x), "%s: %s = %g (%s %g) [line %d]", S.cur.name.c_str(), a[1].c_str(), v, a[2].c_str(), x, in.line);
+            bool ok = Compare(v, a[2], x);
+            std::string why = ok ? std::string() : WhyFor(S, a[1]);
+            r.AddCheck(ok, "%s: %s = %g (%s %g) [line %d]%s%s", S.cur.name.c_str(), a[1].c_str(), v, a[2].c_str(), x, in.line,
+                       why.empty() ? "" : " -- why: ", why.c_str());
             return Next;
         }
 

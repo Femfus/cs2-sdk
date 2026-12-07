@@ -29,6 +29,11 @@
 
 // tests/Overlay.hpp (included at the end): the in-game panel and shot markers, fed from here
 namespace Tests { struct Run; }
+// tests/Diag.hpp (included at the end): why a press did not fire / a shot missed / a tick lost speed
+namespace Diag {
+    inline void Tick(TickContext& ctx);
+    inline void Stop();
+}
 namespace TestOverlay {
     inline void Publish(const Tests::Run& r);
     inline void OnFinish(const Tests::Run& r, int pass, int fail, double secs, const char* failLine, bool gameThread);
@@ -467,6 +472,7 @@ namespace Tests {
         Movement::g_testYawRef = 0;
         ShotLog::g_enabled = false;
         ShotLog::g_noSpread = false;
+        Diag::Stop();                            // the diag scenario's probe press, if one was armed
         ServerLog::Disable();                    // server truth ("truth on") ends with the run
         if (canSendCmds) for (auto& c : r.cleanup) r.Cmd("%s", c.c_str());
         else for (auto& c : r.cleanup) g_pendingCmds.push_back(c);
@@ -993,6 +999,7 @@ namespace Tests {
     inline void OnCreateMove(TickContext& ctx) {
         g_lastTickMs = GetTickCount64();
         ShotLog::Tick(ctx);
+        Diag::Tick(ctx);                         // failure diagnostics: read-only, before the step samples
         AcquireSRWLockExclusive(&g_runLock);
         RunTick(ctx);
         ReleaseSRWLockExclusive(&g_runLock);
@@ -1295,6 +1302,7 @@ namespace Tests {
     }
 }
 
+#include "Diag.hpp"
 #include "Scenarios.hpp"
 #include "Script.hpp"
 #include "Overlay.hpp"

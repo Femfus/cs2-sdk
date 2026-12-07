@@ -167,10 +167,17 @@ namespace Tests { namespace Script {
         "dead_speed_ticks", "deaths", "deaths_held", "respawn_attack_ticks", "respawns", "respawn_tp", "attack_now",
         // open arena + environment retries (tests/Arena.hpp, tests/Script.hpp "arena")
         "arena_ok", "arena_on", "arena_clear", "arena_reach", "arena_resets", "env_retries",
+        // failure diagnostics (tests/Diag.hpp): speed-loss ticks and the worst loss; nofire.<reason>,
+        // missdiag.<reason>, loss.<reason> are checked in KnownMetric
+        "loss_n", "loss_worst",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>
         if (m.size() > 9 && m.compare(0, 9, "rage_gun.") == 0) return true;   // rage_gun.<def>
+        // why presses did not fire / shots missed / ticks lost speed (tests/Diag.hpp)
+        if (m.size() > 7 && m.compare(0, 7, "nofire.") == 0) return Diag::NameIndex(Diag::kNoFireNames, Diag::NfCount, m.substr(7)) > 0;
+        if (m.size() > 9 && m.compare(0, 9, "missdiag.") == 0) return Diag::NameIndex(Diag::kMissNames, Diag::MdCount, m.substr(9)) > 0;
+        if (m.size() > 5 && m.compare(0, 5, "loss.") == 0) return Diag::NameIndex(Diag::kLossNames, Diag::LsCount, m.substr(5)) >= 0;
         for (auto* k : kMetrics) if (m == k) return true;
         return false;
     }
