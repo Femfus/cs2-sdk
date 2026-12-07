@@ -1,0 +1,115 @@
+# Slow walk (features/Ragebot.hpp "slow walk", Config.hpp rage_slowwalk) (T41): with a target in sight
+# the ragebot keeps the player under 0.30 x max speed while the movement keys are held, so it can shoot
+# without stopping. Auto-fire is off here: the ragebot finds the bot every tick but never presses (no
+# auto-stop, no shot), so the speed measured is the slow walk's alone.
+#   ak_w:     AK, W held toward the bot: once the slow plan runs (10+ ticks in a row, slow_speed_*) never
+#             over 0.30 x 215 + 1.5 = 66.0 u/s ($akcap: rage_jump.txt's slowcap, the plan's own margin),
+#             and still walking (speed_avg >= 15: slowed, not stopped)
+#   ak_ad:    the same with A / D alternating every 48 ticks (rage_jump.txt slowwalk, without shots)
+#   deagle_w: Deagle (230 max), W: under 0.30 x 230 + 1.5 = 70.5 ($dgcap)
+#   off:      control: slow walk off, the bot in sight, A / D: full speed (>= 0.9 x max): the cap above
+#             comes from the slow walk, not from the setup
+#   notarget: control: slow walk on, no bot (kicked): full speed (the slow walk needs a target)
+# Fake duck: not in the SDK (no setting in Config.hpp, no code): nothing to check.
+# Run: python tests/run.py scripts/slowwalk.txt [dist=800 secs=3 akcap=66 dgcap=70.5]
+param dist 800
+param secs 3
+param akcap 66
+param dgcap 70.5
+param arena 300                # the open arena, 300 units clear around (as rage_jump.txt)
+param reach 864                # and the bot ($dist + 64) along its open direction
+spot nuke
+setup
+bots 1
+set rage_autostop 0
+set rage_autofire 0
+leash 250
+
+case ak_w AK, W toward the bot, slow walk on, no fire
+arena $arena $reach
+weapon ak47
+set rage_slowwalk 1
+place bot $dist
+move w
+set rage_enabled 1
+wait 0.3
+mark
+wait $secs
+set rage_enabled 0
+move off
+expect target_ticks >= 100         # the bot in sight nearly the whole time ($secs s = 192 ticks)
+expect presses == 0
+expect slow_ticks >= 100
+expect slow_speed_ticks >= 50
+expect slow_speed_max <= $akcap
+expect speed_avg >= 15
+
+case ak_ad AK, A / D every 48 ticks, slow walk on, no fire
+arena $arena $reach
+weapon ak47
+set rage_slowwalk 1
+place bot $dist
+strafe on 48
+set rage_enabled 1
+wait 0.3
+mark
+wait $secs
+set rage_enabled 0
+strafe off
+expect target_ticks >= 100
+expect presses == 0
+expect slow_ticks >= 100
+expect slow_speed_ticks >= 30
+expect slow_speed_max <= $akcap
+expect speed_avg >= 15
+
+case deagle_w Deagle, W toward the bot, slow walk on, no fire
+arena $arena $reach
+weapon deagle
+set rage_slowwalk 1
+place bot $dist
+move w
+set rage_enabled 1
+wait 0.3
+mark
+wait $secs
+set rage_enabled 0
+move off
+expect target_ticks >= 100
+expect presses == 0
+expect slow_ticks >= 100
+expect slow_speed_ticks >= 50
+expect slow_speed_max <= $dgcap
+expect speed_avg >= 15
+
+case off control: slow walk off, the bot in sight, A / D: full speed
+arena $arena $reach
+weapon ak47
+set rage_slowwalk 0
+place bot $dist
+strafe on 48
+set rage_enabled 1
+wait 0.3
+mark
+wait $secs
+set rage_enabled 0
+strafe off
+expect target_ticks >= 100
+expect slow_ticks == 0
+expect speed_ratio_max >= 0.9
+
+case notarget control: slow walk on, no bot: full speed
+cmd bot_kick
+arena $arena $reach
+weapon ak47
+set rage_slowwalk 1
+strafe on 48
+set rage_enabled 1
+wait 0.5
+mark
+wait $secs
+set rage_enabled 0
+strafe off
+expect target_ticks == 0
+expect slow_ticks == 0
+expect speed_ratio_max >= 0.9

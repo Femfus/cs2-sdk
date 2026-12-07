@@ -836,6 +836,125 @@ own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, 
 check in `Expander::Check`, its action in `Script::Exec`, its timeout in `TimeoutOf`. ShotLog
 keeps 1,024 presses after a `setup`.
 
+## Movement / visuals checks (T41)
+
+C++ scenarios in `tests/ScenariosMoveVis.hpp` (namespace `Tests::MoveVis`) and scripts. Limits marked
+**provisional** have not been measured in game yet: each has its reason below, and the first in-game
+run settles them (change the limit and its comment together).
+
+| Check | Where | Limit | |
+|---|---|---|---|
+| bhop: % of landings re-jumped with no extra ground tick, standing (jump held in place) | `bhop_long` mode `stand` | >= 50 % of 50+ landings, none grounded 3+ | provisional: 3 of 5 measured (bhop, 2026-12-04) |
+| the same, W + auto-strafe Directional | `bhop_long` mode `strafe` | >= 95 %, none 3+ | provisional: the stability table's lost bhops <= 5 % |
+| grounded ticks per landing histogram (0 / 1 / 2 / 3 / 4+), extra ticks per landing | `bhop_long` | printed | |
+| auto-strafe gain per whole air tick / the air-acceleration maximum | `strafe_theory` (dir, sub) | mean >= 0.90, 10th percentile >= 0.80, max <= 1.03 | provisional |
+| the strafer's wishspeed is the knife's | `strafe_theory` | 249-251 | |
+| straight line with no direction key (W run-up, then bhop only) | `strafe.txt` case `nokey` | heading mean <= 5 deg, p95 <= 10, every air tick gains | p95 from the stability table |
+| slow walk under 0.30 x max with a target in sight (no fire) | `slowwalk.txt` `ak_w` / `ak_ad` / `deagle_w` | `slow_speed_max` <= 66.0 (AK) / 70.5 (Deagle) u/s | rage_jump.txt's `slowcap` (0.30 x max + 1.5) |
+| slow walk controls: off, or no target: full speed | `slowwalk.txt` `off` / `notarget` | `speed_ratio_max` >= 0.9 | |
+| ladder / pool / stairs with bhop + strafe, anti-aim, both vs off | `move_env` | reached the goal in <= 1.25 x the off time + 0.25 s | provisional |
+| ESP box bottom / centre on the projected feet, head bone in the top 20 % | `esp_align` (300 / 800 / 1500 u) | tol max(4 px, 8 % of the box height) | provisional |
+| ESP name centred above the box, health bar with the bot's health (also after 100 -> 63), drawn origin not stale | `esp_align` | 1 px; exact; 2 units | |
+| no box on a dead or dormant pawn | `esp_align` (`dead`, `dormant=x,y,z`, every frame sampled) | 0 | |
+| chams materials made per injection | `chams_leak.txt` `load` | <= 16 pairs | provisional: MatCount (13 + 3 test materials) |
+| chams style / overlay switching makes no material, 3 cycles | `chams_leak.txt` `styles_1..3` | 0 pairs | |
+| chams baked-setting change (Galaxy speed 1 -> 2 -> 1), 3 cycles | `chams_leak.txt` `remake_1..3` | <= 4 pairs a cycle, none pending | 2 layer pairs per change (chams_mats.txt) |
+| chams remakes capped | `chams_leak.txt` `cap` | <= 64 (`kMaxRemade`) | |
+| our Present work per frame, every visual on | `vis_cost` | <= 300 us; visuals' share <= 250 us | provisional: the frame budget (debug/Profile.hpp) |
+| frame time, every visual on vs off | `vis_cost` | <= 1.15 x off + 1 ms | provisional |
+
+### `bhop_long`
+
+Knife. Modes (`modes=stand,strafe`): `stand` = jump held in place with the bhop (`Movement::g_testHold`),
+until `landings` (50) landings; `strafe` = W + jump + auto-strafe Directional in bursts of `burst` s (4) along
+a lane: the most open of 16 directions where the player stands with `lane` (1,200) units clear (hull path:
+eye and knee height, centre and +-16 to the sides), else, on de_nuke, the rage spot. A burst ends before the
+lane does, at a wall (a one-tick speed loss > 30 %) or after `burst` s; the player goes back to the start and
+the next one begins (up to 60). Per landing, as the `bhop` scenario samples it: grounded ticks between two
+takeoffs. 1 = a perfect re-jump (the jump went out on the first command after the landing: no tick began on
+the ground with friction), 0 = jumped at a mid-tick landing; each tick more is an extra ground tick. A
+burst's first takeoff starts a new chain (no landing spans two bursts); a landing still grounded 3+ ticks
+when a burst ends counts as missed. Parameters `stand_min` / `strafe_min` change the floors.
+
+### `strafe_theory`
+
+Theory (Source `AirAccelerate`; `features/Movement.hpp` "Physics"; `strafe/NOTES.txt`, which that comment
+cites, is not in the repo, so it is derived in `tests/ScenariosMoveVis.hpp`): per movement segment of 1/n tick
+`a = 12 (sv_airaccelerate) x wishspeed x friction / 64 / n`, `cap = min(wishspeed, 30)`; the best wish angle
+gives `d(v^2) = cap^2` if `a >= cap`, else `2 cap a - a^2`, at any speed above `cap - a` (~18-30 u/s): the
+maximum depends on wishspeed, friction and n, not on the speed (the report still splits the ratio by speed:
+< 300, 300-400, 400+). Tick maximum = n x that (566 / 686 for 1 / 8 segments while hopping, friction 0.25;
+900 / 2538 at friction 1). The strafer keeps 1.5 u/s of margin (`kStrafeMargin`), which alone gives
+`(57 - a) / (60 - a)` of the maximum: 0.94 at friction 0.25, one segment: hence the mean floor 0.90.
+Sampled like `tests/Script.hpp`: on tick t for a planned (`g_strafeApplied`), whole air tick t - 1 whose
+plan ran to the tick's end (`g_sEnd` 1) at >= 50 u/s, with the plan's own `g_sW`, `g_sFric`,
+`g_strafeSegs`. Above 1.03 means the server used other inputs than the strafer read. Knife, W + jump, bhop,
+bursts as `bhop_long`; `modes=dir,sub`, `steps=8`, `ticks=300` per mode, `avg` / `p10` / `max` limits.
+
+### `move_env`
+
+On `sdk_testmap_draft` (`tools/testmap/v2`, MovementStrip; loaded when another map is on, `map=` for
+another). This branch's scripts have no station names yet, so the coordinates of
+`tests/maps/sdk_testmap_draft.stations.txt` are in the scenario (`ladder=` / `pool=` / `stairs=x,y,z,yaw`
+move one):
+
+| Station | From | Keys | Goal |
+|---|---|---|---|
+| `ladder` | `st_move_ladder_bottom` (-704 -6160 0, yaw 270), pitch -30 | W | feet z >= 184 (the 192 tower) |
+| `pool` | `st_move_pool_in` (-64 -6144 -72), yaw 0 | W + jump | out over the east rim: x >= 270, z >= -1 |
+| `stairs_w` / `stairs_wj` | `st_move_stairs_bottom` (-1952 -6080 0, yaw 0) | W / W + jump | z >= 120 (the 128 platform) |
+
+Feature sets (`sets=`): `off`, `move` (bhop, its key held when the keys jump; auto-strafe Directional), `aa`
+(anti-aim pitch down, yaw backward), `all`. Each line prints the time to the goal, the ticks on the ladder
+(and with anti-aim active there: `AntiAim` skips ladder movetype), anti-aim and strafed ticks. `off` not
+reaching a goal is the station's problem: `[ENV]`, that station's checks skipped.
+
+### `esp_align`
+
+The rage setup (de_nuke spot, one still bot, test damage scales); cases `ak300` / `ak800` / `ak1500` give
+the distances. ESP on (full boxes, bars, names, skeleton). `features/ESP.hpp` has a test-only read hook
+(`ESPTest`, `#if SDK_TESTS`; it only records): per frame the box as drawn, the bar's health, the name's
+place and size, and the origin / head bone with that frame's view matrix and screen. The scenario projects
+the origin and head bone again and compares. The box's bottom edge is the collision box's near bottom
+corners, which project below the origin by ~`64 x 720 x 16 / d^2` px on 1080p (8 px at 300 units, 4.8 % of
+the box there): hence 8 % of the height. `dormant=x,y,z` moves the bot there for a dormancy check (no default
+spot is known to make it dormant); `bot_kill` with respawn off for the dead check.
+
+### `vis_cost`
+
+The rage setup, the bot at 300 units. 1.5 s with every visual on (priming: chams materials made), then
+`rounds` (2) x off / on, `secs` (4) s each, the first 0.5 s of each left out. Every visual: ESP (all parts,
+visibility colours), glow (team too), chams Galaxy + Galaxy overlay through walls (team too), velocity
+graph, pen crosshair, hit markers / numbers. From the profiler: the render thread's `frame` zone (our work
+per Present; read every tick, Report's once-a-second reset detected) and its calls per second (the frame
+rate). Chams draw inside the game's scene rendering, outside `frame`: only the frame time shows them.
+`budget` / `extra` / `ftslack` change the limits. Needs `SDK_PROFILE` (on with the debug console).
+
+### Missing
+
+- **Fake duck**: not in the SDK (no setting in `Config.hpp`, no code): nothing to check.
+- **Station names in scripts** (`spot st_...`): not in this branch, so `move_env` is C++ with the
+  coordinates copied. No new stations were needed: ladder, pool and stairs exist on `sdk_testmap_draft`.
+- **Eject / reinject inside a run**: a script can't, so the three reinjects of the chams leak check are
+  three runs (below).
+
+### Verification plan (in game)
+
+```
+python tests/run.py bhop_long strafe_theory               # de_nuke (or any open floor): the lane is found
+python tests/run.py scripts/strafe.txt scripts/slowwalk.txt
+python tests/run.py move_env                               # loads sdk_testmap_draft (built by tools/testmap/v2, untracked in the main checkout)
+python tests/run.py esp_align vis_cost
+python tests/run.py --reinject scripts/chams_leak.txt      # three times: each a fresh injection
+python tests/run.py --reinject scripts/chams_leak.txt
+python tests/run.py --reinject scripts/chams_leak.txt
+```
+
+Then per provisional limit: read the printed numbers (`bhop_long` histograms, `strafe_theory` ratios by
+speed, `move_env` times, `esp_align` max px errors, `vis_cost` us / ms), set the limit from them with a
+margin and write the measurement next to it. `strafe_theory` above 1.03 or a mean far under 0.94 means the
+theory's inputs are off (check `sv_airaccelerate`); `move_env` `[ENV]` means the station coordinates moved.
+
 ## Adding a scenario
 
 1. Write `BuildX(Run& r)` in `tests/Scenarios.hpp`: push steps

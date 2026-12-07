@@ -2282,9 +2282,10 @@ namespace Tests {
 
 }   // namespace Tests
 #include "ScenariosRage2.hpp"   // T40: rage_pick, rage_geo, rage_lat, rage_safe, aa_server
+#include "ScenariosMoveVis.hpp"   // T41: bhop_long, strafe_theory, move_env, esp_align, vis_cost
 namespace Tests {
 
-    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip, sanity, perf, legit, life_probe, rage_pick, rage_geo, rage_lat, rage_safe, aa_server"; }
+    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip, sanity, perf, legit, life_probe, rage_pick, rage_geo, rage_lat, rage_safe, aa_server, bhop_long, strafe_theory, move_env, esp_align, vis_cost"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
@@ -2309,6 +2310,11 @@ namespace Tests {
         if (r.scenario == "rage_lat")   { BuildRageLat(r); return true; }
         if (r.scenario == "rage_safe")  { BuildRageSafe(r); return true; }
         if (r.scenario == "aa_server")  { BuildAaServer(r); return true; }
+        if (r.scenario == "bhop_long")     { MoveVis::BuildBhopLong(r); return true; }
+        if (r.scenario == "strafe_theory") { MoveVis::BuildStrafeTheory(r); return true; }
+        if (r.scenario == "move_env")      { MoveVis::BuildMoveEnv(r); return true; }
+        if (r.scenario == "esp_align")     { MoveVis::BuildEspAlign(r); return true; }
+        if (r.scenario == "vis_cost")      { MoveVis::BuildVisCost(r); return true; }
         return false;
     }
 }
