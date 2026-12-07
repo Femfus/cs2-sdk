@@ -19,10 +19,13 @@ namespace Diag {
 
     // ---- reasons ----
     // A press that did not fire (first match, in this order; README "No-fire reasons").
-    enum NoFire : int { NfNone = 0, NfFreeze, NfRevolver, NfDeploy, NfReload, NfAnim, NfBurst, NfCooldown,
-                        NfDetect, NfCredit, NfGate, NfCancelled, NfServerReject, NfUnknown, NfCount };
-    inline const char* kNoFireNames[NfCount] = { "-", "freeze", "revolver", "deploy", "reload", "anim", "burst", "cooldown",
-                                                 "detect", "credit", "attack_gate", "cancelled", "server_reject", "unknown" };
+    // wait_no_attack (m_bWaitForNoAttack: the pawn waits for attack to be let go, e.g. after a
+    // respawn) is its own label, not freeze (T44 R1-5); unread: the press tick's sent command
+    // could not be read, so nothing about the gate is known (T44 R1-3, was attack_gate).
+    enum NoFire : int { NfNone = 0, NfFreeze, NfWaitNoAttack, NfRevolver, NfDeploy, NfReload, NfAnim, NfBurst, NfCooldown,
+                        NfDetect, NfCredit, NfUnread, NfGate, NfCancelled, NfServerReject, NfUnknown, NfCount };
+    inline const char* kNoFireNames[NfCount] = { "-", "freeze", "wait_no_attack", "revolver", "deploy", "reload", "anim", "burst", "cooldown",
+                                                 "detect", "credit", "unread", "attack_gate", "cancelled", "server_reject", "unknown" };
     // A miss, on top of ShotLog's reason (first match; README "Miss diagnostics").
     enum MissDiag : int { MdNone = 0, MdSeed, MdLagcomp, MdPunch, MdAnim, MdResolver, MdLag, MdCount };
     inline const char* kMissNames[MdCount] = { "-", "seed", "lagcomp", "punch", "anim", "resolver", "lag" };
@@ -105,8 +108,9 @@ namespace Diag {
             o.hist = pb->attack1_start_history_index;
             int hn = pb->input_history.current_size;
             o.histN = (hn >= 0 && hn <= UserCmd::kMaxSteps) ? hn : 0;
-            int hi = o.hist >= 0 ? o.hist : 0;
-            if (pb->input_history.rep && o.histN > 0 && hi < o.histN) {
+            // hist -1: the command names no attack entry; entry 0 is NOT it (T44 R1-5)
+            int hi = o.hist;
+            if (hi >= 0 && pb->input_history.rep && o.histN > 0 && hi < o.histN) {
                 const CSGOInputHistoryEntryPB* e = pb->input_history.rep->elements[hi];
                 if (e) { o.renderTick = e->render_tick_count; o.playerTick = e->player_tick_count; o.targetEnt = e->target_ent_index; }
             }
@@ -139,7 +143,7 @@ namespace Diag {
         int       afterRage = -1;       // attack pressed in the command right after the ragebot (last call of the tick)
         CmdInfo   fin;                  // as sent (read at the next tick)
         bool      prevHeld = false;     // the tick before's sent command held attack
-        bool      gap = false;          // the tick after the press had no CreateMove (skipped) / the command unreadable
+        bool      gap = false;          // the press tick's own sent command could not be read (label "unread")
         // after the press
         int       readyAt = -1;         // first tick after the press the weapon was ready (ticks after the press)
         int       freezeAny = 0, reloadAny = 0, switchedAfter = 0, animAny = 0;
@@ -184,14 +188,21 @@ namespace Diag {
     // probe (the diag scenario): press attack on one tick, let go on the next
     inline int  g_probeArm = 0;          // 1 = press on the next tick
     inline int  g_probeTick = -1;        // the tick it pressed on
-    inline int  g_probeRelease = -1;     // let go on this tick
+    inline int  g_probeRelease = -1;     // let go on the first tick >= this one
+    inline int  g_probeRelTick = -1;     // the tick the release was written on (-1: not yet)
 
     inline void Reset() {
         for (int i = 0; i < ShotLog::kMax; ++i) g_rec[i] = Rec{};
         for (int i = 0; i < kProbes; ++i) g_probe[i] = Rec{};
-        g_seen = 0; g_probeN = 0; g_probeArm = 0; g_probeTick = g_probeRelease = -1;
+        g_seen = 0; g_probeN = 0; g_probeArm = 0; g_probeTick = g_probeRelease = g_probeRelTick = -1;
     }
-    inline void Stop() { g_probeArm = 0; g_probeTick = g_probeRelease = -1; }
+    // A probe pressed and not let go yet (a run ended / a new one started in between): the
+    // release goes out the Hold way (Tests::g_releaseButtons, a release step for a few ticks,
+    // written by PreCmd with or without a run), so attack is never left held (T44 #11).
+    inline void Stop() {
+        if (g_probeTick >= 0 && g_probeRelTick < 0) { Tests::g_releaseButtons |= UserCmd::IN_ATTACK; Tests::g_releaseTick = -1; }
+        g_probeArm = 0; g_probeTick = g_probeRelease = g_probeRelTick = -1;
+    }
 
     inline int TickBase(uintptr_t ctrl) { return (ctrl && Ragebot::m_nTickBase) ? (int)Read<uint32_t>(ctrl + Ragebot::m_nTickBase) : -1; }
     inline int EntIndex(uintptr_t ent) {
@@ -199,8 +210,15 @@ namespace Diag {
         uint32_t h = id ? Read<uint32_t>(id + 0x10) : 0xFFFFFFFF;
         return h == 0xFFFFFFFF ? -1 : (int)(h & 0x7FFF);
     }
-    inline int ReadI(uintptr_t base, uintptr_t off) { return (base && off) ? Read<int32_t>(base + off) : -1; }
-    inline int ReadB(uintptr_t base, uintptr_t off) { return (base && off) ? (Read<bool>(base + off) ? 1 : 0) : -1; }
+    // -1 on a missing field AND on a fault (Read<> gives 0 there, which read as "clip 0" ->
+    // reload; T44 R1-3)
+    template<typename T> inline bool TryRead(uintptr_t a, T& out) {
+        if (a < 0x10000) return false;
+        __try { out = *reinterpret_cast<const T*>(a); return true; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    inline int ReadI(uintptr_t base, uintptr_t off) { int32_t v = 0; return (base && off && TryRead(base + off, v)) ? v : -1; }
+    inline int ReadB(uintptr_t base, uintptr_t off) { uint8_t v = 0; return (base && off && TryRead(base + off, v)) ? (v ? 1 : 0) : -1; }
 
     // The press's state at the press tick (this call: after the ragebot).
     inline void Snap(Rec& r, TickContext& ctx, uintptr_t client) {
@@ -297,7 +315,7 @@ namespace Diag {
             auto attach = [&](Rec& r) {
                 if (!r.used || r.tick != t.tick) return;
                 r.fin = t.cmd; r.fin.ok = t.ok;
-                r.gap = !t.ok || gap;
+                r.gap = !t.ok;                   // only the press tick's own command unread (a skipped tick after it: lagTick)
             };
             for (int i = 0; i < g_seen; ++i) attach(g_rec[i]);
             for (int i = 0; i < g_probeN; ++i) attach(g_probe[i]);
@@ -335,9 +353,19 @@ namespace Diag {
         g_curCmd = ctx.cmd.Ok() ? ctx.cmd.C() : 0;
 
         // the probe's press / release on every call of its ticks
-        if (g_probeTick == tick && ctx.cmd.Ok()) { ctx.cmd.Press(UserCmd::IN_ATTACK); g_probeRelease = tick + 1; }
-        else if (g_probeRelease == tick && ctx.cmd.Ok()) ctx.cmd.Release(UserCmd::IN_ATTACK);
-        else if (g_probeRelease >= 0 && tick > g_probeRelease) { g_probeRelease = -1; g_probeTick = -1; }
+        // The release goes on the first tick >= g_probeRelease (every call of it), not only on
+        // exactly press + 1: a skipped tick no longer leaves attack held (T44 #11). No command
+        // that tick: the Hold-style release (Stop) instead.
+        if (g_probeTick == tick && g_probeRelTick < 0) {
+            if (ctx.cmd.Ok()) ctx.cmd.Press(UserCmd::IN_ATTACK);
+            g_probeRelease = tick + 1;
+        } else if (g_probeRelease >= 0 && tick >= g_probeRelease) {
+            if (g_probeRelTick < 0) g_probeRelTick = tick;
+            if (tick == g_probeRelTick) {
+                if (ctx.cmd.Ok()) ctx.cmd.Release(UserCmd::IN_ATTACK);
+                else { Tests::g_releaseButtons |= UserCmd::IN_ATTACK; Tests::g_releaseTick = -1; }
+            } else { g_probeRelease = -1; g_probeTick = -1; g_probeRelTick = -1; }
+        }
 
         // new ragebot presses (ShotLog took them this call)
         for (; g_seen < ShotLog::g_count && g_seen < ShotLog::kMax; ++g_seen) {
@@ -384,7 +412,8 @@ namespace Diag {
     // The cause of a press that did not fire (r: its record; shot: its ShotLog entry or null).
     inline int ClassifyNoFire(const Rec& r, int shotIdx) {
         if (!r.used) return NfUnknown;
-        if (r.freeze == 1 || r.freezeAny > 0 || r.waitNoAttack == 1) return NfFreeze;
+        if (r.freeze == 1 || r.freezeAny > 0) return NfFreeze;
+        if (r.waitNoAttack == 1) return NfWaitNoAttack;
         if (r.def == Ragebot::kRevolverDef) return NfRevolver;
         bool notReady = r.ready > 0 && r.ready > -1000;
         // deployed recently and not fired since (a shot after the deploy makes it a cycle: cooldown)
@@ -405,7 +434,7 @@ namespace Diag {
                 if (n.fired && n.fireTick == n.in.tick) return NfCredit;
             }
         }
-        if (r.gap || !r.fin.ok) return NfGate;                         // no sent command read for the press tick
+        if (r.gap || !r.fin.ok) return NfUnread;                       // no sent command read for the press tick: unknown, not the gate
         if (r.afterRage == 0) return NfGate;                           // the press was not in the command after the ragebot
         if (r.afterRage == 1 && !r.fin.atkBit && !r.fin.atkStep) return NfCancelled;
         if (!r.fin.atkStep) return NfGate;                             // bit only: acts a tick late / not a fresh press
@@ -477,7 +506,12 @@ namespace Diag {
         if (gr || takeoff) return LsLanding;                   // it landed in the tick (a takeoff at a mid-tick landing too)
         if (!t.ok && !t.strafed) return LsUnknown;
         if (t.restores > 0) return LsMisfit;
-        if (t.allocShort > 0 || t.dropped > 0 || t.cmd.borrowed > 0) return LsStepAlloc;
+        // counted when it happened (T44 R1-2): the allocator had no object for a step
+        // (StepAlloc::g_short: the only way into AddStep's StepOntoFree / StepRetime borrow
+        // path, bar dbg.no_alloc and a full 32-step list) or a key change was dropped. Not
+        // inferred from yaw deltas on button steps any more (the game's own mouse steps carry
+        // buttons and deltas on almost every strafed tick).
+        if (t.allocShort > 0 || t.dropped > 0) return LsStepAlloc;
         if (t.aa) return LsAaRemap;
         if (t.strafed && (t.capped || t.segs < t.want)) return LsYawBudget;
         if (!t.strafed && t.strafeWhy && (!strcmp(t.strafeWhy, "no steps") || !strcmp(t.strafeWhy, "landing"))) return LsYawBudget;
@@ -516,11 +550,15 @@ namespace Diag {
         }
         return c;
     }
+    // The no-fire counts without server_reject (a press the CLIENT fired: never part of "did
+    // not fire" lists, T44 R1-5).
+    inline void NoFireCounts(const Counts& c, int* n) { for (int i = 0; i < NfCount; ++i) n[i] = i == NfServerReject ? 0 : c.nf[i]; }
+    inline std::string NoFireTop3(const Counts& c) { int n[NfCount]; NoFireCounts(c, n); return Top3(n, kNoFireNames, NfCount, c.nofire); }
     // "165/185 presses did not fire: attack_gate 140 (76 %), cooldown 20, unknown 5"
     inline std::string NoFireWhy(const Counts& c) {
         char b[96];
         snprintf(b, sizeof(b), "%d/%d presses did not fire: ", c.nofire, c.presses);
-        int n[NfCount]; for (int i = 0; i < NfCount; ++i) n[i] = i == NfServerReject ? 0 : c.nf[i];
+        int n[NfCount]; NoFireCounts(c, n);
         std::string o = b + Top3(n, kNoFireNames, NfCount, c.nofire);
         if (c.nf[NfServerReject]) { snprintf(b, sizeof(b), "; server_reject %d (client fired, no server record)", c.nf[NfServerReject]); o += b; }
         return o;
@@ -545,6 +583,16 @@ namespace Diag {
     // ---- probe (the diag scenario) ----
     inline void ProbeArm() { g_probeArm = 1; }
     inline bool ProbeBusy() { return g_probeArm || g_probeTick >= 0; }
+    // The deploy label came through the m_nDeployTick path alone (not the switch-tick or
+    // deploy-animation shortcuts): the press is > kSwitchTicks after the switch, no switch
+    // after it, and the weapon was not ready with no shot since its deploy tick (T44 R1-4).
+    inline bool DeployByTick(const Rec& r) {
+        bool notReady = r.ready > 0 && r.ready > -1000;
+        bool noShotSince = r.lastShot0 < 0.f || r.deployTick <= 0 || r.lastShot0 * 64.f < (float)r.deployTick;
+        return r.switchAgo > kSwitchTicks && r.switchedAfter == 0 && notReady && noShotSince &&
+               r.deployTick > 0 && r.deployAgo > kSwitchTicks && r.deployAgo <= kDeployTicks;
+    }
+    inline const Rec* ProbeLast() { return g_probeN > 0 ? &g_probe[g_probeN - 1] : nullptr; }
     // The last probe: done (its window is over) with fired / its reason.
     inline bool ProbeResult(int tick, bool& fired, int& reason, std::string& detail) {
         if (g_probeN <= 0 || g_probeArm) return false;

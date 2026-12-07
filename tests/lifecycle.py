@@ -228,16 +228,29 @@ def main():
         checks.add(ok, "%s: cs2.exe pid %d still running%s" % (where, pid, "" if ok else " -- the game died or restarted (crash?)"))
         return ok
 
-    def step(where, args):
+    def step(where, args, must_pass=False):
+        """run.py once; False when the game died, or (must_pass) when run.py failed: an eject or
+        reinject that failed leaves the next loop testing the wrong copy (or none): stop (T44 D4)."""
         code, secs, life = run_py(args, timeout)
         checks.add(code == 0, "%s: run.py %s exit %d (%.1f s)" % (where, " ".join(args), code, secs))
-        return still_alive(where), life
+        ok = still_alive(where)
+        if ok and must_pass and code != 0:
+            print("%s failed (run.py exit %d): stopping, the next loop would not test a fresh injection" % (where, code))
+            return False, life
+        return ok, life
+
+    def stop(code):
+        print()
+        print("==== lifecycle: stopped early, %d passed, %d failed in %.0f s ====" % (checks.passed, len(checks.failed), time.time() - t_start))
+        for f in checks.failed:
+            print("FAIL", f)
+        return code
 
     # loop 0: where we are now (no eject yet), for the record
     code, secs, life = run_py(["life_probe"], timeout)
     checks.add(code == 0, "loop 0 probe: run.py life_probe exit %d (%.1f s)" % (code, secs))
     if not still_alive("loop 0"):
-        return 3
+        return stop(3)
     priv, ws = memory(pid)
     samples.append((0, priv, ws, life))
     print("loop 0: private %.1f MB, working set %.1f MB  %s" % (priv or -1, ws or -1, life or ""))
@@ -247,22 +260,23 @@ def main():
         target = other if i % 2 else home
         ok, _ = step(tag + " map change", ["scripts/life_map.txt", "to=" + target])
         if not ok:
-            return 3
+            return stop(3)
         ok, _ = step(tag + " disconnect", ["scripts/life_disc.txt"])
         if not ok:
-            return 3
+            return stop(3)
         # the disconnect goes out as the run's cleanup: the reconnect request must not reach
         # the game while it is still in the map (it would start there and lose its ticks)
         st = wait_left_map(pid)
-        checks.add(st != "InMap", "%s disconnect: the game left the map (state %s)" % (tag, st or "unknown"))
+        # T44 B10: no state (state.txt missing / another pid's) is not proof it left: a fail
+        checks.add(st is not None and st != "InMap", "%s disconnect: the game left the map (state %s)" % (tag, st or "unknown: no state.txt for this pid"))
         if not still_alive(tag + " main menu"):
-            return 3
+            return stop(3)
         ok, _ = step(tag + " reconnect", ["life_probe", "map=" + home])
         if not ok:
-            return 3
-        ok, _ = step(tag + " eject", ["--eject"])
+            return stop(3)
+        ok, _ = step(tag + " eject", ["--eject"], must_pass=True)
         if not ok:
-            return 3
+            return stop(3)
         # run.py refuses to inject while log.txt was written < 3 s ago without loaded.txt ("another
         # copy is loaded"): the unload's own last lines make it look live right after an eject
         # (T43: loop 1's reinject hit that 0.4 s after the eject). Let it go quiet first (<= 10 s).
@@ -274,9 +288,9 @@ def main():
             except OSError:
                 break
             time.sleep(0.25)
-        ok, life = step(tag + " reinject", ["life_probe"])
+        ok, life = step(tag + " reinject", ["life_probe"], must_pass=True)
         if not ok:
-            return 3
+            return stop(3)
         priv, ws = memory(pid)
         samples.append((i, priv, ws, life))
         print("%s: private %.1f MB, working set %.1f MB  %s" % (tag, priv or -1, ws or -1, life or ""))

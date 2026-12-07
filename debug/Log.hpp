@@ -6,7 +6,8 @@
 #include <string>
 #include <vector>
 
-// Debug console shown on injection. Set SDK_DEBUG_CONSOLE to 0 to compile it out.
+// Debug console shown on injection. Set SDK_DEBUG_CONSOLE to 0 to compile it out; the
+// CMake option SDK_RELEASE=ON does that (and SDK_TESTS=0: no test harness, tests/Tests.hpp).
 #ifndef SDK_DEBUG_CONSOLE
 #define SDK_DEBUG_CONSOLE 1
 #endif

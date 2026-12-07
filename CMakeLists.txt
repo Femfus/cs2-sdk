@@ -43,6 +43,15 @@ target_link_libraries(cs2_internal PRIVATE
     dxgi
 )
 
+# ---- release build: no debug console and no test harness (tests/README.md "Safety") ----
+# Default OFF: a normal build keeps both (SDK_DEBUG_CONSOLE and SDK_TESTS default to 1 in
+# debug/Log.hpp / tests/Tests.hpp). ON compiles out the console, the profiler and the whole
+# in-game test harness (F6/F7/F8, run.txt, the test hooks in features/*).
+option(SDK_RELEASE "Release build: no debug console, no test harness" OFF)
+if(SDK_RELEASE)
+    target_compile_definitions(cs2_internal PRIVATE SDK_DEBUG_CONSOLE=0 SDK_TESTS=0)
+endif()
+
 # output as cs2_internal.dll
 set_target_properties(cs2_internal PROPERTIES
     OUTPUT_NAME "cs2_internal"

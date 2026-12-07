@@ -87,6 +87,25 @@ namespace Rage2 {
     // has not traced yet. 8 ticks = 125 ms. Provisional.
     constexpr int kSettleTicks = 8;
 
+    // ---- an independent visibility read (T44 B5) ----
+    // A raw Trace::Ray (kMaskShot, the local pawn skipped) from the eye: seen when nothing is hit
+    // before the point or the first hit is the pawn itself. Nothing of the ragebot's own
+    // visibility path (Visibility::PointVisible's cache / BuildPoints' hitbox points) is used,
+    // so the hidden / visible decisions the checks grade are re-made a different way.
+    inline bool RawPointSeen(uintptr_t local, const Vector3& eye, const Vector3& p, uintptr_t pawn) {
+        uintptr_t hit = 0;
+        float f = Trace::Ray(local, eye, p, Trace::kMaskShot, 3, 0.f, hit);
+        return f >= 0.999f || (pawn && hit == pawn);
+    }
+    // Any skeleton bone of `pawn` seen from `eye` (every bone Skeleton knows: head to ankles).
+    inline bool RawSees(uintptr_t local, uintptr_t pawn, const Vector3& eye) {
+        for (int b = 0; b < Skeleton::Count; ++b) {
+            Vector3 p;
+            if (Skeleton::BonePos(pawn, (Skeleton::Id)b, p) && RawPointSeen(local, eye, p, pawn)) return true;
+        }
+        return false;
+    }
+
     // ---- Watch: checks 3 and 5 on every decision / press of a case ----
     struct Watch {
         int  lastTick = -1, ticks = 0, found = 0;
@@ -95,6 +114,7 @@ namespace Rage2 {
         float ptWorst = -1e9f, lineWorst = -1e9f, mpWorst = -1e9f;
         // check 5 (+ 6: team)
         LONG seqLast = 0;
+        LONG scanLast = 0; long scanTicks = 0;   // ticks the ragebot ran its scan on (Ragebot::g_scans moved; T44 B3)
         long presses = 0, doubles = 0, adjacent = 0, notReady = 0, dead = 0, dormant = 0, hidden = 0,
              wallNoAw = 0, outFov = 0, team = 0, teamTicks = 0;
         float fovWorst = 0.f;
@@ -104,7 +124,7 @@ namespace Rage2 {
         std::vector<int> pressSlots;
         std::string first;              // the first violation, for the report
 
-        void Begin() { *this = Watch{}; seqLast = Ragebot::g_shotSeq; }
+        void Begin() { *this = Watch{}; seqLast = Ragebot::g_shotSeq; scanLast = Ragebot::g_scans; }
         void Note(const char* fmt, ...) {
             if (!first.empty()) return;
             char b[256];
@@ -117,6 +137,7 @@ namespace Rage2 {
             lastTick = r.ctx->tick;
             if (firstTick < 0) firstTick = r.ctx->tick;
             ++ticks;
+            { LONG sc = Ragebot::g_scans; if (sc != scanLast) { ++scanTicks; scanLast = sc; } }
             for (int sl = 1; sl <= 64; ++sl) {
                 uintptr_t sp = SlotPawn(sl);
                 if (sp && IsAlive(sp) && Read<int32_t>(sp + EO::m_iHealth) > 0) aliveTick[sl] = r.ctx->tick;
@@ -204,8 +225,10 @@ namespace Rage2 {
                 else if (IsDormant(p)) { ++dormant; Note("press tick %d: target slot %d dormant", s.tick, s.slot); }
                 if (s.wall) {
                     if (!g_cfg.rage_autowall) { ++wallNoAw; Note("press tick %d: a wall shot with autowall off", s.tick); }
-                } else if (p && !Visibility::PointVisible(r.local, s.eye, s.point, p)) {
-                    ++hidden; Note("press tick %d: the aimed point is not visible (autowall %d)", s.tick, g_cfg.rage_autowall ? 1 : 0);
+                } else if (p && !RawPointSeen(r.local, s.eye, s.point, p)) {
+                    // re-traced here with a raw Trace::Ray (T44 B5), not the ragebot's own
+                    // Visibility::PointVisible: the check no longer grades the ragebot with itself
+                    ++hidden; Note("press tick %d: the aimed point is not visible (raw trace; autowall %d)", s.tick, g_cfg.rage_autowall ? 1 : 0);
                 }
                 Vector3 head;
                 if (p && Skeleton::BonePos(p, Skeleton::Head, head)) {
@@ -461,7 +484,10 @@ namespace Rage2 {
                 if (!ps->hidChecked) {
                     ps->hidChecked = true;
                     uintptr_t hp = SlotPawn(ps->hid.slot);
-                    ps->hidOk = ps->hide.found && hp && FullyHidden(r.local, hp, EyePos(r.local));
+                    // hidden by the ragebot's own visibility AND by the raw bone traces (T44 B5)
+                    bool rawSeen = hp && RawSees(r.local, hp, EyePos(r.local));
+                    ps->hidOk = ps->hide.found && hp && FullyHidden(r.local, hp, EyePos(r.local)) && !rawSeen;
+                    if (ps->hide.found && hp && rawSeen) r.Out("hidden spot: a raw bone trace sees H: not used as hidden");
                     r.Out("bots: L slot %d (line, %.0f), B slot %d (%.0f, side), H slot %d (%.0f u, %s)", ps->lineSlot, c.rc.dist, ps->side.slot, bd,
                           ps->hid.slot, Dist2D(ps->hid.pos, Vector3(st->spot.x, st->spot.y, 0.f)),
                           ps->hidOk ? "hidden" : ps->hide.found ? "NOT hidden once placed" : "in the open");
@@ -471,7 +497,7 @@ namespace Rage2 {
                 if (c.kind == PFovSide || c.kind == PFovHidden) {
                     uintptr_t tp = SlotPawn(c.kind == PFovSide ? ps->side.slot : ps->hid.slot);
                     if (c.kind == PFovHidden && !ps->hidOk) {
-                        r.Out("%s: not checked (no hidden bot)", c.rc.name);
+                        r.Env("%s: not checked (no hidden bot)", c.rc.name);
                         return Next;
                     }
                     if (tp) { Vector3 a2 = Aimbot::CalcAngle(EyePos(r.local), GetAbsOrigin(tp) + Vector3(0.f, 0.f, 60.f)); yaw = a2.y; }
@@ -505,7 +531,9 @@ namespace Rage2 {
                         if (!chosen) ++ps->none;
                         else {
                             if (chosen == ps->hid.slot && ps->hidOk) ++ps->hidPicked;
-                            if (!vis) ++ps->hiddenChosen;
+                            // hidden chosen: by the rule's visibility, or not seen by a raw trace (B5)
+                            uintptr_t cp = SlotPawn(chosen);
+                            if (!vis || (cp && !RawSees(r.local, cp, r.ctx->eye))) ++ps->hiddenChosen;
                             else if (sc > best + 1e-3f) {
                                 ++ps->mismatch;
                                 if (ps->firstMis.empty()) {
@@ -539,15 +567,18 @@ namespace Rage2 {
                         if (k) { ++trans; if (ps->w.pressSlots[k] != ps->w.pressSlots[k - 1]) ++alt; }
                     }
                     r.AddCheck(trans >= 4 && alt == trans, "%s: consecutive presses change target every time (%d/%d; >= 4 transitions)", n, alt, trans);
-                    r.AddCheck(hidP == 0, "%s: never a press at the hidden bot H (%d)", n, hidP);
+                    if (ps->hidOk) r.AddCheck(hidP == 0, "%s: never a press at the hidden bot H (%d)", n, hidP);
+                    else r.Env("%s: the hidden-bot rule not checked (no hidden bot)", n);
                 } else {
                     r.AddCheck(ps->checked >= 10 && (ps->checked - ps->none) * 2 >= ps->checked,
                                "%s: a target on %d of %d checked ticks (>= half, >= 10 ticks)", n, ps->checked - ps->none, ps->checked);
                     r.AddCheck(ps->mismatch == 0 && ps->hiddenChosen == 0,
                                "%s: rage_target %d: the chosen bot is the rule's best visible one on every tick (%d not, %d hidden chosen)",
                                n, (int)c.a, ps->mismatch, ps->hiddenChosen);
-                    if (ps->hidOk && (c.kind == PDist || c.kind == PFovHidden))
-                        r.AddCheck(ps->hidPicked == 0, "%s: the hidden bot H (best score if exposure were ignored) never chosen (%d ticks)", n, ps->hidPicked);
+                    if (c.kind == PDist || c.kind == PFovHidden) {
+                        if (ps->hidOk) r.AddCheck(ps->hidPicked == 0, "%s: the hidden bot H (best score if exposure were ignored) never chosen (%d ticks)", n, ps->hidPicked);
+                        else r.Env("%s: the hidden-bot rule not checked (no hidden bot)", n);
+                    }
                     if (c.kind == PFovLine || c.kind == PFovSide)
                         r.AddCheck(presses >= c.rc.shots, "%s: %d presses (>= %d: the health mode needs the damage)", n, presses, c.rc.shots);
                     if (c.kind == PHealth) {
@@ -805,12 +836,13 @@ namespace Rage2 {
             if (ss->phase == 0) {
                 if (c.kind == SHidden) {
                     if (!HideStep(r, st->spot, ss->hide, 1200.f)) return Wait;
-                    if (!ss->hide.found) { r.Out("%s: not checked (no hidden spot found, %d candidates)", n, ss->hide.cands); return Next; }
+                    if (!ss->hide.found) { r.Env("%s: not checked (no hidden spot found, %d candidates)", n, ss->hide.cands); return Next; }
                     ss->line.slot = lineSlot; ss->line.pos = ss->hide.pos;
                     if (!Keep(r, *st, ss->line)) return Wait;
-                    if (!FullyHidden(r.local, SlotPawn(lineSlot), EyePos(r.local))) {
+                    uintptr_t lpw = SlotPawn(lineSlot);
+                    if (!FullyHidden(r.local, lpw, EyePos(r.local)) || (lpw && RawSees(r.local, lpw, EyePos(r.local)))) {
                         if (GetTickCount64() - ss->ms < 3000) return Wait;
-                        r.Out("%s: not checked (the bot is visible at the hidden spot)", n);
+                        r.Env("%s: not checked (the bot is visible at the hidden spot: ragebot visibility or a raw bone trace)", n);
                         return Next;
                     }
                 }
@@ -866,10 +898,20 @@ namespace Rage2 {
             for (int s : w.pressSlots) { if (s == ss->mate.slot) ++matePresses; else ++linePresses; }
             switch (c.kind) {
                 case SFovOut:
-                case SHidden:
-                    r.AddCheck(w.found == 0 && presses == 0, "%s: %s: target on %d of %d ticks, %d presses (0)", n,
+                case SHidden: {
+                    // "no press" only means something if the ragebot scanned (T44 B3): its scan
+                    // ran on >= half of the window's ticks
+                    bool scanned = w.ticks > 0 && w.scanTicks * 2 >= w.ticks;
+                    r.AddCheck(scanned, "%s: the ragebot scanned on %ld of %d ticks (>= half: the no-press check below is real)", n, w.scanTicks, w.ticks);
+                    r.AddCheck(scanned && w.found == 0 && presses == 0, "%s: %s: target on %d of %d ticks, %d presses (0)", n,
                                c.kind == SFovOut ? "the bot 30 deg off a 10 deg FOV" : "the bot hidden, autowall off", w.found, w.ticks, presses);
+                    // the bot hidden for the whole window: a raw trace at the end (B5)
+                    if (c.kind == SHidden) {
+                        uintptr_t lpw = SlotPawn(lineSlot);
+                        r.AddCheck(lpw && !RawSees(r.local, lpw, EyePos(r.local)), "%s: the bot still hidden at the window's end (raw bone traces)", n);
+                    }
                     break;
+                }
                 case SFovEdge:
                     r.AddCheck(presses >= 1, "%s: the bot 12 deg off a 20 deg FOV: %d presses (>= 1)", n, presses);
                     break;
@@ -932,6 +974,7 @@ namespace Rage2 {
         int phase = 0; ULONGLONG ms = 0, addAt = 0;
         bool mimicOk = false; int botSlot = 0; float probeYaw0 = 0.f, probeYaw = 0.f;
         int lagNow = 0, lossNow = 0;
+        int noLagD = -1;                 // the best delay of the no-lag cases run so far (the most; T44 B4)
         // per case
         float sentY[kAaRing], sentP[kAaRing], camY[kAaRing]; int sentTick[kAaRing];
         std::vector<int> tk; std::vector<float> by, bp, oy;
@@ -1084,6 +1127,25 @@ namespace Rage2 {
             int sectors = 0; for (bool s : sector) sectors += s ? 1 : 0;
             float matchPct = m ? 100.f * bestOk / m : 0.f, fakePct = m ? 100.f * fake / m : 0.f;
             float floorPct = loss > 0 ? 80.f : 90.f;
+            // Lag proven (T44 B4): net_fakelag must raise the delay the server's copy follows us at
+            // by >= 2 ticks over the no-lag cases (T43 measured 1-2 ticks without lag; 50 ms each
+            // way is ~6 ticks). If it does not, net_fakelag did not delay this loopback client:
+            // the lag case tested no lag, and is ENV (said why), not a pass.
+            if (!lag && bestD >= 0 && as->mimicOk && bestD > as->noLagD) as->noLagD = bestD;
+            if (lag) {
+                if (as->noLagD < 0) {
+                    r.Env("%s: lag not provable: no no-lag case ran first to compare the delay with (cases=%s)", c.name, r.Param("cases", "all"));
+                    return Next;
+                }
+                if (!as->mimicOk || bestD < as->noLagD + 2) {
+                    r.Out("%s (lag %d, loss %d): %d ticks; server yaw/pitch == sent on %d at a delay of %d ticks (no lag: %d)",
+                          c.name, lag, loss, m, bestOk, bestD, as->noLagD);
+                    r.Env("%s: lag never reached the server's copy: delay %d ticks with net_fakelag %d vs %d without (wants >= +2); "
+                          "net_fakelag has no effect on this loopback listen server, so this case tested no lag", c.name, bestD, lag, as->noLagD);
+                    return Next;
+                }
+                r.AddCheck(true, "%s: net_fakelag %d raised the server copy's delay to %d ticks (no lag: %d; >= +2)", c.name, lag, bestD, as->noLagD);
+            }
             r.Out("%s (lag %d, loss %d): %d ticks; server yaw/pitch == sent on %d (%.0f %%) at a delay of %d ticks; "
                   "server yaw >= 90 deg off the view %.0f %%, %d/12 sectors; own pawn eye yaw == sent (delay 0-2) on %d; camera max %.3f deg, leaks %d; active %d/%d",
                   n, lag, loss, m, bestOk, matchPct, bestD, fakePct, sectors, ownBest, as->camMax, as->camLeaks, as->active, as->n - 1);

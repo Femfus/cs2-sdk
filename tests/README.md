@@ -6,7 +6,10 @@ prints one machine-readable `[PASS]` / `[FAIL]` line per check. No menu clicks a
 screenshots are needed to judge a result.
 
 Everything here is compiled only with `SDK_TESTS`, which defaults to `SDK_DEBUG_CONSOLE`
-(`tests/Tests.hpp`). A release build (`SDK_DEBUG_CONSOLE 0`) carries none of it.
+(`tests/Tests.hpp`). A release build carries none of it: configure with the CMake option
+`SDK_RELEASE` (default OFF), which sets `SDK_DEBUG_CONSOLE=0` and `SDK_TESTS=0`:
+`cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDK_RELEASE=ON` (a separate build
+dir; `run.py` only ever injects `build/bin`). See "Safety" below for what guards a normal build.
 
 ## The standard loop
 
@@ -61,11 +64,69 @@ the scenarios avoid them: weapons are switched through the user command's
 features run, as the game writes a held key (button bit, and a step + changed bit when
 it goes down or up: `UserCmd::Cmd::SetHeld`).
 
+## Safety (T44)
+
+What keeps the harness from touching a real game or the player's own setup:
+
+- **Local -insecure server only** (`Tests::Start`, `LocalServerBlocker`; every run: F6, `run.txt`,
+  `run.py`). All four client-side signals are required, else the run ends at once with
+  `[FAIL] <scenario>: refused: <why>` and `DONE <scenario> pass=0 fail=1 env=0 result=refused`:
+  1. `GetCommandLineA()` contains `-insecure` (an insecure client can't join a VAC-secured server);
+  2. `server.dll` is loaded in cs2.exe (a listen server runs its server in the client process);
+  3. `C_CSGameRules::m_bIsValveDS` and `m_bIsQueuedMatchmaking` are both false (missing schema offsets
+     count as "Valve": fail closed);
+  4. the local controller is entity index 1 (the listen server's host always holds slot 0).
+
+  Limit: an `-insecure` community server where you hold slot 0 while `server.dll` stayed loaded from
+  an earlier local game passes 2-4; signal 1 alone already keeps every VAC server out. The net
+  channel's loopback flag would be exact, but its slot isn't verified on this build. A map load
+  request (`map=`) is refused the same way without `-insecure`.
+- **F6** starts nothing until `run.txt` / `run.py` was used this session; `SDK_RELEASE=ON` builds
+  have no harness at all.
+- **`dbg.*` switches** (`set dbg.no_spares 1` ...) are refused outside a run (they edit every real
+  command); `Start` resets them all (`DbgReset`), so none carries from one run to the next.
+- **Config**: the whole-struct copies at Start / Finish and every `set` hold `ConfigIO::g_cfgLock`,
+  which the menu also holds while it draws (no torn copy). While a run is active the menu's profile
+  **Save / Load are disabled** with the note "Test run active: Save / Load are off until it ends",
+  so the run's config never lands in a profile or `autoload.json`.
+- **Harness cleanup** (`HarnessCleanup`, sent after the scenario's own cleanup, however a run ends):
+  `engine_no_focus_sleep 50` when the run turned it off, and `net_fakelag 0; net_fakeloss 0` whenever
+  the run sent either (`Run::Cmd` notices them). The harness owns these lines, so a scenario's
+  `r.cleanup = {...}` can no longer drop them (T44 A1: 15 scenarios did). Off the game thread they
+  are queued through `Console::Queue`. `Finish` also clears the legit test key
+  (`Aimbot::g_testKeyUntil = 0`), releases a diag probe still pressed, and `Start` / a map change
+  clear the StepAlloc "ours" set.
+- **Server cvars left on purpose** (T44 C4): `PushRageSetup` (the rage scenarios and the script
+  `setup` verb) sets `sv_cheats 1`, endless warmup (`mp_warmup_pausetimer 1`), `sv_infinite_ammo`,
+  `bot_stop`, `bot_dont_shoot`, `mp_respawn_on_death_*`, spawn immunity off. The damage scales and
+  ShotLog go back at the end; the rest is intended session state of the local test server: they are
+  server cvars of your own listen server, they don't carry to any other server you join, a map load
+  (or the next run's setup) sets them again, and runs back to back skip a 10-20 s setup each time.
+- **ENV, not PASS**: a check that could not be made (no hidden spot, the bot never dormant, a frame
+  cap, a map that is missing, no lag effect on loopback) counts as `[ENV] ...` with `env` + 1, never as
+  a silent pass. A script metric with nothing measured behind it fails as `metric unavailable (0 samples)`.
+
+Verification of these (in game, T44):
+
+```
+python tests/run.py diag                                   # 3 probes a case, deploy_tick, gate -> attack_gate
+python tests/run.py rage_pick rage_safe aa_server          # raw-trace hidden checks, scan counts, lag ENV / +2
+python tests/run.py scripts/rage_aa_lag.txt scripts/aw_acc.txt scripts/cond.txt
+python tests/run.py bhop_long move_env esp_align vis_cost perf legit life_probe
+python tests/run.py --reinject scripts/chams_leak.txt      # load: fresh injection; cap: exactly 64
+python tests/run.py scripts/chams_leak.txt                 # again WITHOUT reinject: load must FAIL (not fresh)
+python tests/lifecycle.py loops=2
+```
+
+Safety by hand: start a run in a game without `-insecure` (refused), press F6 before any `run.py`
+(ignored), `set dbg.no_spares 1` with no run (refused), open the menu's Config tab during a run (Save /
+Load greyed), eject from the main menu during an `aa_server` run (`net_fakelag 0` reaches the game).
+
 ## Triggers and output
 
 | Trigger | What it does |
 |---|---|
-| **F6** (in game) | run `rage` |
+| **F6** (in game) | run `rage`, but only once `run.txt` / `run.py` was used this session (T44 #17: a stray F6 in a normal game starts nothing; it logs `F6 ignored`) |
 | **F7** (in game) | abort the running test |
 | **F8** (in game) | hide / show the test overlay (below) |
 | `%APPDATA%\MollySDK\tests\run.txt` | one line: `<scenario> [key=value ...]`, `abort`, `eject`, `set <field> <value>` or `get [field]`. Polled every 250 ms, deleted when read |
@@ -82,7 +143,10 @@ it goes down or up: `UserCmd::Cmd::SetHeld`).
 - Unloading (INSERT or `eject`) during a run aborts it the normal way: the game thread
   sends the cleanup lines, the player's config comes back and the `DONE` line is written
   (`ABORTED ...: SDK ejected`). If the game does not tick for 3 s (main menu) the run is
-  ended without them and the unsent cleanup lines are logged (`[test] not sent ...`).
+  ended off the game thread and its cleanup lines are queued through the window thread
+  (`Console::Queue`, the path the map load uses); the unload always queues
+  `net_fakelag 0; net_fakeloss 0` too, then waits up to 2 s for the queue to drain and logs only what
+  is still unsent (`[test] not sent ...`) (T44 A2).
 - A run whose game ticks stop (main menu, a failed map load) is aborted after 30 s, or
   after the current step's own timeout + 5 s if that is longer (`map` / `spot` allow 90 s
   for a map load). Its cleanup lines go out with the next game tick.
@@ -418,9 +482,9 @@ off / Backward / Jitter 180 115.4 units, Spin 45 106.1 (0.4 deg off); scoped AWP
 ## Ragebot / anti-aim checks (T40)
 
 `mp_warmup_start` begins with a freeze time of its own (~7-11 s measured in T43, `mp_freezetime 0` or not):
-the rage setup (`PushRageSetup`) waits until `m_bFreezePeriod` is clear. Script `setup` still waits a
-fixed `setupwait` (5 s, tests/Script.hpp): run rage scripts with `setupwait=15` until it waits for the freeze
-flag too (presses in it are labelled `freeze`).
+the rage setup (`PushRageSetup`) and the script `setup` verb (T44 R1-9) both wait until `m_bFreezePeriod`
+is clear and the local pawn is alive (at most 40 s for `setup`, then the run fails saying which never came);
+`setupwait=S` stays as an extra minimum wait.
 
 C++ scenarios in `tests/ScenariosRage2.hpp` and two scripts. Every limit has its reason; limits marked
 **provisional** were set without a game run (written while the game was in use) and the first in-game
@@ -447,18 +511,18 @@ and on every press:
 
 | Scenario | Cases | Checks (limit, reason) |
 |---|---|---|
-| `rage_pick` (check 1) | `fov_line`, `fov_side`, `fov_hidden`, `dist`, `health`, `cycle` | three enemy bots: L on the line at 900, B at `bdist` (450) 48 to the side, H on a spot hidden from the eye closer than B (traced search; none found: H stands at 1,400 in the open and the exposure checks are skipped). `fov_line` puts 6 hits on L, `fov_side` (the view on B) 3 on B: FOV picks L, distance B (H closer but hidden), health L. Every tick after 8 (the visibility state settling, provisional): the chosen bot = the lowest score among the live enemies inside the FOV whose selected centres are visible (ties within 1e-3), and visible; H never chosen in `dist` / `fov_hidden` (the view on H); a target on >= half the ticks; `cycle`: consecutive presses change target every time (>= 4 transitions), never H |
+| `rage_pick` (check 1) | `fov_line`, `fov_side`, `fov_hidden`, `dist`, `health`, `cycle` | three enemy bots: L on the line at 900, B at `bdist` (450) 48 to the side, H on a spot hidden from the eye closer than B (traced search; none found: H stands at 1,400 in the open and the exposure checks are `[ENV]`, T44 B2). Hidden / visible is re-checked independently of the ragebot (T44 B5): a raw `Trace::Ray` with `kMaskShot` from the eye to every skeleton bone (not `Visibility::PointVisible` / `BuildPoints`): H must have no bone seen, and a chosen bot with no bone seen fails. `fov_line` puts 6 hits on L, `fov_side` (the view on B) 3 on B: FOV picks L, distance B (H closer but hidden), health L. Every tick after 8 (the visibility state settling, provisional): the chosen bot = the lowest score among the live enemies inside the FOV whose selected centres are visible (ties within 1e-3), and visible; H never chosen in `dist` / `fov_hidden` (the view on H); a target on >= half the ticks; `cycle`: consecutive presses change target every time (>= 4 transitions), never H |
 | `rage_geo` (check 3) | `geo_head`, `geo_all_mp` (all hitboxes, scale 100), `geo_body_mp50`, `geo_rcs_off`, `geo_ssg` (scale 90, hc 60) | the Watch; a decision on >= half the ticks; multipoint points / aim lines were checked (> 0). Damage x0.01 |
 | `rage_lat` (check 4) | `lat_ak`, `lat_deagle` (5 engagements), `lat_ssg`, `lat_awp` (3) | per engagement the ragebot goes on with the weapon ready (nospread, hc 0): on -> found <= 2 ticks (provisional: first decision on that tick or the next, one bot fits the 6-trace budget); found -> press <= 1 (rifle / pistol, provisional) / <= 8 (scoped snipers, provisional: scope 1 tick, the SSG's hc-60 press measured 6-7 after it); press -> hit <= 3 (measured 1 offline); hits >= K - 1 (nospread 98-100 % measured); every press pressed and fired. `k=N` engagements |
-| `rage_safe` (checks 5, 6) | `fov_out`, `fov_edge`, `hidden`, `kill`, `mate_fov`, `mate_dist`, `ffa` (with `ffa=1`) | `fov_out`: FOV 10, bot 30 deg off: no target, no press; `fov_edge`: FOV 20, bot 12 deg off: presses, all inside; `hidden`: the bot on a traced hidden spot, autowall off: no target, no press; `kill`: damage x1 until 3 kills (>= 2 seen), the Watch's dead-target count 0; `mate_fov` / `mate_dist`: a team-mate bot at 300 (40 to the side) with the view on it (FOV and distance would both take it): never aimed / pressed, the enemy behind still shot; `ffa`: `mp_teammates_are_enemies 1` (put back to 0): >= 1 press at the mate |
-| `aa_server` (checks 7, 8, 9) | `off`, `back`, `jit` (90), `spin` (20 a tick), `back_lag`, `jit_lag`, `spin_lag` | a bot copies our commands (`bot_mimic 1`; a probe first: a 90 deg setang turn must reach its yaw within 1.5 s). Its networked `m_angEyeAngles` vs the angles we sent, per tick at the best delay (0-31 ticks): within 2 deg on >= 90 % of 192 ticks (>= 80 % with loss: a lost snapshot leaves a stale value; provisional); Backward / Jitter: server yaw >= 90 deg off the real view on >= 90 % (provisional); Spin: >= 8 of 12 30-deg sectors (provisional); camera never moved (<= 0.5 deg, the `antiaim` limit; provisional under lag) and never on the fake angles; anti-aim active >= 90 %. `_lag` cases: `net_fakelag lag=50` + `net_fakeloss loss=5` (release commands, s2docs), 0 again at the end |
+| `rage_safe` (checks 5, 6) | `fov_out`, `fov_edge`, `hidden`, `kill`, `mate_fov`, `mate_dist`, `ffa` (with `ffa=1`) | `fov_out`: FOV 10, bot 30 deg off: no target, no press, and the ragebot scanned on >= half the case's ticks (T44 B3: "no press" means nothing if it never ran); `fov_edge`: FOV 20, bot 12 deg off: presses, all inside; `hidden`: the bot on a traced hidden spot (raw-trace checked, still hidden at the end; no spot: `[ENV]`), autowall off: no target, no press, scanned on >= half the ticks; `kill`: damage x1 until 3 kills (>= 2 seen), the Watch's dead-target count 0; `mate_fov` / `mate_dist`: a team-mate bot at 300 (40 to the side) with the view on it (FOV and distance would both take it): never aimed / pressed, the enemy behind still shot; `ffa`: `mp_teammates_are_enemies 1` (put back to 0): >= 1 press at the mate |
+| `aa_server` (checks 7, 8, 9) | `off`, `back`, `jit` (90), `spin` (20 a tick), `back_lag`, `jit_lag`, `spin_lag` | a bot copies our commands (`bot_mimic 1`; a probe first: a 90 deg setang turn must reach its yaw within 1.5 s). Its networked `m_angEyeAngles` vs the angles we sent, per tick at the best delay (0-31 ticks): within 2 deg on >= 90 % of 192 ticks (>= 80 % with loss: a lost snapshot leaves a stale value; provisional); Backward / Jitter: server yaw >= 90 deg off the real view on >= 90 % (provisional); Spin: >= 8 of 12 30-deg sectors (provisional); camera never moved (<= 0.5 deg, the `antiaim` limit; provisional under lag) and never on the fake angles; anti-aim active >= 90 %. `_lag` cases: `net_fakelag lag=50` + `net_fakeloss loss=5` (release commands, s2docs), 0 again at the end. T44 B4: the lag must show: a `_lag` case passes its lag check only when its best delay >= the no-lag cases' best delay + 2 ticks (T43 measured 1-2 ticks without lag); smaller (fake lag not applied on loopback) or no no-lag baseline: `[ENV]` with that reason |
 
 Scripts:
 
 | Script | Checks |
 |---|---|
 | `aw_acc.txt` (check 2) | the thin wall of `aw_fire.txt`, nospread, chest only, damage head x0.1 / body x0.25: Deagle, M4A4, SSG 08, AWP, USP-S: every non-killing hit within 3 of the prediction, mean <= 0.75, >= 3 such hits (`aw_fire.txt`'s limits, AK measured max 0.94 / mean 0.40-0.43; provisional for these guns); per gun min damage = predicted + 5: no press (fail closed; 5 = ~2x the largest error measured); AWP at the thick wall with min damage = predicted + 5: no press; `thin2_ak`: the thin wall nearest `thin2yaw` (89.3, the sweep's first hit; provisional) with the AK |
-| `rage_aa_lag.txt` (check 8) | anti-aim (pitch Down) + ragebot, Deagle nospread at 800: `base_aa` (no lag), `lag_aa1..3` (Backward / Jitter 90 / Spin 20 with `net_fakelag 50` + `net_fakeloss 5`): >= 8/10 hits (P(false fail) 0.09 % at 98 %), nofire <= 10 %, no recoil miss, press -> hit <= 12 ticks (2 x 50 ms = 6.4 ticks + server tick + slack); `lag_ak_jit`: AK spray, binomial floor at 90 %. All provisional under lag |
+| `rage_aa_lag.txt` (check 8) | anti-aim (pitch Down) + ragebot, Deagle nospread at 800: `base_aa` (no lag), `lag_aa1..3` (Backward / Jitter 90 / Spin 20 with `net_fakelag 50` + `net_fakeloss 5`): `expect_binom hits 0.98 0.001` (T44 D6: was a hard-coded >= 8), nofire <= 10 %, no recoil miss, press -> hit <= 12 ticks (2 x 50 ms = 6.4 ticks + server tick + slack) and, in the lag cases, `latency_min >= $latmin` (3 ticks: the lag must show, T44 B4); `lag_ak_jit`: AK spray, binomial floor at 90 %. All provisional under lag |
 
 Not on this branch (`integrate` 067b7a5): FFA support (`GameState::TeammatesAreEnemies`, the ragebot's
 team check letting team mates through on `mp_teammates_are_enemies 1`) and the anti-aim camera fixes
@@ -541,7 +605,7 @@ player's own settings.
 | `repeat <n> ... end` / `for <var> <v1> <v2> ... end` | the block n times (`$i` = 1..n) / once per value (`$var`); unrolled when the run starts |
 | `map <name>` | loads the map, waits until the player is alive (8 s at least) |
 | `spot nuke \| here \| <x> <y> <z> <yaw>` | stand there (`nuke`: the `rage` spot, checks the line of sight for the farthest `place`, loads de_nuke once and starts the script again if not usable) |
-| `setup` | the rage scenarios' server: `sv_cheats`, endless warmup, respawn, no spawn immunity, `bot_stop`, `bot_dont_shoot`, infinite ammo, damage x0.05 / x0.02, ShotLog on (reset); restored at the end. Bots already there stay. Then waits out the warmup restart `mp_warmup_start` causes ~4 s later (`setupwait=S`, default 5, 0 = none), so no script needs its own wait |
+| `setup` | the rage scenarios' server: `sv_cheats`, endless warmup, respawn, no spawn immunity, `bot_stop`, `bot_dont_shoot`, infinite ammo, damage x0.05 / x0.02, ShotLog on (reset); the damage scales restored at the end (the rest: "Safety", session state). Bots already there stay. Then waits out the warmup restart `mp_warmup_start` causes: 1.5 s at least, until its freeze time is over and the local pawn is alive (T44 R1-9; at most 40 s, then the run fails), and at least `setupwait=S` (default 5, 0 = only the freeze / pawn wait), so no script needs its own wait |
 | `cmd <console line>` / `cleanup <console line>` | send now / send at the end of the run (also after a failure) |
 | `set <field> <value>` | any setting (as `cfg.`), e.g. `set rage_enabled 1` |
 | `bots <n>` | n enemy bots: kept when exactly n enemies and no team mates are there already, else kicked and added |
@@ -579,7 +643,8 @@ strafe-jumping. They end with `off` or at the end of the run.
 
 Metrics (per case): `presses` (ragebot presses), `shots` (fired and resolved), `hits`,
 `misses`, `misses.<occlusion|moved|recoil|spread|resolver|unknown>`, `nofire`, `nofire_rate`
-(%), `pending`, `head`, `killed`, `hitrate` (% of shots), `headrate`, `latency_max`,
+(%), `pending`, `head`, `killed`, `hitrate` (% of shots), `headrate`, `latency_max`, `latency_min`
+(the fastest press -> hit, ticks; unavailable without a hit),
 `air_presses`, `speed_at_press_max` / `_avg` (speed the press was judged at),
 `shot_speed_max` (the tick after), `ticks_to_press_median` / `_max` (target found -> press),
 `target_ticks`, `rage_ticks`, `ticks`; right now: `speed`, `grounded`, `bot_dist`,
@@ -597,9 +662,11 @@ damage / the hit chance can't pass), `hc_eq_max`, `hc_eq_n` (2D vs 3D hit chance
 `kept_presses`, `land_held` (presses held because the player lands within 2 ticks), `rage_gun.<def>`
 (1 = the ragebot uses that gun; `rage_gun.64` is 0: the revolver), and
 `misses.<nofire|seed|accuracy|eye|lagcomp_time|pose_angle|pose_position|pose_anim|predicted|hitbox>`.
-Why (tests/Diag.hpp, "Why a check failed"): `nofire.<freeze|revolver|deploy|reload|anim|burst|cooldown|detect|credit|attack_gate|cancelled|server_reject|unknown>`,
+Why (tests/Diag.hpp, "Why a check failed"): `nofire.<freeze|wait_no_attack|revolver|deploy|reload|anim|burst|cooldown|detect|credit|unread|attack_gate|cancelled|server_reject|unknown>`,
 `missdiag.<seed|lagcomp|punch|anim|resolver|lag>`, `loss.<landing|ground_tick|misfit|step_alloc|aa_key_remap|yaw_budget|wish_clamp|off|unknown>`,
-`loss_n`, `loss_worst`.
+`loss_n`, `loss_worst`. A metric with nothing measured behind it (`loss.*`, `loss_n`, `loss_worst` with
+no sampled tick; `nofire.*` with no press; `latency_min` with no hit) fails its `expect` as
+`metric unavailable (0 samples)` instead of reading as 0 (T44 R1-5); `set_from` from one fails too.
 Open arena: `arena_on`, `arena_ok` (on and found with the radius asked for), `arena_clear` (its smallest
 clearance), `arena_reach` (along its open direction), `arena_resets` (re-centres in the case),
 `env_retries` (environment retries in the run so far).
@@ -766,7 +833,9 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
   unavailable). More test hooks: `chams_test_noflat 1` (the Flat material counts as unavailable:
   its styles off, the overlay still draws), `chams_test_slow 1` (remade material pairs read "still
   loading" for 1 s). All three are 0 at every script start. Remakes: `chams_remake_live` (remade
-  pairs that replaced the drawn one) and `chams_pairs_made` (material pairs made) since the mark,
+  pairs that replaced the drawn one) and `chams_pairs_made` (material pairs made) since the mark;
+  absolute since the injection (no mark, T44 B6/B7): `chams_pairs_total`, `chams_remade_total`, and
+  `chams_pairs_at_case` (pairs made before the case started);
   `chams_remake_pending` (remade pairs waiting for their textures now). Layout checks:
   `chams_color_ok` (1 the draw entry colour read FF FF FF FF on players, -1 not: chams off),
   `chams_owner_fail` (the owner handle not found in time: chams off), `chams_layers` /
@@ -888,7 +957,11 @@ the next one begins (up to 60). Per landing, as the `bhop` scenario samples it: 
 takeoffs. 1 = a perfect re-jump (the jump went out on the first command after the landing: no tick began on
 the ground with friction), 0 = jumped at a mid-tick landing; each tick more is an extra ground tick. A
 burst's first takeoff starts a new chain (no landing spans two bursts); a landing still grounded 3+ ticks
-when a burst ends counts as missed. Parameters `stand_min` / `strafe_min` change the floors.
+when a burst ends counts as missed. The `stand` floor is binomial (T44 D1): T43 measured 36 of 50 landings
+re-jumped with no extra ground tick (72 %, histogram 0:0 1:36 2:14); the floor is the least k with
+P(X < k) <= 0.001 for X ~ Binomial(n, 0.72), n the landings measured: 26 of 50 = 52 %. A real 72 % fails
+it 1 run in 1,000; a drop to ~45 % fails it most runs. `stand_p` / `stand_alpha` change it, `stand_min=<pct>`
+sets a flat floor; `strafe_min` (95) the strafe one.
 
 ### `strafe_theory`
 
@@ -921,7 +994,10 @@ move one):
 Feature sets (`sets=`): `off`, `move` (bhop, its key held when the keys jump; auto-strafe Directional), `aa`
 (anti-aim pitch down, yaw backward), `all`. Each line prints the time to the goal, the ticks on the ladder
 (and with anti-aim active there: `AntiAim` skips ladder movetype), anti-aim and strafed ticks. `off` not
-reaching a goal is the station's problem: `[ENV]`, that station's checks skipped.
+reaching a goal is the station's problem: `[ENV]`, that station's checks skipped. The map not loaded
+10 s after `map` (still ticking on the old one: not built / installed) ends the run as ENV, not a FAIL
+after 90 s (T44 D2). At the end the map the run started on (or `de_nuke`) is loaded again, which puts the
+bots and the freeze time back as the game mode has them (T44 C2).
 
 ### `esp_align`
 
@@ -932,7 +1008,18 @@ place and size, and the origin / head bone with that frame's view matrix and scr
 the origin and head bone again and compares. The box's bottom edge is the collision box's near bottom
 corners, which project below the origin by ~`64 x 720 x 16 / d^2` px on 1080p (8 px at 300 units, 4.8 % of
 the box there): hence 8 % of the height. `dormant=x,y,z` moves the bot there for a dormancy check (no default
-spot is known to make it dormant); `bot_kill` with respawn off for the dead check.
+spot is known to make it dormant: without it, or when the bot never goes dormant, `[ENV]`, T44 B2); `bot_kill`
+with respawn off for the dead check: the bot is killed again (up to 3 times) if the warmup brings it back,
+and frames count only while the slot has no live pawn (T44 D3). Then `revive`: respawn on, the bot alive
+again (kicked and re-added if it does not respawn in 3 s), health 100 for everyone (T44 C3).
+
+Independent reference (T44 B1): the ESP hook's own origin / matrix are no longer the yardstick. The game
+thread records per tick the bot's `m_vecAbsOrigin`, its head bone and the view matrix it reads itself
+(`dwViewMatrix`); an ESP frame seen at tick T is graded against ticks T-3..T (interpolated, the closest
+counts), projected with the game thread's matrix. Per distance, after the still second: a moving second
+(`bot_stop 0`, then `bot_stop 1`): "not stale" (drawn origin within 2 units of the reference) and the box
+on the walking bot (>= 90 %, provisional). A stale origin is several units off per tick of walking, so the
+check can fail; a bot that walked < 32 units gives `[ENV]`. Also: ESP's view matrix == the game thread's.
 
 ### `vis_cost`
 
@@ -942,7 +1029,10 @@ visibility colours), glow (team too), chams Galaxy + Galaxy overlay through wall
 graph, pen crosshair, hit markers / numbers. From the profiler: the render thread's `frame` zone (our work
 per Present; read every tick, Report's once-a-second reset detected) and its calls per second (the frame
 rate). Chams draw inside the game's scene rendering, outside `frame`: only the frame time shows them.
-`budget` / `extra` / `ftslack` change the limits. Needs `SDK_PROFILE` (on with the debug console).
+`budget` / `extra` / `ftslack` change the limits. Needs `SDK_PROFILE` (on with the debug console). Both
+phases within 3 % of each other AND at a frame cap (the monitor's refresh rate or half of it, or a common
+`fps_max` value, within 2 %): the frame-time check is `[ENV]` ("lift the cap: fps_max 0, vsync off"),
+not a pass (T44 B9; fps_max itself can't be read: no convar access).
 
 ### Missing
 
@@ -1000,7 +1090,8 @@ from timing, kept so it shows instead of `unknown`.
 
 | Reason | Detected by | Fields | Confidence |
 |---|---|---|---|
-| `freeze` | round in its freeze time at the press or within 8 ticks after, or the pawn waits for attack to be let go | `C_CSGameRules::m_bFreezePeriod` (via the `cs_gamerules` proxy, `Tests::ReadRound`), `C_CSPlayerPawn::m_bWaitForNoAttack` (`waitnoatk` in the detail) | high (freeze), medium (wait for no attack) |
+| `freeze` | round in its freeze time at the press or within 8 ticks after | `C_CSGameRules::m_bFreezePeriod` (via the `cs_gamerules` proxy, `Tests::ReadRound`) | high |
+| `wait_no_attack` | the pawn waits for attack to be let go (e.g. after a respawn); its own label since T44 R1-5 (was `freeze`) | `C_CSPlayerPawn::m_bWaitForNoAttack` (`waitnoatk` in the detail) | medium |
 | `revolver` | the weapon is the R8 (def 64: fires only after a held hammer pull) | item definition index | high |
 | `deploy` | the active weapon changed <= 4 ticks before the press or within 8 after it, or the weapon is not ready (`ready` > 0), was deployed <= 96 ticks ago and has not fired since (`m_fLastShotTime` x 64 < the deploy tick), or the anim state is DEPLOY (11) and not ready | weapon pointer per tick, `C_CSWeaponBase::m_nDeployTick` vs the tick base, `m_fLastShotTime`, `m_iWeaponGameplayAnimState` | high (switch), medium (deploy tick / anim) |
 | `reload` | reloading at the press or within 8 ticks, the clip is 0, or a RELOAD anim state (800-803) | `m_bInReload`, `C_BasePlayerWeapon::m_iClip1`, anim state | high |
@@ -1009,7 +1100,8 @@ from timing, kept so it shows instead of `unknown`.
 | `cooldown` | not ready (`ready` > 0: next primary attack tick after the tick base; bolt / cycle time), or on the ready tick with the press step before the ready ratio (`when` < `ratio`) | `m_nNextPrimaryAttackTick`, `m_flNextPrimaryAttackTickRatio`, `CBasePlayerController::m_nTickBase` | high |
 | `detect` | the weapon's `m_fLastShotTime` moved within 8 ticks: the client DID fire, ShotLog's next-attack-tick signal missed it (a counting problem, not a shot problem) | `C_CSWeaponBase::m_fLastShotTime` | medium |
 | `credit` | a later press within 4 ticks was credited with a fire seen on its own press tick (ShotLog gives a fire to the newest unfired press): the fire was probably this press's | ShotLog fire ticks | **unverified** |
-| `attack_gate` | the command never carried a usable press: no sent command could be read for the press tick (tick skipped / not sent: `gap` / `sent 0`), the press was not in the command after the ragebot (`after_rage 0`), the sent command has the button bit but no pressed IN_ATTACK step (acts a tick late / no fresh press), the step's `when` outside [0, 1), or `attack1_start_history_index` outside the input history (unverified: whether the server rejects that) | the sent command (`CUserCmd` +0x60 / +0x68, subtick steps, `CSGOUserCmdPB::attack1_start_history_index`, input history) | high (no step / no bit), unverified (history index) |
+| `unread` | the press tick's sent command could not be read at all (not in the history / a faulting read): nothing about the gate is known. Its own label since T44 R1-3 (was `attack_gate`); `gap` in the detail is set only when that press tick itself was not read. A weapon field whose read faults reads -1 (not 0: a failed clip read is no longer "clip 0" -> `reload`) | the sent command history | n/a |
+| `attack_gate` | the command never carried a usable press: the sent command for the press tick was read, and: the press was not in the command after the ragebot (`after_rage 0`), the sent command has neither the bit nor a step (`sent 0`), the sent command has the button bit but no pressed IN_ATTACK step (acts a tick late / no fresh press), the step's `when` outside [0, 1), or `attack1_start_history_index` outside the input history (unverified: whether the server rejects that) | the sent command (`CUserCmd` +0x60 / +0x68, subtick steps, `CSGOUserCmdPB::attack1_start_history_index`, input history) | high (no step / no bit), unverified (history index) |
 | `cancelled` | the press was in the command after the ragebot (`after_rage 1`) but the sent command has neither the bit nor a pressed step: something later in CreateMove (anti-aim / strafer / SyncKeys) took it out | the same, two reads | high |
 | `server_reject` | (server truth only, `truth on`) the client predicted the shot but the server logged no bullet: counted from fired misses whose truth class is `nofire`; not part of the client `nofire` count | `ShotLog::Shot::tclass` | high (with truth), n/a without |
 | `unknown` | none of these: ready, clip, no anim, a press step at a valid time with a history entry was sent, and still no fire | | |
@@ -1041,7 +1133,7 @@ the tick before did (its sent command, the strafer's state, counters over that t
 | `ground_tick` | the tick started on the ground: friction (the bhop's jump did not come at the landing; the worst tick shows the sent jump bit / step and the bhop mode) | high |
 | `landing` | it landed inside the tick (or took off straight from a mid-tick landing): the subtick landing (the strafer's landing cut, the ground part of the tick) | high (that it landed), medium (that the cut is why) |
 | `misfit` | no strafe plan fit after the command was edited and it was put back (`Movement::g_strafeRestores` went up) | high |
-| `step_alloc` | a step object was missing (`StepAlloc::g_short`, `UserCmd::g_stepsDropped` went up) or a button step was put onto a mouse step (a sent button step that carries view deltas: StepOntoFree / StepRetime) | medium |
+| `step_alloc` | a step object was missing over the tick (`StepAlloc::g_short` or `UserCmd::g_stepsDropped` went up: counters bumped at the time it happened). T44 R1-2: no longer inferred from yaw deltas on a sent button step (that fired on almost every strafed tick). A counter at StepOntoFree / StepRetime themselves needs `engine/UserCmd.hpp`, outside this change: those borrows show only when the allocator miss (`g_short`) that precedes them does | medium |
 | `aa_key_remap` | anti-aim applied on the tick (its next-tick key mapping) | medium (it ran; not that it caused the loss) |
 | `yaw_budget` | strafed with fewer segments than wanted (`g_strafeCapped` / segs < want), or not strafed for lack of steps (`no steps` / `landing`) | high |
 | `wish_clamp` | strafed, and the speed came out > 2 u/s under the strafer's own model (the server used another wish / clamp than planned) | unverified |
@@ -1056,11 +1148,18 @@ the bhop mode, the strafer's state, anti-aim and the counters.
 
 `python tests/run.py diag [freeze=0] [gate=0]`: no bot; setup and the return to warmup wait until the warmup restart's own freeze time is over (~7-11 s even with `mp_freezetime 0`, T43); aims at the floor; a probe press = attack pressed on one
 tick (value + changed + a step at 0 + the history entry, `UserCmd::Cmd::Press`) and let go on the next, judged
-fired when the weapon's next attack tick moved within 4 ticks. Checks: `control` (AK out and ready) fired;
-`deploy` (the Deagle selected, the probe the tick after it is active) -> `deploy`; `reload` (`sv_infinite_ammo 2`,
+fired when the weapon's next attack tick moved within 4 ticks. Every case probes 3 times and checks the
+majority label (T44 R1-14; each probe prints `<case> probe i/3: <label>`). The probe's release goes out on
+the first tick at or after its release tick (not only exactly the next one), and `Diag::Stop` / `Finish`
+let a pressed probe go the Hold way (T44 #11). Checks: `control` (AK out and ready) fired;
+`deploy` (the Deagle selected, the probe the tick after it is active) -> `deploy`; `deploy_tick` (the same switch, the probe `deploy_wait` (16)
+ticks after it, past the 4-tick switch window) -> `deploy` through the `m_nDeployTick` path (`Diag::DeployByTick`;
+T44 R1-4: the first case passed by construction); `reload` (`sv_infinite_ammo 2`,
 the clip tapped empty, the probe 20 ticks later while it reloads) -> `reload`; `freeze` (`mp_warmup_end;
 mp_freezetime 4; mp_restartgame 1`, the probe 16 ticks into the freeze time) -> `freeze`; `gate`
-(`dbg.no_spares` + `dbg.no_alloc`) -> fired, `attack_gate` or `cancelled` (any other label fails). Leaves the
+(`dbg.no_spares` + `dbg.no_alloc`, and the dbg mouse step skipped: the command has no step object for the
+press) -> `attack_gate` only (T44 R1-1: with the mouse step the press borrowed it and fired, so the old
+"fired, attack_gate or cancelled" could not fail). Leaves the
 server in warmup with `sv_infinite_ammo 1` and `mp_freezetime 0`.
 
 ## Adding a scenario
@@ -1095,7 +1194,7 @@ the number in the code / the option default and drop the word).
 | `sanity` | < 1 s | Everything the SDK resolved at injection, one `[PASS]` / `[FAIL]` line per item: the 5 client globals (signature, not the built-in default, inside client.dll's data), every `SchemaTable` field (resolved, the schema still says the same, 0 < offset < 0x10000), every field the modules ask the schema for themselves (ragebot, autowall, shot log, aim punch, the runner's freeze-time fields; the value the module holds = the schema's now), the tests' hard-coded `m_hMyWeapons` 0x48, the modules' signature results (trace, AimPunch wrapper + shot-time GetAimPunch, StepAlloc, ragebot spread getters / auto-stop / shot-tick accuracy, autowall, skeleton, third person, chams, console, game state), the CreateMove hook, and the interfaces (`SchemaSystem_001`, `Source2EngineToClient001`, `VMaterialSystem2_001`, asked again; the schema scope ready). Prints client.dll's PE time stamp / image size. **Run it first after every CS2 update.** |
 | `perf` | ~20 s | Our own CreateMove (`tick` profiler zone) and Present (`frame` zone) time, average and worst per call, per case: `idle` (the defaults), `visuals` (ESP, glow, chams, hit markers, pen crosshair, velocity graph), `rage` (ragebot on, no autofire). Plus every other zone's average / worst in the log line |
 | `legit` | ~20 s | The legit aimbot (`features/Aimbot.hpp`) against one still bot: acts inside its FOV, never faster than its smoothing, reaches the target, not when off / key up / outside the FOV / the ragebot on |
-| `life_probe` | ~2 s | The hooks are live (CreateMove, Present, OverrideView call counts over 1.5 s; WndProc is in our module; chams hook installed; game ticks) and a `life:` line with the process memory and our counters. Run by `lifecycle.py` |
+| `life_probe` | ~2 s | The hooks are live (CreateMove, Present, OverrideView call counts over 1.5 s; WndProc: in our module = PASS; another module subclassed after us (T44 D5): a VK_F24 down / up sent to the window must reach our handler (`Input::Presses`), `[INFO]` line + PASS, else `[ENV]`; chams hook installed; game ticks) and a `life:` line with the process memory and our counters. Run by `lifecycle.py` |
 | `cfg_roundtrip` | < 1 s | Two more steps: `migrate` and `menu_roundtrip` (below) |
 
 Skins: **not implemented** (ROADMAP "Skins S0-S8" all open; no skin code in `features/`), so there is
@@ -1119,7 +1218,9 @@ counter that goes down was reset). The average is exact (calls lost at a reset a
 sum and the count); the worst is taken from the first reset seen in the case (before that the zone's
 max may hold a spike from before the case; if no reset is seen the line says so). The test panel's
 own time (`testoverlay` zone) is taken off the frame average; `overlay=0` removes it entirely.
-Each case: `warm` seconds (default 1) after its settings go on, then `secs` (default 5) sampled.
+Each case: `warm` seconds (default 1) after its settings go on, then up to 3 s until the profiler's
+next reset of both the tick and frame zones (T44 B8: the first, partial second is not sampled; the
+tracks restart there, so the worst is clean), then `secs` (default 5) sampled.
 `cases=idle,visuals,rage`; the limits can be overridden: `tick_avg=`, `tick_max=`, `frame_avg=`,
 `frame_max=` (all cases). Needs `SDK_PROFILE` (on with the debug console) and one enemy bot (added).
 
@@ -1141,7 +1242,9 @@ direction with `dist` + 32 units clear (the view yaw first, then 45 deg steps); 
 (`Aimbot::AimPoint`: the head, or the visible part) with `setang`, then the key is "held" for `ms`
 (default 1500). The key: CS2 is unfocused during a run, so the real key never reads down; the test hook
 `Aimbot::g_testKeyUntil` (`#if SDK_TESTS`, like `Movement::g_testHold`) counts the key as held until
-that time, renewed every tick, so it lapses 150 ms after a run stops however it stops.
+that time, renewed every tick, so it lapses 150 ms after a run stops however it stops; `Finish` also
+sets it to 0 (T44 A3). Cleanup (T44 C1, `perf` too): `bot_kick; bot_stop 0; bot_dont_shoot 0`, respawn
+off again, `mp_ignore_round_win_conditions 0`, `mp_autoteambalance 1; mp_limitteams 2`.
 
 | Case | Setting | Checks |
 |---|---|---|
@@ -1172,7 +1275,10 @@ Drives `tests/run.py` (never injects or ejects by itself, never launches CS2). P
 (`run.py --eject`) -> reinject (`run.py life_probe`: run.py injects the build again, the probe checks
 the hooks) -> cs2.exe private bytes and working set, read from the script (they survive the eject).
 After every step: the same cs2.exe pid is still alive (`[FAIL] ... the game died or restarted`, exit
-code 3) and run.py's exit code is 0 (the SDK answered and the probe passed). Loop 0 (a probe before the
+code 3) and run.py's exit code is 0 (the SDK answered and the probe passed). A failed eject or
+reinject stops the loop at once with exit code 3 and the summary so far (T44 D4: the next loop would
+not test a fresh injection). "The game left the map" fails when `state.txt` has no state for this pid
+(T44 B10: unknown is not proof). Loop 0 (a probe before the
 first eject) is printed only. Exit code: 0 pass, 1 a check failed, 2 no CS2 / bad usage, 3 crash.
 
 | Check | Limit | Why |

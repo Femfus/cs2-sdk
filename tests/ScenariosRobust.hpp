@@ -65,6 +65,7 @@ namespace Robust {
         int32_t calls0 = 0; int64_t sum0 = 0;
         int64_t calls = 0, sum = 0, worst = 0, worstAny = 0;
         int     resets = 0;
+        bool    clean = false;   // started right after a report reset (perf, B8): every max read is the case's
         void Start() {
             calls = sum = worst = worstAny = 0; resets = 0;
             if (!z) return;
@@ -83,7 +84,7 @@ namespace Robust {
             if (resets && m > worst) worst = m;
         }
         double AvgUs() const   { return calls > 0 ? (double)sum * Profile::UsPerTick() / (double)calls : -1.0; }
-        double WorstUs() const { return (double)(resets ? worst : worstAny) * Profile::UsPerTick(); }
+        double WorstUs() const { return (double)(clean || !resets ? worstAny : worst) * Profile::UsPerTick(); }
     };
 
     inline Profile::Zone* FindZone(const char* name, const char* thread) {
@@ -349,6 +350,8 @@ namespace Robust {
                 if (("," + want + ",").find(std::string(",") + kPerfCases[k].name + ",") != std::string::npos) st->cases.push_back(k);
         }
         float secs = r.ParamF("secs", 5.f), warm = r.ParamF("warm", 1.f);
+        // the server state setup changes, back to the game's defaults at the end (T44 C1)
+        r.cleanup.push_back("bot_kick; bot_stop 0; bot_dont_shoot 0; mp_respawn_on_death_t 0; mp_respawn_on_death_ct 0; mp_ignore_round_win_conditions 0");
         if (!(secs >= 1.f && secs <= 60.f)) secs = 5.f;
         if (!(warm >= 0.f && warm <= 10.f)) warm = 1.f;
 
@@ -374,7 +377,7 @@ namespace Robust {
         }, 10000 });
 
         size_t self = r.steps.size();
-        DWORD tmo = (DWORD)((secs + warm + 5.f) * 1000.f);
+        DWORD tmo = (DWORD)((secs + warm + 8.f) * 1000.f);   // + up to 3 s for the profiler reset (B8)
         r.steps.push_back({ "case", [st, self, secs, warm](Run& r) -> Res {
             const PerfCase& c = kPerfCases[st->cases[st->ci]];
             if (r.First()) {
@@ -398,6 +401,20 @@ namespace Robust {
                     if (!strcmp(z->name, "testoverlay") && !strcmp(z->thread, "render")) st->iPanel = (int)st->zones.size();
                     st->zones.push_back(t);
                 }
+                st->phase = 2; st->at = GetTickCount64();
+                return Wait;
+            }
+            // T44 B8: sampling starts right after a profiler report reset of both "tick" and
+            // "frame", so the first, partial report second (and its worst values, which may be
+            // from before the case) is never in the numbers; up to 3 s, then it starts anyway
+            if (st->phase == 2) {
+                for (ZoneTrack& t : st->zones) t.Sample();
+                bool tickReset = st->iTick >= 0 && st->zones[st->iTick].resets > 0;
+                bool frameReset = st->iFrame >= 0 && st->zones[st->iFrame].resets > 0;
+                bool late = GetTickCount64() - st->at > 3000;
+                if (!(tickReset && frameReset) && !late) return Wait;
+                if (late) r.Out("perf %s: no profiler reset of tick / frame within 3 s: sampling starts anyway (worst values may include up to 1 s before the case)", c.name);
+                for (ZoneTrack& t : st->zones) { t.Start(); t.clean = !late; }
                 st->phase = 1; st->at = GetTickCount64();
                 return Wait;
             }
@@ -420,8 +437,7 @@ namespace Robust {
             r.Out("perf %s: tick %.1f us avg (worst %.0f, %lld calls) | frame %.1f us avg without the test panel (%.1f with it; worst %.0f, %lld frames) | profiler resets seen %d/%d |%s",
                   c.name, tk.AvgUs(), tk.WorstUs(), (long long)tk.calls, frameAvg, fr.AvgUs(), fr.WorstUs(), (long long)fr.calls,
                   tk.resets, fr.resets, detail.c_str());
-            if (!tk.resets || !fr.resets)
-                r.Out("perf %s: no profiler report reset seen: the worst values may include up to 1 s before the case", c.name);
+            // (the worst values are from after the reset sampling waited for: in the case only)
             float tAvg = r.ParamF("tick_avg", c.tickAvg), tMax = r.ParamF("tick_max", c.tickMax);
             float fAvg = r.ParamF("frame_avg", c.frameAvg), fMax = r.ParamF("frame_max", c.frameMax);
             double ticksPerSec = tk.calls / (double)secs, framesPerSec = fr.calls / (double)secs;
@@ -514,6 +530,10 @@ namespace Robust {
         }
         float dist = r.ParamF("dist", 400.f);
         if (!(dist >= 100.f && dist <= 2000.f)) dist = 400.f;
+        // the server state setup changes, back to the game's defaults at the end (T44 C1;
+        // mp_freezetime stays 0: the next run's own setup sets the round state it needs)
+        r.cleanup.push_back("bot_kick; bot_stop 0; bot_dont_shoot 0; mp_respawn_on_death_t 0; mp_respawn_on_death_ct 0; "
+                            "mp_ignore_round_win_conditions 0; mp_autoteambalance 1; mp_limitteams 2");
         int holdMs = r.ParamI("ms", 1500);
         if (holdMs < 300 || holdMs > 10000) holdMs = 1500;
 
@@ -711,8 +731,26 @@ namespace Robust {
                        !ThirdPerson::detail::g_ready ? " (third person not installed)" : st->view.z ? "" : " (never called)");
             WNDPROC wp = Input::g_hwnd ? reinterpret_cast<WNDPROC>(GetWindowLongPtrA(Input::g_hwnd, GWLP_WNDPROC)) : nullptr;
             HMODULE self = SelfModule(), owner = ModuleOf(reinterpret_cast<const void*>(wp));
-            r.AddCheck(wp && owner == self, "life: WndProc hook live: the window procedure %p is in our module (%p, owner %p)",
-                       (void*)wp, (void*)self, (void*)owner);
+            if (wp && owner == self) {
+                r.AddCheck(true, "life: WndProc hook live: the window procedure %p is in our module (%p)", (void*)wp, (void*)self);
+            } else if (wp && Input::g_hwnd && GetWindowThreadProcessId(Input::g_hwnd, nullptr) == GetCurrentThreadId()) {
+                // T44 D5: another module (an overlay, the Steam / Discord hook) subclassed the
+                // window after us. Ours is still in the chain if a message sent through the
+                // window's procedure reaches it: a VK_F24 down/up (no game binding) sent
+                // synchronously from this thread (the window's own) must count as one press in
+                // Input (fed only by our hook).
+                uint32_t p0 = Input::Presses(VK_F24);
+                SendMessageA(Input::g_hwnd, WM_KEYDOWN, VK_F24, 0x00760001);
+                SendMessageA(Input::g_hwnd, WM_KEYUP, VK_F24, (LPARAM)0xC0760001);
+                bool reached = Input::Presses(VK_F24) != p0;
+                r.Out("[INFO] life: the window procedure %p belongs to another module (%p, ours %p): subclassed after us", (void*)wp, (void*)owner, (void*)self);
+                r.AddCheck(reached, "life: WndProc hook live: a message through the window's procedure chain reached our hook (%s)",
+                           reached ? "F24 press counted" : "F24 press NOT counted: our hook is out of the chain");
+            } else {
+                r.Out("[INFO] life: the window procedure %p is not in our module (%p, owner %p) and this is not the window's thread: chain not checkable",
+                      (void*)wp, (void*)self, (void*)owner);
+                r.Env("life: WndProc chain not checkable from this thread (window procedure owned by %p)", (void*)owner);
+            }
             r.AddCheck(Chams::g_installed, "life: chams scene draw hook %s", Chams::g_installed ? "installed" : "NOT installed");
             r.AddCheck(GameState::TickAgeMs() < GameState::kTickFreshMs, "life: game ticks running (last %llu ms ago)",
                        (unsigned long long)GameState::TickAgeMs());

@@ -49,6 +49,16 @@ namespace ConfigIO {
     constexpr int kVersion = 1;
     constexpr size_t kMaxName = 32;
 
+    // Whole-config swaps vs. menu edits (tests/Tests.hpp Start / Finish copy g_cfg whole on the
+    // game / render / unload thread while the menu writes single fields on the render thread):
+    // the menu holds this while it draws (menu/Menu.hpp Render), the test harness while it
+    // copies. Never taken by the per-tick features (they only read). Not reentrant.
+    inline SRWLOCK g_cfgLock = SRWLOCK_INIT;
+    // A test run owns g_cfg (tests/Tests.hpp Start .. Finish): the menu's profile Save / Load
+    // are disabled meanwhile, so the run's config never lands in a profile (autoload included)
+    // and a loaded profile is never thrown away at the run's end.
+    inline volatile bool g_testRunActive = false;
+
     // ---------------------------------------------------------------- JSON value
     struct Value {
         enum Type { Null, Bool, Number, String, Array } type = Null;

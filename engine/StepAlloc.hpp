@@ -96,7 +96,11 @@ namespace StepAlloc {
 
     // ---- the objects we made (dbg.no_spares: only these count as spares) ----
     // A pointer set without removal (an object lives as long as its command); full: no more
-    // entries, which only affects the test switch.
+    // entries, which only affects the test switch. Cleared (ClearOurs) at every test run's
+    // Start and on every map change (tests/Tests.hpp RunTick), so a freed object whose
+    // address the game reuses for something else is not "ours" for long, and the set never
+    // fills up over a session (T44 #12). After a clear, objects made earlier count as the
+    // game's spares again (dbg.no_spares hides them): the allocator makes new ones as needed.
     constexpr int kSetSize = 8192;
     inline uintptr_t g_set[kSetSize] = {};
     inline int       g_setCount = 0;
@@ -109,6 +113,10 @@ namespace StepAlloc {
             if (!g_set[i]) { g_set[i] = p; ++g_setCount; return; }
         }
     }
+    inline void ClearOurs() {
+        for (int i = 0; i < kSetSize; ++i) g_set[i] = 0;
+        g_setCount = 0;
+    }
     inline bool Ours(const void* o) {
         uintptr_t p = (uintptr_t)o;
         if (!p) return false;
@@ -120,6 +128,20 @@ namespace StepAlloc {
     }
 
     namespace detail {
+        // A fault inside AddOutOfLineHelper after its ++allocated_size but before it stored the
+        // object leaves slot [alloc] garbage behind a count that claims it (T44 #15): the next
+        // spare reuse would hand the game a wild pointer. Roll the count back unless the slot
+        // holds exactly our object (then the field owns it, a valid spare). Any fault reading
+        // the field: nothing more can be done (the allocator is off after this anyway).
+        inline void RollBack(RepeatedPtrField_t<CSubtickMoveStep>* f, int alloc, void* obj) {
+            __try {
+                auto* rep = f->rep;
+                if (!rep || rep->allocated_size != alloc + 1) return;
+                if (obj && rep->elements[alloc] == obj) return;
+                rep->allocated_size = alloc;
+                Log::Warn("[usercmd] step allocator: fault after the count went up, slot %d was not ours: count rolled back to %d", alloc, alloc);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
         // the game's calls, with current_size put back whatever happens
         inline void* MakeSeh(RepeatedPtrField_t<CSubtickMoveStep>* f, int alloc, int n, bool& faulted) {
             faulted = false;
@@ -145,6 +167,7 @@ namespace StepAlloc {
             } __except (EXCEPTION_EXECUTE_HANDLER) {
                 f->current_size = n;
                 faulted = true;
+                RollBack(f, alloc, obj);
                 return nullptr;
             }
         }

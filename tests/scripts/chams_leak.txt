@@ -4,16 +4,20 @@
 # per baked-setting change (speed / scale / rim width), and at most kMaxRemade (64) remakes per
 # injection. Counters: chams_pairs_made (material pairs made since the case start / mark: one vis + one
 # through-walls copy each), chams_remade (remakes since the mark).
-#   load:        chams on: at most 16 pairs made (MatCount: 13 materials + 3 test ones, one pair each;
-#                provisional: a texture fallback would add one; 0 when an earlier run of this injection
-#                made them). Reinject between runs to check every injection (verification plan below).
+#   load:        chams on: at most 16 pairs made this injection (MatCount: 13 materials + 3 test ones,
+#                one pair each; provisional: a texture fallback would add one). T44 B6: the counts are
+#                absolute since the injection, not since the case start, so a load an earlier run made
+#                is still counted: chams_pairs_total in 1..16, and chams_remade_total == 0 (a fresh
+#                injection: any earlier chams run of this injection has remade some, and this case
+#                then FAILS: reinject first, python tests/run.py --reinject scripts/chams_leak.txt).
 #   styles_N:    cycle N of 3: all 9 styles and 6 overlays switched through: no pair made (the switch
 #                only picks made materials), still drawing
 #   remake_N:    cycle N of 3: Galaxy speed 1 -> 2 -> 1: at most 4 pairs (its two layer materials,
 #                nebula + stars, per change: chams_mats.txt "remake" measured >= 2 per change), all live
 #                (none pending), the same bound every cycle (no growth)
 #   cap:         the speed toggled $capcycles times (2 x $capcycles changes, ~4 pairs each wanted):
-#                remakes stop at 64 (kMaxRemade), the style still draws
+#                remakes stop at 64 (kMaxRemade), the style still draws. T44 B7: the cap must be
+#                reached (chams_remade_total == 64 exactly), so "<= 64" can't pass with too few toggles.
 # Eject / reinject (3 x): python tests/run.py --reinject scripts/chams_leak.txt, three times: each run's
 # "load" sees a fresh injection's count (<= 16), so 3 reinjects leave <= 3 x (16 + 64) pairs in the game.
 # Run: python tests/run.py scripts/chams_leak.txt [dist=800 capcycles=34]
@@ -34,6 +38,9 @@ place bot $dist
 wait 2
 expect chams_material_ok == 1
 expect chams_pairs_made <= 16
+expect chams_pairs_total >= 1
+expect chams_pairs_total <= 16
+expect chams_remade_total == 0
 expect chams_enemy_draws > 0
 
 for cycle 1 2 3
@@ -108,6 +115,7 @@ wait 0.6
 end
 wait 1.5
 expect chams_remade <= 64
+expect chams_remade_total == 64
 expect chams_pairs_made <= 64
 expect chams_remake_pending == 0
 expect chams_style_ok == 1

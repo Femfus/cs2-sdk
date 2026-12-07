@@ -567,7 +567,7 @@ namespace Tests {
                 {
                     bool ok = x.nofire * 100.f <= nofireMax * x.presses;
                     r.AddCheck(ok, "%s: presses that did not fire %d/%d (<= %.0f%%)%s%s", c.name, x.nofire, x.presses, nofireMax,
-                               ok || !x.nofire ? "" : " -- why: ", ok || !x.nofire ? "" : Diag::Top3(x.why.nf, Diag::kNoFireNames, Diag::NfCount, x.nofire).c_str());
+                               ok || !x.nofire ? "" : " -- why: ", ok || !x.nofire ? "" : Diag::NoFireTop3(x.why).c_str());
                 }
                 if (!Ragebot::g_hcVerify)   // the 2D-vs-3D check runs both tests: not the real cost
                     r.AddCheck(x.decAvg <= decCap, "%s: ragebot cost per decision %.0f us avg (<= %.0f), worst %.0f, %ld decisions",
@@ -1551,7 +1551,7 @@ namespace Tests {
                 r.AddCheck(x.air == 0, "%s: no press in the air (%d)", mc.rc.name, x.air);
                 {
                     bool ok = x.nofire * 4 <= (x.presses > 0 ? x.presses : 1);
-                    std::string why = ok || !x.nofire ? std::string() : " -- why: " + Diag::Top3(x.why.nf, Diag::kNoFireNames, Diag::NfCount, x.nofire);
+                    std::string why = ok || !x.nofire ? std::string() : " -- why: " + Diag::NoFireTop3(x.why);
                     r.AddCheck(ok, "%s: presses that did not fire %d/%d (<= 25%%)%s", mc.rc.name, x.nofire, x.presses, why.c_str());
                 }
                 if (mc.botMoves) {
@@ -2323,26 +2323,56 @@ namespace Tests {
 
     // ---- scenario "diag": the no-fire diagnostics label known causes right (tests/Diag.hpp) ----
     // The probe presses attack itself for one tick (Diag::ProbeArm: Press on the tick, Release
-    // on the next, the way a click is written), aimed at the floor, no bot. Cases (each one a
-    // check; freeze=0 skips the freeze case, gate=0 the attack_gate one):
-    //   control  AK out and ready: the probe fires (else the other labels mean nothing);
-    //   deploy   the Deagle selected, the probe on the tick after it became the active weapon;
-    //   reload   sv_infinite_ammo 2, the clip fired empty (taps), the probe at clip 0;
-    //   freeze   mp_warmup_end + mp_freezetime 4 + mp_restartgame 1, the probe in the freeze time;
-    //   gate     dbg.no_spares + dbg.no_alloc on: whatever the probe does, it is labelled
-    //            (fired, attack_gate or cancelled; "unknown" fails: the label is missing a cause).
+    // on the next tick it gets, the way a click is written), aimed at the floor, no bot. Every
+    // case probes kDiagVotes (3) times and checks the MAJORITY label (T44 R1-14: one probe was
+    // one coin flip); a case whose arming step gave up (a failed check of its own) skips its
+    // result. Cases (each one a check; freeze=0 skips the freeze case, gate=0 the gate one):
+    //   control     AK out and ready: the probe fires (else the other labels mean nothing);
+    //   deploy      the Deagle selected (from the AK), the probe on the tick after it became the
+    //               active weapon (the switch-tick shortcut labels it);
+    //   deploy_tick the same switch, the probe deploy_wait (16) ticks after it: past the switch
+    //               window, so only the m_nDeployTick path can say deploy (T44 R1-4: the first
+    //               case passed by construction); the check also wants Diag::DeployByTick;
+    //   reload      sv_infinite_ammo 2, the clip fired empty (taps), the probe at clip 0;
+    //   freeze      mp_warmup_end + mp_freezetime 4 + mp_restartgame 1, the probe in the freeze time;
+    //   gate        dbg.no_spares + dbg.no_alloc on and the dbg mouse step off
+    //               (g_dbgSkipMouseStep): the command has no step object at all for the press,
+    //               so it must be labelled attack_gate (T44 R1-1: with the mouse step the press
+    //               borrowed it, fired, and "fired" passed; it can fail now).
+    constexpr int kDiagVotes = 3;
     inline void BuildDiag(Run& r) {
-        struct St { int gave = 0; int phase = 0; int taps = 0; int lastTap = -100; bool sawFreeze = false; };
+        struct Vote { std::string label; bool ok; };
+        struct St { int gave = 0; int phase = 0; int taps = 0; int lastTap = -100; bool sawFreeze = false; int switchTick = -1;
+                    bool armed = false; std::vector<Vote> votes; };
         auto st = std::make_shared<St>();
         r.cleanup = { "sv_infinite_ammo 1; mp_freezetime 0", "mp_warmup_pausetimer 1; mp_warmup_start" };
-        // a step that waits for the probe armed before and checks its label
-        auto result = [](const char* name, const char* want, std::function<bool(bool, int)> ok) -> Step {
-            return { name, [name, want, ok](Run& r) -> Res {
+        auto arm = [st] { st->armed = true; Diag::ProbeArm(); };
+        // A step that waits for the probe armed by step `armAt`, records its label and goes back
+        // to `armAt` until kDiagVotes probes are in, then checks the majority label.
+        auto result = [st](const char* name, const char* want, size_t armAt, std::function<bool(bool, int, const Diag::Rec&)> ok) -> Step {
+            return { name, [st, name, want, armAt, ok](Run& r) -> Res {
+                if (!st->armed) { st->votes.clear(); return Next; }   // skipped, or the arming step failed (its own check)
                 bool fired = false; int why = 0; std::string detail;
                 if (!Diag::ProbeResult(r.tick, fired, why, detail)) return Wait;
+                st->armed = false;
+                const Diag::Rec* rec = Diag::ProbeLast();
                 const char* got = fired ? "fired" : Diag::kNoFireNames[why];
-                r.Out("  %s probe: %s (%s)", name, got, detail.c_str());
-                r.AddCheck(ok(fired, why), "%s: the probe press is labelled %s (want %s)", name, got, want);
+                bool good = rec && ok(fired, why, *rec);
+                st->votes.push_back({ got, good });
+                r.Out("  %s probe %d/%d: %s%s (%s)", name, (int)st->votes.size(), kDiagVotes, got, good ? "" : " (not as wanted)", detail.c_str());
+                if ((int)st->votes.size() < kDiagVotes) { r.Goto(armAt); return Wait; }
+                std::string best, all; int bestN = 0; bool bestOk = false;
+                for (auto& v : st->votes) {
+                    int n = 0; bool allOk = true;
+                    for (auto& w : st->votes) if (w.label == v.label) { ++n; allOk = allOk && w.ok; }
+                    if (n > bestN) { best = v.label; bestN = n; bestOk = allOk; }
+                    if (!all.empty()) all += ", ";
+                    all += v.label;
+                }
+                st->votes.clear();
+                bool majority = bestN * 2 > kDiagVotes;
+                r.AddCheck(majority && bestOk, "%s: majority label of %d probes is %s (%d/%d; %s) (want %s)", name, kDiagVotes,
+                           majority ? best.c_str() : "none", bestN, kDiagVotes, all.c_str(), want);
                 return Next;
             }, 3000 };
         };
@@ -2371,24 +2401,58 @@ namespace Tests {
             r.Cmd("setang 89 0 0");
             return Next;
         }, 8000 });
-        r.steps.push_back({ "ak settle", [](Run& r) -> Res {
+        size_t controlArm = r.steps.size();
+        r.steps.push_back({ "ak settle", [arm](Run& r) -> Res {
             int rd = ReadyIn(r);
             if (r.StepMs() < 1500 || (rd > 0 && rd < 1000)) return Wait;
-            Diag::ProbeArm();
+            arm();
             return Next;
         }, 6000 });
-        r.steps.push_back(result("control", "fired", [](bool fired, int) { return fired; }));
-        // deploy: the probe on the tick after the Deagle became the active weapon
-        r.steps.push_back({ "deploy", [st](Run& r) -> Res {
+        r.steps.push_back(result("control", "fired", controlArm, [](bool fired, int, const Diag::Rec&) { return fired; }));
+        // deploy: from the AK to the Deagle, the probe on the tick after the Deagle became the active weapon
+        auto away = [st](const char* name) -> Step {
+            return { name, [st](Run& r) -> Res {
+                if (r.First()) st->gave = 0;
+                return SelectWeapon(r, "weapon_ak47", 7, st->gave);
+            }, 8000 };
+        };
+        size_t deployArm = r.steps.size();
+        r.steps.push_back(away("deploy: AK first"));
+        r.steps.push_back({ "deploy", [st, arm](Run& r) -> Res {
             if (r.First()) st->gave = 0;
             Res x = SelectWeapon(r, "weapon_deagle", 1, st->gave);
             if (x != Next) return x;
-            Diag::ProbeArm();
+            arm();
             return Next;
         }, 8000 });
-        r.steps.push_back(result("deploy", "deploy", [](bool fired, int why) { return !fired && why == Diag::NfDeploy; }));
+        r.steps.push_back(result("deploy", "deploy", deployArm, [](bool fired, int why, const Diag::Rec&) { return !fired && why == Diag::NfDeploy; }));
+        // deploy_tick: the same switch, the probe deploy_wait ticks after it (m_nDeployTick path only)
+        size_t deployTickArm = r.steps.size();
+        r.steps.push_back(away("deploy_tick: AK first"));
+        r.steps.push_back({ "deploy_tick", [st, arm](Run& r) -> Res {
+            if (r.First()) { st->gave = 0; st->switchTick = -1; }
+            if (st->switchTick < 0) {
+                Res x = SelectWeapon(r, "weapon_deagle", 1, st->gave);
+                if (x != Next) return x;
+                st->switchTick = r.tick;
+                return Wait;
+            }
+            int waitT = r.ParamI("deploy_wait", 16);
+            if (r.tick - st->switchTick < waitT) return Wait;
+            int rd = ReadyIn(r);
+            if (!(rd > 0 && rd < 1000)) {
+                r.AddCheck(false, "deploy_tick: the Deagle was ready %d ticks after the switch (ready in %d): no deploy left to probe (lower deploy_wait)", waitT, rd);
+                return Next;
+            }
+            arm();
+            return Next;
+        }, 8000 });
+        r.steps.push_back(result("deploy_tick", "deploy through m_nDeployTick", deployTickArm, [](bool fired, int why, const Diag::Rec& rec) {
+            return !fired && why == Diag::NfDeploy && Diag::DeployByTick(rec);
+        }));
         // reload: the clip tapped empty (infinite reserve), the probe at clip 0
-        r.steps.push_back({ "empty clip", [st](Run& r) -> Res {
+        size_t reloadArm = r.steps.size();
+        r.steps.push_back({ "empty clip", [st, arm](Run& r) -> Res {
             if (r.First()) { r.Cmd("sv_infinite_ammo 2"); st->taps = 0; st->lastTap = -100; st->phase = -1; return Wait; }
             if (r.StepMs() < 1500) return Wait;                      // deploy over
             uintptr_t w = r.ctx ? r.ctx->weapon : 0;
@@ -2400,7 +2464,7 @@ namespace Tests {
                 if (st->phase < 0) { Hold(0); st->phase = r.tick; r.Out("  clip empty after %d taps", st->taps); }
                 if (r.tick - st->phase < 20) return Wait;
                 if (clip != 0) { r.AddCheck(false, "reload: the clip was refilled within 20 ticks (reload too fast to probe)"); return Next; }
-                Diag::ProbeArm();
+                arm();
                 return Next;
             }
             // a tap every 20 ticks (the Deagle is semi-auto and cycles in ~15: hold 2 ticks, let go)
@@ -2408,55 +2472,48 @@ namespace Tests {
             else if (d == 2) Hold(0);
             return Wait;
         }, 15000 });
-        r.steps.push_back(result("reload", "reload", [](bool fired, int why) { return !fired && why == Diag::NfReload; }));
+        r.steps.push_back(result("reload", "reload", reloadArm, [](bool fired, int why, const Diag::Rec&) { return !fired && why == Diag::NfReload; }));
         // freeze: a real round with a freeze time, the probe inside it
-        r.steps.push_back({ "freeze", [st](Run& r) -> Res {
+        size_t freezeArm = r.steps.size();
+        r.steps.push_back({ "freeze", [st, arm](Run& r) -> Res {
             if (!r.ParamI("freeze", 1)) { r.Out("  freeze case skipped (freeze=0)"); return Next; }
             if (r.First()) { r.Cmd("sv_infinite_ammo 1; mp_warmup_end; mp_freezetime 4; mp_restartgame 1"); st->sawFreeze = false; return Wait; }
             Tests::RoundState rs = Tests::ReadRound(r.client);
             if (!rs.ok) { if (r.StepMs() > 8000) return r.Failf("round state (C_CSGameRules) unreadable: the freeze case can't run"); return Wait; }
             if (rs.freeze && r.local && IsAlive(r.local)) {
                 if (!st->sawFreeze) { st->sawFreeze = true; st->phase = r.tick; }
-                if (r.tick - st->phase >= 16) { Diag::ProbeArm(); st->taps = -1; return Next; }   // a quarter second in: the spawn settled (taps -1: armed)
+                if (r.tick - st->phase >= 16) { arm(); return Next; }   // a quarter second in: the spawn settled
                 return Wait;
             }
             if (r.StepMs() > 9000) { r.AddCheck(false, "freeze: no freeze time seen within 9 s of mp_restartgame (m_bFreezePeriod never set)"); return Next; }
             return Wait;
         }, 12000 });
-        r.steps.push_back({ "freeze result", [st](Run& r) -> Res {
-            if (!r.ParamI("freeze", 1) || st->taps != -1) return Next;   // skipped, or no freeze time seen (failed above)
-            bool fired = false; int why = 0; std::string detail;
-            if (!Diag::ProbeResult(r.tick, fired, why, detail)) return Wait;
-            const char* got = fired ? "fired" : Diag::kNoFireNames[why];
-            r.Out("  freeze probe: %s (%s)", got, detail.c_str());
-            r.AddCheck(!fired && why == Diag::NfFreeze, "freeze: the probe press is labelled %s (want freeze)", got);
-            return Next;
-        }, 3000 });
+        r.steps.push_back(result("freeze", "freeze", freezeArm, [](bool fired, int why, const Diag::Rec&) { return !fired && why == Diag::NfFreeze; }));
         r.steps.push_back({ "back to warmup", [](Run& r) -> Res {
             if (!r.ParamI("freeze", 1)) return Next;
             if (r.First()) { r.Cmd("mp_freezetime 0; mp_warmup_pausetimer 1; mp_warmup_start"); return Wait; }
             Tests::RoundState rs = Tests::ReadRound(r.client);   // the warmup restart's own freeze time (setup)
             return r.StepMs() > 5000 && r.local && IsAlive(r.local) && !(rs.ok && rs.freeze) ? Next : Wait;
         }, 40000 });
-        // attack_gate: the step pool hidden and the allocator off
-        r.steps.push_back({ "gate", [](Run& r) -> Res {
+        // attack_gate: the step pool hidden, the allocator off and no dbg mouse step to borrow
+        size_t gateArm = r.steps.size();
+        r.steps.push_back({ "gate", [arm](Run& r) -> Res {
             if (!r.ParamI("gate", 1)) { r.Out("  gate case skipped (gate=0)"); return Next; }
-            if (r.First()) { UserCmd::g_dbgNoSpares = true; UserCmd::g_dbgNoAlloc = true; r.Cmd("setang 89 0 0"); return Wait; }
+            if (r.First()) {
+                UserCmd::g_dbgNoSpares = true; UserCmd::g_dbgNoAlloc = true; g_dbgSkipMouseStep = true;
+                r.Cmd("setang 89 0 0");
+                return Wait;
+            }
             if (r.StepMs() < 1500 || ReadyIn(r) > 0) return Wait;
-            Diag::ProbeArm();
+            arm();
             return Next;
         }, 6000 });
-        r.steps.push_back({ "gate result", [](Run& r) -> Res {
-            if (!r.ParamI("gate", 1)) return Next;
-            bool fired = false; int why = 0; std::string detail;
-            if (!Diag::ProbeResult(r.tick, fired, why, detail)) return Wait;
-            UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false;
-            const char* got = fired ? "fired" : Diag::kNoFireNames[why];
-            r.Out("  gate probe (no spares, no allocator): %s (%s)", got, detail.c_str());
-            r.AddCheck(fired || why == Diag::NfGate || why == Diag::NfCancelled,
-                       "gate: the probe press with no step objects is labelled %s (want fired, attack_gate or cancelled)", got);
+        r.steps.push_back(result("gate", "attack_gate", gateArm, [](bool fired, int why, const Diag::Rec&) { return !fired && why == Diag::NfGate; }));
+        r.steps.push_back({ "gate off", [](Run& r) -> Res {
+            UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false;
+            (void)r;
             return Next;
-        }, 3000 });
+        }, 0 });
     }
 
 }   // namespace Tests

@@ -107,7 +107,7 @@ namespace Tests { namespace Script {
 
     // Metrics for expect (per case; Script.hpp computes them).
     inline const char* kMetrics[] = {
-        "presses", "shots", "hits", "misses", "nofire", "pending", "head", "killed", "hitrate", "headrate", "latency_max",
+        "presses", "shots", "hits", "misses", "nofire", "pending", "head", "killed", "hitrate", "headrate", "latency_max", "latency_min",
         "misses.occlusion", "misses.moved", "misses.recoil", "misses.spread", "misses.resolver", "misses.unknown",
         "air_presses", "speed_at_press_max", "speed_at_press_avg", "shot_speed_max", "ticks_to_press_median",
         "ticks_to_press_max", "target_ticks", "rage_ticks", "ticks", "speed", "grounded", "bot_dist", "nofire_rate",
@@ -149,7 +149,7 @@ namespace Tests { namespace Script {
         "chams_col_changes", "chams_remade", "chams_ov_draws", "chams_ov_xqz_draws", "chams_orig_draws", "chams_ov_col_changes",
         "chams_tex_missing", "chams_ov_passes", "chams_ov_ok", "chams_ovs_ok", "chams_ov_col_r", "chams_ov_col_g", "chams_ov_col_b",
         "chams_textures_ok", "chams_tex_check", "chams_test_missing", "chams_test_noflat", "chams_test_slow",
-        "chams_remake_live", "chams_remake_pending", "chams_pairs_made", "chams_layers", "chams_layers_other", "chams_views",
+        "chams_remake_live", "chams_remake_pending", "chams_pairs_made", "chams_pairs_total", "chams_pairs_at_case", "chams_remade_total", "chams_layers", "chams_layers_other", "chams_views",
         "chams_color_ok", "chams_owner_fail",
         // exact prediction + server truth (features/ShotLog.hpp, engine/ServerLog.hpp)
         "agree", "disagree", "predicted", "predicted_hits", "truth_ok", "truth_lines", "truth_missing", "truth_extra",
