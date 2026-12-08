@@ -24,19 +24,17 @@
 // (O11), so problems on real (remote) HvH servers can be measured instead of guessed. All
 // lines start with "[olog]". Game thread only: Tick runs once per tick (from HitFx::Tick, in
 // hkCreateMove after the strafer). Cost: a few reads per tick; the capsule math and the
-// open-damage predictions happen once per shot; nothing runs per trace.
+// player name read happen once per shot; nothing runs per trace.
 //
 // Lines:
-//   header   once per map entry (GameState::MapEpoch): only the movement / lag-comp cvars
-//            (sv_subtick_movement_view_angles, sv_maxunlag, sv_airaccelerate,
-//            mp_teammates_are_enemies). By user decision (2026-12-08) nothing here records
-//            whether the game is online or local: no map, server type, -insecure, ping, player
-//            names or build.
+//   header   once per map entry (GameState::MapEpoch): map, local / remote server,
+//            -insecure, sv_subtick_movement_view_angles, sv_maxunlag (when client.dll
+//            registers it), tick rate, ping, build.
 //   shot#N   one per ragebot press (Ragebot::g_shotSeq): target, weapon, aimed hitbox +
 //            group, centre / multipoint, predicted damage, hit chance, the hit group the
 //            eye -> point line enters first on the client capsules (Ragebot::FirstCapsule),
 //            visible / autowall, the enemy's pose (pitch, yaw relative to us: facing / side /
-//            back), speed and flags, our speed, tick.
+//            back), speed and flags, our speed, ping, tick.
 //   shot#N -> hit <group> <dmg> / miss (<reason>) / no fire / outcome unknown
 //            Hit = the server's hit counter (CCSPlayer_BulletServices::m_totalHitsOnServer,
 //            ShotLog::HitCounter) went up: the server's verdict, paired with the newest fired
@@ -207,14 +205,22 @@ namespace OnlineLog {
 
     // ---- header ----
     inline void Header(const TickContext& ctx) {
+        char map[64] = {};
+        GameState::Map(map, sizeof(map));
+        const char* cl = GetCommandLineA();
+        bool insecure = cl && strstr(cl, "-insecure");
+        bool local = GetModuleHandleA("server.dll") != nullptr;
         if (!g_unlagTried) { g_unlagTried = true; g_cvUnlag = GameState::detail::FindFloatCvar("sv_maxunlag"); }
         float unlag = GameState::detail::ReadFloatCvar(g_cvUnlag);
         char unlagS[16];
         if (std::isfinite(unlag)) snprintf(unlagS, sizeof(unlagS), "%.3f", unlag); else strcpy_s(unlagS, "n/a");
-        (void)ctx;
+        int ping = PingMs(ctx.controller);
         InterlockedIncrement(&g_headers);
-        Log::Info("[olog] header: sv_subtick_movement_view_angles %d | sv_maxunlag %s | sv_airaccelerate %.1f | mp_teammates_are_enemies %d",
-                  Movement::SubtickViewAngles(), unlagS, GameState::AirAccelerate(), GameState::TeammatesAreEnemies());
+        Log::Info("[olog] header: map %s | server %s | -insecure %s | sv_subtick_movement_view_angles %d | sv_maxunlag %s | "
+                  "tickrate 64 | sv_airaccelerate %.1f | mp_teammates_are_enemies %d | ping %d ms | choke n/a | build %s %s",
+                  map[0] ? map : "?", local ? "local (server.dll loaded)" : "remote", insecure ? "yes" : "no",
+                  Movement::SubtickViewAngles(), unlagS, GameState::AirAccelerate(), GameState::TeammatesAreEnemies(),
+                  ping, __DATE__, __TIME__);
     }
 
     // ---- shots ----
@@ -266,6 +272,18 @@ namespace OnlineLog {
             const int groups[4] = { 1, 2, 3, 6 };
             for (int k = 0; k < 4; ++k) s.pred[k] = Autowall::OpenDamage(in.eye, in.point, pawn, groups[k]);
         }
+        // name
+        char name[32] = "?";
+        if (s.slot) {
+            uintptr_t ctrl = GetEntityByIndex(ctx.client, s.slot);
+            if (ctrl) {
+                struct N { char c[32]; };
+                N nm = Read<N>(ctrl + EO::m_iszPlayerName);
+                nm.c[31] = 0;
+                for (char& c : nm.c) if (c && (c < 32 || c == 127)) c = '_';
+                if (nm.c[0]) memcpy(name, nm.c, sizeof(name));
+            }
+        }
         const char* wn = WeaponName(in.def);
         char wbuf[16];
         if (!wn) { snprintf(wbuf, sizeof(wbuf), "def%d", in.def); wn = wbuf; }
@@ -277,6 +295,7 @@ namespace OnlineLog {
             auto part = [](int g) { return g == 5 ? 4 : (g == 7 ? 6 : g); };   // left / right limbs: one part
             snprintf(firstS, sizeof(firstS), "%s %s", GroupName(first), part(first) == part(aimed) ? "ok" : "MISMATCH");
         }
+        int ping = PingMs(ctx.controller);
         float me = Speed2D(ctx.pawn);
         if (s.slot) {   // watch the target's health from here
             g_hpPawn[s.slot] = pawn; g_hp[s.slot] = pawn ? Read<int32_t>(pawn + EO::m_iHealth) : 0;
@@ -284,15 +303,15 @@ namespace OnlineLog {
         }
         InterlockedIncrement(&g_shots);
         ++g_sum.shots; ++g_sum.pShots[s.pose]; ++g_sum.cShots[s.pitchCls];
-        Log::Info("[olog] shot#%d -> enemy %d %s | aim %s (%s) %s | first %s | dmg %s hc %s%s | %s%s | enemy pitch %.0f %s, yaw %.0f %s, %.0f u/s%s%s | me %.0f u/s | tick %d",
-                  s.id, s.slot, wn,
+        Log::Info("[olog] shot#%d -> %s (%d) %s | aim %s (%s) %s | first %s | dmg %s hc %s%s | %s%s | enemy pitch %.0f %s, yaw %.0f %s, %.0f u/s%s%s | me %.0f u/s ping %d | tick %d",
+                  s.id, name, s.slot, wn,
                   in.hitbox >= 0 && in.hitbox < Ragebot::HbCount ? Ragebot::kHitboxNames[in.hitbox] : "?", GroupName(aimed),
                   in.index >= Ragebot::kSurface ? "multipoint" : "center",
                   firstS, dmg, hc, in.seedHc ? " (seed)" : "",
                   in.wall ? "autowall" : "visible", in.fallback ? " fallback" : "",
                   ea.x, kPitchNames[s.pitchCls], yawRel, kPoseNames[s.pose], tSpeed,
                   (fl & Movement::FL_ONGROUND) ? " ground" : " air", (fl & FL_DUCKING) ? " duck" : "",
-                  me, in.tick);
+                  me, ping, in.tick);
     }
 
     // The hit group a health drop fits best (open-air prediction), -1 unknown.
