@@ -20,6 +20,7 @@
 #include "Ragebot.hpp"
 #include "ShotLog.hpp"
 #include "AimPunch.hpp"
+#include "OnlineLog.hpp"
 
 // Hit feedback: a hitmarker at the crosshair and a floating damage number at the hit, for
 // every hit the local player lands (manual, legit aimbot or ragebot alike).
@@ -183,6 +184,7 @@ namespace HitFx {
     // Once per tick from hkCreateMove (game thread), after the ragebot.
     inline void Tick(const TickContext& ctx) {
         using namespace detail;
+        OnlineLog::Tick(ctx);   // the online log ([olog] lines): its own once-per-tick work, before the hit feedback's early return
         if (!(g_cfg.hitfx_marker || g_cfg.hitfx_numbers) || !ctx.pawn || ctx.tick < 0) {
             if (g_lastTick != -1) Reset();
             return;

@@ -554,7 +554,57 @@ namespace MoveVis {
         int       reachedMs = -1, ladderTicks = 0, aaLadderTicks = 0, aaTicks = 0, strafeTicks = 0;
         struct Out { int reachedMs; float zMax, xMax, dist; int ladderTicks, aaLadderTicks, aaTicks, strafeTicks; bool done; };
         std::vector<std::vector<Out>> res;   // [station][set]
+        // T52 aa_water: ticks in water (m_flWaterLevel > 0) with anti-aim on in the config, per
+        // set (aa / all), and how many of them sent angles != the camera's (anti-aim applied)
+        int       lastSentTick = -1;
+        int       wTicks[FsCount] = {}, wBad[FsCount] = {}, wNoCmd[FsCount] = {};
+        float     wMax[FsCount] = {};
+        std::vector<std::string> diag;
     };
+
+    // T52 aa_water: the last finished tick (FixChecks, tests/Tests.hpp g_lastSent), once per tick:
+    // in water with anti-aim on, the command's pitch / yaw must equal the camera's (anti-aim is
+    // off in water: AntiAim::LocalCanAA). A direct check, not the swim time. A faked tick is
+    // listed with the water level of its calls (first / last / min / max).
+    constexpr float kAaWaterTol = 0.5f;   // deg; anti-aim here sends pitch 89 / yaw +180
+    inline void AaWaterSample(MoveEnvState& st, int fs) {
+        const SentTick& s = g_lastSent;
+        if (s.tick < 0 || s.tick == st.lastSentTick) return;
+        st.lastSentTick = s.tick;
+        // in water on any CreateMove call of the tick (the level can flip within a tick at the
+        // waterline; anti-aim keeps the whole tick off then: AntiAim::LocalCanAA)
+        if (!s.aaOn || !(s.waterMax > 0.f)) return;
+        ++st.wTicks[fs];
+        if (!s.ok) { ++st.wNoCmd[fs]; return; }
+        float d = fmaxf(fabsf(Aimbot::AngleDiff(s.sent.x, s.view.x)), fabsf(Aimbot::AngleDiff(s.sent.y, s.view.y)));
+        st.wMax[fs] = fmaxf(st.wMax[fs], d);
+        if (d > kAaWaterTol) {
+            ++st.wBad[fs];
+            char b[256];
+            snprintf(b, sizeof b, "aa_water: faked tick %d: diff %.1f, water first %.3f last %.3f min %.3f max %.3f, calls %d, sent %.1f %.1f view %.1f %.1f",
+                      s.tick, d, s.water, s.waterLast, s.waterMin, s.waterMax, s.calls, s.sent.x, s.sent.y, s.view.x, s.view.y);
+            if (st.diag.size() < 8) st.diag.push_back(b);
+        }
+    }
+
+    inline void AaWaterReport(Run& r, const MoveEnvState& st) {
+        for (const auto& d : st.diag) r.Out("%s", d.c_str());
+        for (int fs : st.sets) {
+            if (fs != FsAA && fs != FsAll) continue;
+            if (!AntiAim::m_flWaterLevel) {
+                r.AddCheck(false, "aa_water (%s): C_BaseEntity::m_flWaterLevel unresolved: anti-aim has no water check", kFsNames[fs]);
+                continue;
+            }
+            if (st.wTicks[fs] < 16) {
+                r.Env("aa_water (%s): only %d tick(s) in water with anti-aim on (< 16): pool not reached, check skipped", kFsNames[fs], st.wTicks[fs]);
+                continue;
+            }
+            r.AddCheck(st.wBad[fs] == 0 && st.wNoCmd[fs] == 0,
+                       "aa_water (%s): anti-aim OFF in water: sent pitch / yaw == the camera's on %d/%d water ticks (max diff %.2f deg <= %.1f%s)",
+                       kFsNames[fs], st.wTicks[fs] - st.wBad[fs] - st.wNoCmd[fs], st.wTicks[fs], st.wMax[fs], kAaWaterTol,
+                       st.wNoCmd[fs] ? ", some commands unreadable" : "");
+        }
+    }
 
     inline void BuildMoveEnv(Run& r) {
         auto st = std::make_shared<MoveEnvState>();
@@ -586,7 +636,7 @@ namespace MoveVis {
             char prev[64] = {};
             GameState::Map(prev, sizeof(prev));
             std::string back = prev[0] && prev[0] != '<' ? prev : "de_nuke";
-            r.cleanup.push_back("mp_ignore_round_win_conditions 0; map " + back);
+            r.cleanup.push_back("mp_ignore_round_win_conditions 0; " + MapCmd(back));
         }
 
         // 0 map: load it when it is not the current one, until the local player is alive in it
@@ -612,7 +662,7 @@ namespace MoveVis {
                 st->sent = true;
                 st->sentAt = now;
                 r.Out("not on %s: loading it (tools/testmap/v2 builds it; map=<name> for another)", st->map.c_str());
-                r.Cmd("map %s", st->map.c_str());
+                r.Cmd("%s", MapCmd(st->map).c_str());
             }
             return Wait;
         }, 90000 });
@@ -652,6 +702,7 @@ namespace MoveVis {
             if (mt == AntiAim::MOVETYPE_LADDER) { ++st->ladderTicks; if (AntiAim::g_active) ++st->aaLadderTicks; }
             if (AntiAim::g_active) ++st->aaTicks;
             if (Movement::g_strafeApplied == r.tick - 1) ++st->strafeTicks;
+            AaWaterSample(*st, fs);
             bool goal = o.z >= s.gz && o.x >= s.gx;
             if (goal && st->reachedMs < 0) st->reachedMs = ms;
             if (st->reachedMs < 0 && ms < (int)(s.secs * 1000.f)) return Wait;
@@ -684,6 +735,7 @@ namespace MoveVis {
                           e.name, e.secs, off.zMax, off.xMax, st->map.c_str());
                     continue;
                 }
+                if (!strcmp(e.name, "pool")) AaWaterReport(r, *st);
                 for (size_t f = 1; f < st->sets.size(); ++f) {
                     const MoveEnvState::Out& x = st->res[s][f];
                     float lim = off.reachedMs * slack + 250.f;

@@ -230,14 +230,17 @@ namespace Tests {
     //                        (only the ones the SDK makes, engine/StepAlloc.hpp)
     //   dbg.no_alloc 0|1     UserCmd::g_dbgNoAlloc: no new step objects (with no_spares: a key
     //                        change gets no step, the state before the allocator)
+    //   dbg.rage_anygroup 0|1  Ragebot::g_dbgAnyGroup: the ragebot's old rule, a head point counts
+    //                        visible / hit when its line meets any capsule first (T53 baseline)
     // Only g_cfg itself sets them (a validating copy doesn't), and only while a run is active
     // (refused otherwise); Start and Finish put them back.
     inline bool DbgSet(bool apply, const char* name, const char* value, std::string& err) {
         bool* knob = !strcmp(name, "dbg.hc_verify") ? &Ragebot::g_hcVerify
                    : !strcmp(name, "dbg.press_ratio") ? &Ragebot::g_pressAtRatio
                    : !strcmp(name, "dbg.no_spares") ? &UserCmd::g_dbgNoSpares
-                   : !strcmp(name, "dbg.no_alloc") ? &UserCmd::g_dbgNoAlloc : nullptr;
-        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio, dbg.no_spares, dbg.no_alloc)"; return false; }
+                   : !strcmp(name, "dbg.no_alloc") ? &UserCmd::g_dbgNoAlloc
+                   : !strcmp(name, "dbg.rage_anygroup") ? &Ragebot::g_dbgAnyGroup : nullptr;
+        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio, dbg.no_spares, dbg.no_alloc, dbg.rage_anygroup)"; return false; }
         if (strcmp(value, "0") && strcmp(value, "1")) { err = std::string("bad value \"") + value + "\" for " + name + " (0 / 1)"; return false; }
         if (apply) {
             *knob = value[0] == '1';
@@ -248,7 +251,7 @@ namespace Tests {
     // The diag scenario's gate case (tests/Scenarios.hpp BuildDiag): dbg.no_spares without the
     // mouse step DbgMouseStep makes, so a press has no step object at all (T44 R1-1).
     inline bool g_dbgSkipMouseStep = false;
-    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false; StepAlloc::g_dbgNoRef = false; }
+    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; Ragebot::g_dbgAnyGroup = false; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false; StepAlloc::g_dbgNoRef = false; }
 
     inline bool Active();
     inline bool CfgSet(Config& c, const char* name, const char* value, std::string& err) {
@@ -468,19 +471,9 @@ namespace Tests {
     // player happens to hold slot 0 and server.dll stayed loaded from an earlier local game
     // passes 2-4; signal 1 already keeps every VAC server out. The net channel's loopback flag
     // would be exact but its engine slot is not verified on this build.
-    // Opt-out for signal 1 only (user decision 2026-12-08: the test account is already
-    // VAC banned, so it cannot join VAC servers anyway): the file
-    // %APPDATA%\MollySDK\tests\allow_secure.txt. Signals 2-4 still apply.
-    inline bool AllowSecure() {
-        char base[MAX_PATH];
-        DWORD n = GetEnvironmentVariableA("APPDATA", base, MAX_PATH);
-        if (!n || n >= MAX_PATH - 64) return false;
-        std::string f = std::string(base) + "\\MollySDK\\tests\\allow_secure.txt";
-        return GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES;
-    }
     inline bool InsecureCmdLine() {
         const char* c = GetCommandLineA();
-        return (c && strstr(c, "-insecure") != nullptr) || AllowSecure();
+        return c && strstr(c, "-insecure") != nullptr;
     }
     struct ServerKind { bool rulesOk = false, valveDS = false, queuedMM = false; };
     inline ServerKind ReadServerKind(uintptr_t client);   // below ReadRound (same proxy entity)
@@ -564,6 +557,51 @@ namespace Tests {
     // Lines Finish sends after the run's own cleanup, whatever the scenario did to r.cleanup
     // (T44 A1/A2): the focus-sleep default back, and the network simulation off if any
     // net_fakelag / net_fakeloss went out.
+    // ---- the pinned environment (T52) ----
+    // Every run (Start) sends these before its scenario's own setup, so a result does not depend
+    // on what an earlier run, the lifecycle loop or the main menu left on the server (2026-12-07:
+    // bots stopped walking / joining for the rest of a session after main-menu map loads).
+    // Scenarios override what they need after it (their setup steps run later). Names and
+    // defaults from the CS2 convar list (s2docs, build data); "suite" = not the game's default
+    // but the value the suite was written for. pin=0 in the request skips it.
+    //   game_type 0 / game_mode 1        classic competitive (the convars' own defaults); applies
+    //                                    at the next map load, so every "map" we send has it in
+    //                                    front too (MapCmd)
+    //   host_timescale 1, physics / movement at the game's defaults
+    //   mp_free_armor 0                  default (an armored bot takes less per hit: 2026-12-05)
+    //   mp_respawn_immunitytime -1       suite: negative = off (0 is NOT off, tests/Script.hpp setup)
+    //   sv_infinite_ammo 1, mp_freezetime 0   suite (every setup sets them)
+    //   mp_teammates_are_enemies 0, damage scales 1, weapon_accuracy_nospread 0: defaults
+    //   bot_stop 1 / bot_dont_shoot 1    suite: bot_quota is left alone (scenarios kick / add their
+    //                                    own bots), so bots an earlier run left can be there; with
+    //                                    0 / 0 they walked up and shot the player, and the damage
+    //                                    slowed the movement tests (stop_phys, antiaim, 2026-12-08).
+    //                                    Scenarios that need a walking bot set bot_stop 0 themselves
+    //                                    (rage_moving, botmove on, env bot_move, the mimic target).
+    //   other bot behaviour cvars at their defaults; bot_all_weapons undoes bot_knives_only (a
+    //   command with no convar to reset).
+    inline constexpr const char* kPinMode = "game_type 0; game_mode 1";
+    inline const char* const kPinned[] = {
+        kPinMode,
+        "sv_cheats 1; host_timescale 1",
+        "sv_gravity 800; sv_jump_impulse 301.99338; sv_accelerate 5.5; sv_airaccelerate 12; sv_air_max_wishspeed 30; "
+        "sv_friction 5.2; sv_stopspeed 80; sv_maxspeed 320; sv_maxvelocity 3500; sv_wateraccelerate 10; sv_waterfriction 1; "
+        "sv_staminamax 80; sv_autobunnyhopping 0; sv_enablebunnyhopping 0",
+        "mp_free_armor 0; mp_respawn_immunitytime -1; sv_infinite_ammo 1; mp_freezetime 0; mp_teammates_are_enemies 0; "
+        "weapon_accuracy_nospread 0; mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1",
+        "bot_stop 1; bot_freeze 0; bot_zombie 0; bot_dont_shoot 1; bot_ignore_players 0; bot_ignore_enemies 0; bot_crouch 0; "
+        "bot_strafe 0; bot_walk 0; bot_flipout 0; bot_mimic 0; bot_mimic_yaw_offset 180; bot_join_after_player 1; bot_join_team any; bot_all_weapons",
+    };
+    // A "map" console line with the pinned game type / mode in front (they apply at the load).
+    inline std::string MapCmd(const std::string& map) { return std::string(kPinMode) + "; map " + map; }
+    inline void ApplyPinned(Run& r) {
+        if (!r.ParamI("pin", 1)) { r.Out("pinned environment: skipped (pin=0)"); return; }
+        int sent = 0;
+        for (const char* l : kPinned) sent += r.Cmd("%s", l) ? 1 : 0;
+        r.Out("pinned environment: %d/%zu line(s) sent (game_type 0, game_mode 1, defaults; tests/README.md \"Pinned environment\")",
+              sent, sizeof(kPinned) / sizeof(kPinned[0]));
+    }
+
     inline std::vector<std::string> HarnessCleanup(const Run& r) {
         std::vector<std::string> v;
         if (r.focusSleepOff) v.push_back("engine_no_focus_sleep 50");
@@ -737,6 +775,7 @@ namespace Tests {
         // Finish needs >= 25 frames/s), back to the game's default (50 ms) at the end
         // (the restore is HarnessCleanup's, not a `cleanup` line: scenarios assign that list)
         run.focusSleepOff = run.Cmd("engine_no_focus_sleep 0");
+        ApplyPinned(run);                        // T52: the same server every run, before the scenario's own setup
         bool isScript = run.scenario.size() > 4 && !_stricmp(run.scenario.c_str() + run.scenario.size() - 4, ".txt");
         if (isScript || !BuildScenario(run)) {
             run.steps.clear();
@@ -799,6 +838,19 @@ namespace Tests {
     inline volatile LONG g_simAfterRespawnAttack = 0;           // ticks after a respawn (first 64) with attack held, no press of ours
     inline int       g_simRespawnTick = -1;
     inline bool      g_simPrevHeldAlive = false;
+    // T52 (move_env "aa_water"): the last finished tick's sent angles against that tick's camera,
+    // with the pawn's water level read before the features ran (what AntiAim::LocalCanAA reads)
+    // and whether anti-aim was on in the config then. Filled by FixChecks at the next tick.
+    // The level is kept per call too (last / min / max): at the waterline re-prediction flips
+    // it within one tick (0.008 on the first call, 0.000 on the last), and the sent command is
+    // the last call's.
+    inline Vector3   g_simView{};
+    inline float     g_simWater = -1.f;           // -1: unknown (no pawn / m_flWaterLevel unresolved)
+    inline bool      g_simAaOn = false;
+    inline float     g_simWaterLast = -1.f, g_simWaterMin = -1.f, g_simWaterMax = -1.f;   // over the tick's calls
+    inline int       g_simCalls = 0;
+    struct SentTick { int tick = -1; bool ok = false, aaOn = false; float water = -1.f, waterLast = -1.f, waterMin = -1.f, waterMax = -1.f; int calls = 0; Vector3 sent{}, view{}; };
+    inline SentTick  g_lastSent;                  // game thread only
 
     inline bool SpareStepEmpty(const CSubtickMoveStep* st) {
         return !st || (st->has_bits == 0 && st->button == 0 && !st->pressed && st->when == 0.f &&
@@ -869,10 +921,23 @@ namespace Tests {
             InterlockedAdd(&g_spareObjs, n);
             if (s) { InterlockedAdd(&g_spareStale, s); InterlockedIncrement(&g_spareStaleCalls); }
         }
-        if (ctx.tick < 0 || ctx.tick == g_simTick) return;
+        auto waterNow = [&]() { return ctx.pawn && AntiAim::m_flWaterLevel ? Read<float>(ctx.pawn + AntiAim::m_flWaterLevel) : -1.f; };
+        if (ctx.tick >= 0 && ctx.tick == g_simTick) {   // a later call of the same tick
+            float w = waterNow();
+            g_simWaterLast = w; g_simWaterMin = fminf(g_simWaterMin, w); g_simWaterMax = fmaxf(g_simWaterMax, w); ++g_simCalls;
+            return;
+        }
+        if (ctx.tick < 0) return;
         // a new tick: the last tick's command is final now
         uint64_t v = 0, ch = 0;
         if (g_simCmd && g_simTick >= 0) KsCount(g_simCmd);
+        if (g_simCmd && g_simTick >= 0) {
+            UserCmd::Cmd prev; prev.cmd = reinterpret_cast<void*>(g_simCmd);
+            g_lastSent.tick = g_simTick;
+            g_lastSent.ok = prev.ViewAngles(g_lastSent.sent);
+            g_lastSent.view = g_simView; g_lastSent.water = g_simWater; g_lastSent.aaOn = g_simAaOn;
+            g_lastSent.waterLast = g_simWaterLast; g_lastSent.waterMin = g_simWaterMin; g_lastSent.waterMax = g_simWaterMax; g_lastSent.calls = g_simCalls;
+        }
         if (g_simCmd && g_simTick >= 0 && ReadButtons(g_simCmd, v, ch)) {
             constexpr uint64_t kMask = UserCmd::IN_ATTACK | (1ull << 16);   // IN_SPEED
             g_simHeld = (g_simHeld & ~ch) | (v & ch);
@@ -893,6 +958,10 @@ namespace Tests {
         if (g_simTick >= 0 && g_simAlive && !alive) { InterlockedIncrement(&g_simDeaths); if (g_simPrevHeldAlive) InterlockedIncrement(&g_simDeathsHeld); }
         if (g_simTick >= 0 && !g_simAlive && alive) g_simRespawnTick = ctx.tick;
         g_simCmd = c; g_simTick = ctx.tick; g_simAlive = alive;
+        g_simView = ctx.view;
+        g_simWater = waterNow();
+        g_simWaterLast = g_simWaterMin = g_simWaterMax = g_simWater; g_simCalls = 1;
+        g_simAaOn = g_cfg.aa_enabled;
     }
 
     // dbg.no_spares: the command's first spare object becomes a live mouse step (angle deltas
@@ -1260,9 +1329,9 @@ namespace Tests {
     inline void SendMap(ULONGLONG now) {
         ++g_wait.sends;
         g_wait.sentAt = now;
-        Log::Info("[test] > map %s (main menu: sent through the window thread)", g_wait.map.c_str());
-        char c[96]; snprintf(c, sizeof(c), "map %s", g_wait.map.c_str());
-        Console::Queue(c);
+        std::string c = MapCmd(g_wait.map);      // T52: the pinned game type / mode, not the main menu's last
+        Log::Info("[test] > %s (main menu: sent through the window thread)", c.c_str());
+        Console::Queue(c.c_str());
     }
     inline void MapWaitFrame(ULONGLONG now) {
         std::string pending;

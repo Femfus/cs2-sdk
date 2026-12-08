@@ -119,6 +119,14 @@ namespace Tests { namespace Script {
         "air_ticks", "duck_ticks", "walking_ticks", "takeoffs", "landings", "alive_ticks", "speed_max", "speed_avg",
         "speed_ratio_max", "dir_err_avg", "dir_err_max", "along_speed_avg", "dir_n", "bot_duck_ticks", "bot_air_ticks", "bot_speed_max", "bot_dmg", "bot_deaths", "bot_hp",
         "bot_armor", "bot_visible", "air_frac", "duck_frac", "walking_frac", "bot_duck_frac", "bot_air_frac",
+        // anti-aim targets (tests/scripts/rage_aa_target.txt): the bot's pose now / over the case / at the
+        // presses, head-aimed presses whose line meets another hit group first, hits not on the head
+        "bot_pitch", "bot_yaw_rel", "bot_pitch_min", "bot_pitch_max", "bot_yaw_rel_min", "bot_yaw_rel_max",
+        "press_pitch_min", "press_pitch_max", "press_yaw_rel_min", "press_yaw_rel_max",
+        "head_presses", "body_first", "aw_first_n", "aw_body_first", "body_hits", "group_rejects",
+        // online log (features/OnlineLog.hpp; tests/scripts/shotlog.txt)
+        "olog_on", "olog_shots", "olog_hits", "olog_misses", "olog_nofire", "olog_unknown", "olog_headers",
+        "olog_shot_err", "olog_hit_err", "olog_miss_err", "olog_nofire_err",
         // auto-strafe (features/Movement.hpp Strafe; tests/scripts/strafe.txt)
         "strafe_ticks", "strafe_segs_avg", "strafe_segs_min", "steps_max", "strafe_pool_capped", "strafe_free_ticks", "strafe_segs_min_free", "strafe_uncapped_short", "strafe_pool_unused",
         "strafe_pool_min", "strafe_pool_max", "strafe_pool_avg", "strafe_pool_gap", "dv2_air_avg", "dv2_air_min", "dv2_air_n",

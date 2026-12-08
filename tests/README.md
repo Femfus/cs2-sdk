@@ -72,9 +72,6 @@ What keeps the harness from touching a real game or the player's own setup:
   `run.py`). All four client-side signals are required, else the run ends at once with
   `[FAIL] <scenario>: refused: <why>` and `DONE <scenario> pass=0 fail=1 env=0 result=refused`:
   1. `GetCommandLineA()` contains `-insecure` (an insecure client can't join a VAC-secured server);
-     opt-out: the file `%APPDATA%\MollySDK\tests\allow_secure.txt` (run.py and the DLL both
-     check it). Only for a test account that is already VAC banned, which can't join VAC servers
-     anyway; signals 2-4 still apply.
   2. `server.dll` is loaded in cs2.exe (a listen server runs its server in the client process);
   3. `C_CSGameRules::m_bIsValveDS` and `m_bIsQueuedMatchmaking` are both false (missing schema offsets
      count as "Valve": fail closed);
@@ -99,6 +96,29 @@ What keeps the harness from touching a real game or the player's own setup:
   are queued through `Console::Queue`. `Finish` also clears the legit test key
   (`Aimbot::g_testKeyUntil = 0`), releases a diag probe still pressed, and `Start` / a map change
   clear the StepAlloc "ours" set.
+- **Pinned environment** (T52, `tests/Tests.hpp` `kPinned` / `ApplyPinned`): every run (`Start`, F6,
+  run.txt, run.py, the lifecycle loop) first sends the same server state, then its scenario's own setup
+  goes on top (a scenario overrides what it needs: `bot_stop 0` to walk a bot, damage scales, ...). Results no longer
+  depend on what an earlier run, the lifecycle loop or a main-menu game left behind (2026-12-07: bots
+  stopped walking / joining for the rest of a session after main-menu map loads). `pin=0` in a request
+  skips it. Names and defaults are CS2's own convar list (s2docs); "suite" marks a value that is not the
+  game's default but what the suite was written for:
+
+  | Pinned | Value |
+  |---|---|
+  | `game_type` / `game_mode` | `0` / `1`: classic competitive (the convars' defaults). They apply at the next map load, so every `map` the SDK sends (main-menu load `SendMap`, the script verb `map`, the rage spot's `de_nuke`, `move_env` and its way back) is `game_type 0; game_mode 1; map <name>` (`MapCmd`) |
+  | `sv_cheats`, `host_timescale` | `1`, `1` |
+  | movement | `sv_gravity 800`, `sv_jump_impulse 301.99338`, `sv_accelerate 5.5`, `sv_airaccelerate 12`, `sv_air_max_wishspeed 30`, `sv_friction 5.2`, `sv_stopspeed 80`, `sv_maxspeed 320`, `sv_maxvelocity 3500`, `sv_wateraccelerate 10`, `sv_waterfriction 1`, `sv_staminamax 80`, `sv_autobunnyhopping 0`, `sv_enablebunnyhopping 0` (defaults) |
+  | armor | `mp_free_armor 0` (default; an armored bot takes less per hit) |
+  | spawn immunity | `mp_respawn_immunitytime -1` (suite: negative = off; 0 is not off) |
+  | ammo, freeze time | `sv_infinite_ammo 1`, `mp_freezetime 0` (suite: every setup sets them) |
+  | rules | `mp_teammates_are_enemies 0`, `weapon_accuracy_nospread 0`, `mp_damage_scale_{ct,t}_{head,body} 1` (defaults) |
+  | bots, still and harmless | `bot_stop 1`, `bot_dont_shoot 1` (suite). `bot_quota` is not pinned, so bots an earlier run left can be on the map; with the defaults (0 / 0) they walked up and shot the player, and the damage slowed them (2026-12-08: `rage_pick stop_phys antiaim` failed `stop_phys` 145 of 215 u/s, `antiaim` jitter180 walked 61 vs 115, the player died). No scenario needs a bot to shoot it; the ones that need a walking bot set it themselves (`rage_moving`, the script verb `botmove on` in `cond.txt` / `rage_targets.txt` / `truth.txt`, `env` `bot_move`: `bot_ignore_players 1; bot_stop 0`; the mimic target: `bot_stop 0; bot_mimic 1`). Kicking leftover bots in the pin instead was not chosen: it would change `bot_quota` and make every bot scenario wait for a bot to join again |
+  | bots, defaults | `bot_freeze 0`, `bot_zombie 0`, `bot_ignore_players 0`, `bot_ignore_enemies 0`, `bot_crouch 0`, `bot_strafe 0`, `bot_walk 0`, `bot_flipout 0`, `bot_mimic 0`, `bot_mimic_yaw_offset 180`, `bot_join_after_player 1`, `bot_join_team any` (defaults), and the command `bot_all_weapons` (undoes `bot_knives_only`). `bot_quota` is left alone: scenarios kick / add their own bots |
+
+  Not pinned: warmup (`mp_warmup_pausetimer` / `mp_warmup_start` would restart a round mid-run; the
+  setups that need endless warmup set it), `mp_respawn_on_death_*`, team balance. The `env` scenario
+  reads the pin back (below).
 - **Server cvars left on purpose** (T44 C4): `PushRageSetup` (the rage scenarios and the script
   `setup` verb) sets `sv_cheats 1`, endless warmup (`mp_warmup_pausetimer 1`), `sv_infinite_ammo`,
   `bot_stop`, `bot_dont_shoot`, `mp_respawn_on_death_*`, spawn immunity off. The damage scales and
@@ -116,6 +136,7 @@ python tests/run.py diag                                   # 3 probes a case, de
 python tests/run.py rage_pick rage_safe aa_server          # raw-trace hidden checks, scan counts, lag ENV / +2
 python tests/run.py scripts/rage_aa_lag.txt scripts/aw_acc.txt scripts/cond.txt
 python tests/run.py bhop_long move_env esp_align vis_cost perf legit life_probe
+python tests/run.py env                                    # T52: the pinned environment read back (tick rate, gravity, bots join / walk)
 python tests/run.py --reinject scripts/chams_leak.txt      # load: fresh injection; cap: exactly 64
 python tests/run.py scripts/chams_leak.txt                 # again WITHOUT reinject: load must FAIL (not fresh)
 python tests/lifecycle.py loops=2
@@ -174,6 +195,39 @@ Load greyed), eject from the main menu during an `aa_server` run (`net_fakelag 0
   no game ticks, eject), in memory only: `autoload.json` on disk is never touched. Nothing
   is read from the player's config during a run; a new config field is covered without
   any change here.
+
+### Online log (`[olog]` lines in `log.txt`, `features/OnlineLog.hpp`)
+
+For real (remote) HvH servers, where the tests can't run: with **Misc > Debug > Online log** on
+(config key `online_log`, default on, saved in profiles) `%APPDATA%\MollySDK\log.txt` gets, at
+a few reads per tick (game thread, through the non-blocking log):
+
+| Line | When | Example |
+|---|---|---|
+| header | every map entry | `[olog] header: map de_mirage \| server remote \| -insecure yes \| sv_subtick_movement_view_angles 1 \| sv_maxunlag n/a \| tickrate 64 \| sv_airaccelerate 12.0 \| mp_teammates_are_enemies 1 \| ping 48 ms \| choke n/a \| build Dec  8 2026 14:02:11` |
+| shot | every ragebot press | `[olog] shot#12 -> enemy (3) ssg08 \| aim Head (head) multipoint \| first chest MISMATCH \| dmg n/a hc 71% \| visible \| enemy pitch 89 down, yaw 178 back, 0 u/s ground \| me 2 u/s ping 48 \| tick 51230` |
+| outcome | hit / miss / no fire | `[olog] shot#12 -> hit ~head 98 (5 ticks)`, `[olog] shot#13 -> miss (resolver) exact seed said hit \| enemy yaw moved 3 deg since the press \| spread+inacc 0.0031` |
+| summary | every 30 s with shots | `[olog] summary 30s: shots 14 hits 6 (head 4 = 67% of hits) misses 8 nofire 0 unknown 0 \| misses: spread 2 resolver 6 \| pose shots/hits: facing 3/2 hs 2, side 1/1 hs 0, back 10/3 hs 2 \| pitch: level 4/3 hs 2, down 10/3 hs 2, up 0/0 hs 0` |
+| cam | anti-aim on: the camera was put back from sent angles, a frame was drawn with a fake, or the camera pitch sat on the anti-aim pitch for 32 ticks (at most one line per 0.5 s) | `[olog] cam: camera put back from sent angles +3 (mid-command +2, mouse-delta +1) \| frames drawn with a fake +0 \| Present saw a fake +4 \| camera 12.3 87.0, sent 89.0 -93.0` |
+| bhop | bhop held, per 10 hops | `[olog] bhop 10 hops: no ground tick 8, 1 ground tick 2, 2+ 0 \| speed in -> out avg 402 -> 399 (-0.7%), worst -4.1% \| strafer subtick, sv_subtick_movement_view_angles 1` |
+
+- `first`: the hit group the eye -> point line enters first on the client capsules
+  (`Ragebot::FirstCapsule`); `MISMATCH` = an aimed head that the line meets the body before.
+- Hit = the server's hit counter (`m_totalHitsOnServer`) went up: the server's verdict, paired with
+  the newest fired shot (as `ShotLog`). The damage is the target's health drop; the hit group is
+  **not** sent to the client, so it is inferred from that damage against the open-air prediction per
+  group at the press (`~head`; `?` without a drop, autowall off, or a kill with too little health
+  left). Counter stuck at 255: health drops of the shot's target instead.
+- Miss = no hit within 16 ticks + the ping in ticks. Reasons (client side only, first match): `wall`,
+  `target gone`, `lagcomp/moved`, `recoil` (centre line off every capsule), `spread` (centre line on
+  a capsule, weapon spread, sampled hit chance), `resolver` (centre line on a capsule and no spread,
+  or the exact seed said hit: the server's hitboxes were elsewhere), `unknown`.
+- Choke is not read (n/a); `sv_maxunlag` only when client.dll registers it.
+
+Checked by `scripts/shotlog.txt`: `olog_shots` / `olog_hits` / `olog_misses` / `olog_nofire` /
+`olog_unknown` (this case's lines), `olog_headers`, `olog_on`, and `olog_shot_err` /
+`olog_hit_err` / `olog_miss_err` / `olog_nofire_err` = |online log - shot log| (presses, hits,
+misses, nofire), expected 0.
 
 ## Overlay
 
@@ -245,6 +299,7 @@ step); other scenarios get the step / progress / checks part only. Drawing is in
 | `steps` | ~2 s | Six key steps put into 8 live commands with the game's spare step objects hidden: all added (new objects from `engine/StepAlloc.hpp`), the server's step check passes, no object lost or doubled; then taken out again. `fresh`: W held with no step object of the game's usable, the vtable checked by RTTI: walks (below) |
 | `diag` | ~30 s | The failure diagnostics label known causes right: a probe press (attack for one tick) right after a weapon switch -> `deploy`, at an empty clip -> `reload`, in a freeze time -> `freeze`, with no step objects -> labelled (below, "Why a check failed") |
 | `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot); checks the origin is read (finite, not 0) and all 32 traces came back (0-4000 units) |
+| `env` | ~15 s | The pinned environment read back (T52, `tests/ScenariosEnv.hpp`; below) |
 | `cmd` | < 1 s | Sends one console line: `cmd c=sv_cheats+1` (`+` = space); checks it went out. With no `c=` (a full-suite run) it sends a harmless `echo` line, so it passes instead of failing on usage |
 
 ### `rage`
@@ -569,8 +624,9 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
   each one: the state in which held keys did nothing; the objects the SDK makes,
   `engine/StepAlloc.hpp`, still count, so the steps go out; `antiaim` / `stop_phys` print the
   key-step counts when they did not walk), `dbg.no_alloc 0|1` (never make new step objects:
-  with `dbg.no_spares` the shortage as it was before the allocator). Back to the
-  defaults when the run ends.
+  with `dbg.no_spares` the shortage as it was before the allocator), `dbg.rage_anygroup 0|1`
+  (the ragebot's old rule: a head point / head spread ray counts when it meets any capsule first,
+  T53). Back to the defaults when the run ends.
 - `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
   at once, with or without a run. Without a run it changes the player's own config (it
   stays, but no run reads it: the next run starts from the defaults, so set a run's settings
@@ -913,11 +969,13 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `rage_jump.txt` | shot-tick model error standing / running / jumping; AK / Deagle / AWP jumping: no air shot, no press on takeoff / landing (held: `tick_held`); scoped SSG jumping / bhop / hc 0: air shots in the apex window, predicted and real speed under 0.34 x max; slow walk; BetterPoint fallback at 1500 | model error 0 (8e-8 jumping); AK / Deagle / AWP 0 presses in 20 s, ~50 takeoff / landing holds |
 | `rage_runshoot.txt` | running / strafing / walking AK (Quick, Full) and Deagle: every press judged and every shot under 0.34 x max, binomial floors | |
 | `rage_targets.txt` | standing / crouching / walking bot (bots can't jump from the console) | |
+| `rage_aa_target.txt` | the ragebot vs anti-aim poses (T53), head only, multipoint off / on, 800 / 1500: (a) facing us pitch 0, (b) backward + pitch down, (c) backward, (d) facing us pitch down, (e) jitter around backward + down. Pose: the bot mimics us with our anti-aim on, then `mimic off` and our anti-aim off before any shot (a mimicking bot faces us on our press ticks); each case checks the pose at the presses (`press_pitch_*`, `press_yaw_rel_*`). Per case an AA line: head / body hits, `body_first` (by group), `aw_body_first`, `group_rejects`. Params `wpn` (deagle / ssg08), `ns` (1 nospread, 0 spread + hit chance `hc`), `shots`; `cfg.dbg.rage_anygroup=1` runs the old rule | not yet measured (see below) |
 | `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (no fewer than 8 segments on a tick the step pool did not cap, >= 1.5 on average, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
 | `chams.txt` | chams: hook verified and materials made; an enemy bot in front drawn with our material (no team / XQZ draws); a team mate in view not drawn with `chams_team` 0, drawn with 1; flat / shaded / glow each draw; the bot behind the thin wall (`bot_visible` 0) drawn by the XQZ pass; still drawn after `bot_kill` + respawn; nothing drawn when off | ~30 entries a frame per bot (9,400-9,600 in 1 s), the same through the wall |
 | `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
 | `chams_mats.txt` | chams materials: all 9 styles available and each draws the enemy bot; Flat paints the set colour; Pulse / Rainbow / Rim colour changes every frame when animated, stands still at speed 0 (pulse the primary colour, rainbow grey at saturation 0 + brightness 0.5, rim = the rim colour); a new speed / scale / rim width remakes the layer materials and they still draw; a remake still loading (test hook) replaces the drawn pair only once loaded, one pending per material; Galaxy's three passes through the wall (XQZ); nothing drawn when off | ~300 colour changes a second animated |
 | `chams_overlay.txt` | chams textures and overlays: texture check verified, all 9 styles and 6 overlays available with every texture loaded; chams off + each overlay: the model's own material, then the overlay; each overlay over each style; pulse / rainbow overlay colour changes every frame, steady at speed 0, glow = colour x intensity; a new overlay speed remakes the galaxy / energy overlay materials; overlay through walls (chams off) draws the bot behind the thin wall; overlay off = no overlay draws; test hook: a missing texture found and never drawn (the style still draws), with a fallback the fallback draws; a missing `g_tMask2` takes only its own material away; Flat unavailable (test hook): the overlay still draws | 390 checks pass in ~75 s |
+| `shotlog.txt` | online log (`[olog]` lines): per case its shot / hit / miss / no-fire lines equal the shot log's presses / hits / misses / nofire (`olog_*_err == 0`), a header was written; (a) AK at a standing bot, (b) Deagle at a bot looking backward + pitch down | not yet run |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
 
@@ -934,6 +992,25 @@ python tests/run.py --eject && python tests/run.py scripts/chams.txt   # unload 
 
 Measured 2026-12-05: both runs pass, `unload: all hooks returned` with chams drawing, `unloaded.txt`
 `result=ok`, the game keeps running.
+
+Anti-aim target metrics (`rage_aa_target.txt`, T53): `bot_pitch` / `bot_yaw_rel` (now: the bot's
+eye pitch, + = down, and how far its eye yaw is off the bot -> us line, 0 facing us, 180 its back to
+us), `bot_pitch_min` / `_max`, `bot_yaw_rel_min` / `_max` (over the case's sampled ticks, from `mark`),
+`press_pitch_min` / `_max`, `press_yaw_rel_min` / `_max` (at the presses), `head_presses` (presses
+aimed at the head), `body_first` (of those, the ones whose eye -> point line enters another hit group
+first on the client capsules of the press tick: the bullet registers that group), `aw_first_n` /
+`aw_body_first` (the same by the engine's own trace: `Autowall::Damage`'s hitgroup of the first
+target record, open-air head presses), `body_hits` (hits - head - killed), `group_rejects`
+(`Ragebot::g_groupRejects`: head points the ragebot dropped because their line meets another group
+first). The case's AA line: `head H/N  body B  killed K  body_first F/P (head .. chest .. neck ..)
+aw_body_first ..  group_rejects ..  pose pitch lo..hi yaw_rel lo..hi`.
+
+Ragebot rule behind it (`features/Ragebot.hpp`, "the aimed hit group"): a head point counts only when
+the line to it meets the head capsule first (`GroupOk`; a wallbang head point only when the engine's
+hitgroup is the head), and the hit chance / exact seed of a head point count only the spread rays
+whose first capsule is the head (`HitChanceWith` / `SeedHits`, `aimGroup`). Body points take any
+group, with the damage of the group met first. `dbg.rage_anygroup 1` (test switch) restores the old
+rule (any capsule) for a baseline in the same build.
 
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument
@@ -999,6 +1076,25 @@ plan ran to the tick's end (`g_sEnd` 1) at >= 50 u/s, with the plan's own `g_sW`
 `g_strafeSegs`. Above 1.03 means the server used other inputs than the strafer read. Knife, W + jump, bhop,
 bursts as `bhop_long`; `modes=dir,sub`, `steps=8`, `ticks=300` per mode, `avg` / `p10` / `max` limits.
 
+### `env` (the pinned environment, T52)
+
+A self-check to run first in a session (`python tests/run.py env`; `lifecycle.py` runs it at its end).
+The pin (above, "Pinned environment") is sent by `Start` like for every run; the SDK has no convar
+reader, so the values are read back through what they do. A mismatch is `[ENV]` with what looks wrong,
+never a PASS and never a project FAIL (run.py exit code 5):
+
+| Check | Reads | Range (provisional) |
+|---|---|---|
+| `timescale` | game ticks per wall-clock second over 2 s (`host_timescale 1`, the game not starved) | 54..74 |
+| `gravity` | one jump in place: the median vertical-speed change per air tick x 64 (`sv_gravity 800`) | 760..840 u/s^2 |
+| `jump` | the first air tick's vertical speed (`sv_jump_impulse 301.99`, less up to a tick of gravity) | 270..310 |
+| `bot_join` | an enemy bot is there, or joins within 10 s of `bot_add_ct` / `bot_add_t` (every 2 s) | |
+| `bot_move` | told to walk (`bot_ignore_players 1; bot_stop 0`, as `botmove on`) the bot reaches 80 u/s within 8 s; else `[ENV] ... BOTS FROZEN` | >= 80 u/s |
+
+`game_type` / `game_mode` themselves are not read back (no reader; they show through `bot_join` /
+`bot_move`). The run's cleanup sets `bot_ignore_players 0` (it is set at the start so a bot does not
+shoot the player during the jump).
+
 ### `move_env`
 
 On `sdk_testmap_draft` (`tools/testmap/v2`, MovementStrip; loaded when another map is on, `map=` for
@@ -1019,6 +1115,19 @@ reaching a goal is the station's problem: `[ENV]`, that station's checks skipped
 10 s after `map` (still ticking on the old one: not built / installed) ends the run as ENV, not a FAIL
 after 90 s (T44 D2). At the end the map the run started on (or `de_nuke`) is loaded again, which puts the
 bots and the freeze time back as the game mode has them (T44 C2).
+
+`aa_water` (T52, its own check per set `aa` / `all`, reported with the `pool` station): a direct check
+that anti-aim is OFF in water (`AntiAim::LocalCanAA`, `m_flWaterLevel > 0`). For every finished tick
+(`FixChecks` keeps the last command and that tick's camera, water level and `aa_enabled`:
+`Tests::g_lastSent`) in water with anti-aim on, the command's sent pitch / yaw must equal the camera's
+within 0.5 deg (anti-aim here sends pitch 89 / yaw +180). Fewer than 16 such ticks (the pool not reached)
+is `[ENV]`; `m_flWaterLevel` unresolved is a FAIL (anti-aim would have no water check at all).
+"In water" is per tick: wet on any CreateMove call of it. At the waterline the client's re-prediction
+flips the level within one tick (2026-12-08: 0.008 / 0.016 on the first call, 0.000 on the last, 1-2
+ticks of ~160 per pool run), and the sent command is the last call's: anti-aim faked those ticks (a
+real 1-tick leak at feet depth). `LocalCanAA` now keeps the whole tick off once a call saw water
+(`AntiAim::g_waterTick`). A faked tick is listed (`aa_water: faked tick ...`) with the level of its
+calls (first / last / min / max).
 
 ### `esp_align`
 
@@ -1308,6 +1417,12 @@ reinject stops the loop at once with exit code 3 and the summary so far (T44 D4:
 not test a fresh injection). "The game left the map" fails when `state.txt` has no state for this pid
 (T44 B10: unknown is not proof). Loop 0 (a probe before the
 first eject) is printed only. Exit code: 0 pass, 1 a check failed, 2 no CS2 / bad usage, 3 crash.
+
+Game mode (T52): every map the loop loads goes through the DLL (`life_map.txt`'s `map`, the reconnect's
+main-menu load), which sends `game_type 0; game_mode 1` in front of `map`, and every probe run applies
+the pinned environment first. After the loops `run.py env` puts the pinned values back and reads them back;
+its exit code must be 0: an `[ENV]` there (exit 5, e.g. bots frozen) fails the lifecycle, since that is
+the state the loop left (2026-12-07: bots stopped walking / joining after this loop).
 
 | Check | Limit | Why |
 |---|---|---|

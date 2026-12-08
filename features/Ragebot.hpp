@@ -672,6 +672,63 @@ namespace Ragebot {
         return d.Dot(d);
     }
 
+    // Where the ray o + d * t (d unit length) enters the capsule a..b of radius r: t >= 0, or
+    // -1 when it misses (or starts inside). Cylinder part, then the end sphere on that side
+    // (Quilez's capsule intersection); a ray along the axis tests both spheres.
+    inline float CapsuleEnter(const Vector3& o, const Vector3& d, const Vector3& a, const Vector3& b, float r) {
+        Vector3 ba = b - a, oa = o - a;
+        float baba = ba.Dot(ba), bard = ba.Dot(d), baoa = ba.Dot(oa), rdoa = d.Dot(oa), oaoa = oa.Dot(oa);
+        auto sphere = [&](const Vector3& c) {
+            Vector3 oc = o - c;
+            float bb = oc.Dot(d), cc = oc.Dot(oc) - r * r, h = bb * bb - cc;
+            if (h < 0.f || cc < 0.f) return -1.f;   // misses, or the origin is inside
+            float t = -bb - sqrtf(h);
+            return t >= 0.f ? t : -1.f;
+        };
+        float k2 = baba - bard * bard;
+        if (baba < 1e-6f || fabsf(k2) < 1e-6f) {
+            float ta = sphere(a), tb = sphere(b);
+            if (ta < 0.f) return tb;
+            if (tb < 0.f) return ta;
+            return ta < tb ? ta : tb;
+        }
+        float k1 = baba * rdoa - baoa * bard;
+        float k0 = baba * oaoa - baoa * baoa - r * r * baba;
+        float h = k1 * k1 - k2 * k0;
+        if (h < 0.f) return -1.f;
+        float t = (-k1 - sqrtf(h)) / k2;
+        float y = baoa + t * bard;
+        if (y > 0.f && y < baba) return t >= 0.f ? t : -1.f;
+        return sphere(y <= 0.f ? a : b);
+    }
+
+    // The capsule (index into caps) the ray o + d * t (d unit) enters first within maxT, -1
+    // none. tOut: its entry distance. Bullets stop on the first hitbox they meet, so this is
+    // the hit group a shot along the ray registers (with the client's capsules).
+    inline int FirstCapsule(const Vector3& o, const Vector3& d, float maxT, const Skeleton::Capsule* caps, int n,
+                            float* tOut = nullptr) {
+        int best = -1; float bt = maxT;
+        for (int i = 0; i < n; ++i) {
+            if (!(caps[i].radius > 0.f)) continue;
+            float t = CapsuleEnter(o, d, caps[i].a, caps[i].b, caps[i].radius);
+            if (t >= 0.f && t <= bt) { bt = t; best = i; }
+        }
+        if (tOut) *tOut = bt;
+        return best;
+    }
+
+    // ---- the aimed hit group (T53) ----
+    // A bullet stops on the first hitbox it meets. A target looking backward and down tucks
+    // its head behind its back / neck: the line to the head centre (or a spread ray around it)
+    // meets the back first, and a "head" shot hits the body. So a head point counts only when
+    // the line to it meets the head first (GroupOk), and its hit chance / exact seed count only
+    // the rays that do (HitChanceWith / SeedHits, aimGroup). Body points: any group is a hit;
+    // their damage is the group the line meets first.
+    inline bool g_dbgAnyGroup = false;          // tests (dbg.rage_anygroup 1): the old rule, any capsule counts
+    inline int  g_hcGroup     = 0;              // the decided point's group to meet first (1 head, 0 any)
+    inline volatile LONG g_groupRejects = 0;    // head points dropped: their line meets another group first
+    inline int AimGroup(int hitbox) { return hitbox == HbHead ? 1 : 0; }
+
     // Spread shaping of one random radius (revolver / Negev, see above).
     inline float ShapeR(float r, int def, int mode, float recoil) {
         if (def == 64 && mode == 1) return 1.f - r * r;
@@ -712,8 +769,12 @@ namespace Ragebot {
 
     // The simulation of HitChanceOk for a given spread and inaccuracy (0..1): true when at
     // least `want` % of the samples hit the target's capsules; sets g_hc.
+    // aimGroup > 0 (the head, 1): a sample counts only when the first capsule it meets is of
+    // that group: a bullet stops on the first hitbox, so one that meets the back before the
+    // head is not a head hit (T53: backward / pitch-down targets hide the head behind the
+    // back). 0: any capsule (a body point: any hit is one). g_dbgAnyGroup: always any.
     inline bool HitChanceWith(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles,
-                              float spread, float inacc, float want, bool full) {
+                              float spread, float inacc, float want, bool full, int aimGroup) {
         PROFILE_ZONE_PER("rage hc", "game", DecideZone());
         if (!g_hcTableReady) BuildHcTable();
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
@@ -776,23 +837,34 @@ namespace Ragebot {
             for (int j = 0; j < nk; ++j) if (Hit2D(c2[j], x, y)) return true;
             return false;
         };
+        // the kept capsules in their own array, for the first-capsule test (3D, exact)
+        Skeleton::Capsule kc[Skeleton::kMaxBoxes];
+        bool group = aimGroup > 0 && !g_dbgAnyGroup;
+        if (group) for (int j = 0; j < nk; ++j) kc[j] = caps[keep[j]];
+        auto firstIs = [&](float x, float y) {
+            Vector3 dir = (fwd + right * x + up * y).Normalized();
+            int f = FirstCapsule(eye, dir, range, kc, nk);
+            return f >= 0 && kc[f].group == aimGroup;
+        };
         InterlockedIncrement(flat ? &g_hc2d : &g_hc3d);
         bool verify = g_hcVerify && flat;
-        int hits = 0, tested = 0, hits3 = 0;
+        int hits = 0, tested = 0, hits3 = 0, hits2 = 0;   // hits2: any capsule, the 2D / 3D check's count
         for (int k = 0; k < kHcSamples; ++k) {
             ++tested;
             const HcSample& s = g_hcTable[k];
             float r1 = ShapeR(s.r1, def, mode, recoil) * inacc;
             float r2 = ShapeR(s.r2, def, mode, recoil) * spread;
             float x = s.c1 * r1 + s.c2 * r2, y = s.s1 * r1 + s.s2 * r2;
-            if (flat ? hit2d(x, y) : hit3d(x, y)) ++hits;
-            if (verify) { if (hit3d(x, y)) ++hits3; continue; }   // every sample, both ways
+            bool any = flat ? hit2d(x, y) : hit3d(x, y);
+            if (any) ++hits2;
+            if (any && (!group || firstIs(x, y))) ++hits;
+            if (verify) { if (hit3d(x, y)) ++hits3; continue; }   // every sample, both ways (any capsule)
             if (full) continue;
             if (hits >= need) break;                          // enough already
             if (hits + (kHcSamples - 1 - k) < need) break;    // can't get there any more
         }
         if (verify) {
-            float d = fabsf((float)(hits - hits3)) * 100.f / (float)kHcSamples;
+            float d = fabsf((float)(hits2 - hits3)) * 100.f / (float)kHcSamples;
             if (d > g_hcEqMax) g_hcEqMax = d;
             InterlockedIncrement(&g_hcEqN);
         }
@@ -805,7 +877,9 @@ namespace Ragebot {
     // `eye` hit the target's hitbox capsules. True (fail open, logged once) when the
     // getters are unavailable; 0 % in the config = off. full = test every sample (no early
     // out) so g_hc is the exact percentage: the shot log uses that.
-    inline bool HitChanceOk(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles, bool full = false) {
+    // aimGroup: as HitChanceWith (0 = any capsule: the shot log's "does it hit" number).
+    inline bool HitChanceOk(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles, bool full = false,
+                            int aimGroup = 0) {
         float want = full ? 100.f : g_cfg.rage_hitchance;
         if (!(want > 0.f)) { g_hc = -1; return true; }
         uintptr_t fSpread = 0, fInacc = 0;
@@ -822,15 +896,16 @@ namespace Ragebot {
         if (inacc > 1.f) inacc = 1.f;   // FX_FireBullets: min(inaccuracy, 1)
         if (g_acc.ok && g_acc.weapon == weapon) inacc = g_acc.pred;   // the shot tick's, not the last tick's
         g_hcSpread = spread; g_hcInacc = inacc;
-        return HitChanceWith(weapon, target, eye, angles, spread, inacc, want, full);
+        return HitChanceWith(weapon, target, eye, angles, spread, inacc, want, full, aimGroup);
     }
 
     // ---- exact seed (engine/Seed.hpp) ----
     // Does the bullet of a press on `tick` with sent angles `sent` (the seed's input), which
     // leaves along sent + punch, hit one of the target's hitbox capsules? Spread and
     // inaccuracy as the shot will have them (0 / 0 = no spread). seedOut: the seed.
+    // aimGroup > 0: only when the first capsule it meets is of that group (HitChanceWith).
     inline bool SeedHits(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& sent, const Vector3& punch,
-                         int tick, float spread, float inacc, int32_t* seedOut = nullptr) {
+                         int tick, float spread, float inacc, int32_t* seedOut = nullptr, int aimGroup = 0) {
         int32_t seed = Seed::Compute(sent.x, sent.y, tick);
         if (seedOut) *seedOut = seed;
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
@@ -840,6 +915,10 @@ namespace Ragebot {
         float recoil = weapon && m_flRecoilIndex ? Read<float>(weapon + m_flRecoilIndex) : 99.f;
         int def = weapon ? GetWeaponDefIndex(weapon) : -1;
         Vector3 dir = Seed::Direction(sent + punch, Seed::Draw(seed), inacc, spread, def, mode, recoil);
+        if (aimGroup > 0 && !g_dbgAnyGroup) {
+            int f = FirstCapsule(eye, dir.Normalized(), 8192.f, caps, n);
+            return f >= 0 && caps[f].group == aimGroup;
+        }
         Vector3 end = eye + dir * 8192.f;
         for (int i = 0; i < n; ++i)
             if (caps[i].radius > 0.f && SegSegDist2(eye, end, caps[i].a, caps[i].b) <= caps[i].radius * caps[i].radius)
@@ -864,7 +943,7 @@ namespace Ragebot {
         if (inacc > 1.f) inacc = 1.f;
         if (g_acc.ok && g_acc.weapon == weapon) inacc = g_acc.pred;
         g_hcSpread = spread; g_hcInacc = inacc;
-        if (SeedHits(weapon, target, eye, sent, punch, tick, spread, inacc, &g_seedLast)) {
+        if (SeedHits(weapon, target, eye, sent, punch, tick, spread, inacc, &g_seedLast, g_hcGroup)) {
             g_hc = 100;
             InterlockedIncrement(&g_seedHits);
             return 1;
@@ -873,7 +952,7 @@ namespace Ragebot {
         int wait = g_cfg.rage_seedwait;
         if (wait > 0) {
             bool ahead = false;
-            for (int k = 1; k <= wait && !ahead; ++k) ahead = SeedHits(weapon, target, eye, sent, punch, tick + k, spread, inacc);
+            for (int k = 1; k <= wait && !ahead; ++k) ahead = SeedHits(weapon, target, eye, sent, punch, tick + k, spread, inacc, nullptr, g_hcGroup);
             if (!ahead) { InterlockedIncrement(&g_seedFallback); return -1; }
         }
         InterlockedIncrement(&g_seedHeld);
@@ -1094,8 +1173,8 @@ namespace Ragebot {
         if (still > 1.f) still = 1.f;
         // the debug / shot-log values stay those of the real check
         int hcSave = g_hc; float spSave = g_hcSpread, inSave = g_hcInacc;
-        bool nowOk = !hcFailed && HitChanceWith(weapon, target, eye, bullet, spread, inacc, want, false);
-        bool stillOk = !nowOk && HitChanceWith(weapon, target, eye, bullet, spread, still, want, false);
+        bool nowOk = !hcFailed && HitChanceWith(weapon, target, eye, bullet, spread, inacc, want, false, g_hcGroup);
+        bool stillOk = !nowOk && HitChanceWith(weapon, target, eye, bullet, spread, still, want, false, g_hcGroup);
         g_hc = hcSave; g_hcSpread = spSave; g_hcInacc = inSave;
         return stillOk || (orNow && nowOk);
     }
@@ -1751,7 +1830,7 @@ namespace Ragebot {
         float inacc = n.stand + n.jump;   // turning / leftover penalty left out: optimistic on purpose
         if (inacc > 1.f) inacc = 1.f;     // FX_FireBullets: min(inaccuracy, 1)
         int hcSave = g_hc; float spSave = g_hcSpread, inSave = g_hcInacc;
-        bool ok = HitChanceWith(weapon, target, eye, bullet, apexSpread, inacc, want, false);
+        bool ok = HitChanceWith(weapon, target, eye, bullet, apexSpread, inacc, want, false, g_hcGroup);
         g_hc = hcSave; g_hcSpread = spSave; g_hcInacc = inSave;
         return ok;
     }
@@ -1876,6 +1955,28 @@ namespace Ragebot {
         return Visibility::PointVisible(local, eye, p.pos, pawn);
     }
 
+    // A point the line reaches (visible, or a wall shot's target record): does the line meet
+    // the right hit group first? The visibility trace only says it stops on the target pawn,
+    // anywhere on it. hitGroup: the group a bullet along it registers (the client capsules of
+    // this tick, as the hit chance; the point's own when the line meets none). A head point
+    // whose line meets another group first is no head shot: false (counted in g_groupRejects).
+    inline bool GroupOk(uintptr_t pawn, const Vector3& eye, const Point& p, int& hitGroup) {
+        hitGroup = p.group;
+        if (g_dbgAnyGroup) return true;
+        Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+        int n = Skeleton::HitboxPointsAt(pawn, g_tick, caps, Skeleton::kMaxBoxes);
+        Vector3 d = p.pos - eye;
+        float len = d.Length();
+        if (n <= 0 || !(len > 1.f)) return true;
+        int f = FirstCapsule(eye, d * (1.f / len), len + 1.f, caps, n);
+        if (f >= 0) hitGroup = caps[f].group;
+        if (AimGroup(p.hitbox) > 0 && hitGroup != p.group) {
+            InterlockedIncrement(&g_groupRejects);
+            return false;
+        }
+        return true;
+    }
+
     // Damage a shot must predict: the minimum damage, or what the target has left (so a
     // low target can be finished).
     inline float NeedDamage(uintptr_t pawn) {
@@ -1886,10 +1987,11 @@ namespace Ragebot {
     }
 
     // A visible point: enough damage? Always yes without autowall (visible-only, as before).
-    inline bool VisibleDamageOk(uintptr_t pawn, const Vector3& eye, const Point& p, float& dmg) {
+    // hitGroup: the group the line meets first (GroupOk), -1 = the point's own.
+    inline bool VisibleDamageOk(uintptr_t pawn, const Vector3& eye, const Point& p, float& dmg, int hitGroup = -1) {
         dmg = -1.f;
         if (!g_awTick) return true;
-        dmg = Autowall::OpenDamage(eye, p.pos, pawn, p.group);
+        dmg = Autowall::OpenDamage(eye, p.pos, pawn, hitGroup > 0 ? hitGroup : p.group);
         return dmg >= NeedDamage(pawn);
     }
 
@@ -2031,6 +2133,11 @@ namespace Ragebot {
         ++g_awCalls;
         dmg = Autowall::Damage(eye, p.pos, pawn, hg, walls);
         if (!Autowall::Ok()) g_awTick = false;   // faulted and switched itself off: visible-only from here
+        // a head point whose bullet registers another group (the engine's hitgroup): no head shot
+        if (dmg > 0.f && AimGroup(p.hitbox) > 0 && hg != p.group && hg != 0 && !g_dbgAnyGroup) {
+            InterlockedIncrement(&g_groupRejects);
+            return false;
+        }
         return dmg > 0.f && dmg >= NeedDamage(pawn);
     }
 
@@ -2070,7 +2177,9 @@ namespace Ragebot {
                 }
                 if (vis) {
                     float dmg = -1.f;
-                    if (!VisibleDamageOk(cd.pawn, eye, p, dmg)) continue;
+                    int hg = p.group;
+                    if (!GroupOk(cd.pawn, eye, p, hg)) continue;   // reaches the target, but not the aimed group first
+                    if (!VisibleDamageOk(cd.pawn, eye, p, dmg, hg)) continue;
                     r = { true, cd.slot, cd.pawn, p.pos, p.hitbox, p.index, false, dmg, 0 };
                     g_sticky = { cd.slot, cd.pawn, p.hitbox, p.index };
                     g_cur = {};   // next tick starts from the top again: better points come first
@@ -2113,8 +2222,9 @@ namespace Ragebot {
                     if (pts[k].hitbox != s.hitbox || pts[k].index != s.index) continue;
                     bool vis = TracePoint(local, eye, pts[k], s.pawn, traces);
                     if (!Trace::Ok()) return r;
-                    float dmg = -1.f; int walls = 0;
-                    if (vis && VisibleDamageOk(s.pawn, eye, pts[k], dmg)) {
+                    float dmg = -1.f; int walls = 0, hg = pts[k].group;
+                    if (vis && !GroupOk(s.pawn, eye, pts[k], hg)) break;   // the aimed group is not first any more
+                    if (vis && VisibleDamageOk(s.pawn, eye, pts[k], dmg, hg)) {
                         r = { true, s.slot, s.pawn, pts[k].pos, pts[k].hitbox, pts[k].index, false, dmg, 0 };
                         g_sticky = s;
                         return r;
@@ -2201,7 +2311,7 @@ namespace Ragebot {
             Vector3 a = Aimbot::CalcAngle(eye, pts[k].pos);
             if (rcs) { a.x -= punch.x; a.y -= punch.y; }
             if (!Aimbot::Clamp(a)) continue;
-            if (HitChanceWith(weapon, r.pawn, eye, a + punch, spread, inacc, want, true))
+            if (HitChanceWith(weapon, r.pawn, eye, a + punch, spread, inacc, want, true, AimGroup(pts[k].hitbox)))
                 c[nc++] = { k, g_hc, a };
         }
         // best first (n <= kFbEval)
@@ -2211,8 +2321,11 @@ namespace Ragebot {
             const Point& p = pts[c[i].k];
             if (!TracePoint(local, eye, p, r.pawn, traces)) continue;
             float dmg = -1.f;
-            if (!VisibleDamageOk(r.pawn, eye, p, dmg)) continue;
+            int hg = p.group;
+            if (!GroupOk(r.pawn, eye, p, hg)) continue;
+            if (!VisibleDamageOk(r.pawn, eye, p, dmg, hg)) continue;
             r.point = p.pos; r.hitbox = p.hitbox; r.index = p.index; r.dmg = dmg; r.wall = false; r.walls = 0;
+            g_hcGroup = AimGroup(r.hitbox);
             ang = c[i].ang; bullet = ang + punch;
             g_hc = c[i].hc;
             return true;
@@ -2353,6 +2466,7 @@ namespace Ragebot {
                 if (traces > g_maxTraces) g_maxTraces = traces;
                 bool found = false, rcs = false;
                 Vector3 ang{}, punch{};
+                g_hcGroup = AimGroup(r.hitbox);   // the hit chance of a head point counts head-first samples only
                 if (r.found) {
                     ang = Aimbot::CalcAngle(eye, r.point);
                     // recoil: the bullet goes along the sent angles + the punch at the shot's time
@@ -2411,7 +2525,7 @@ namespace Ragebot {
                             // exact seed of this tick's bullet (rage_seedhc), else the samples
                             int seedRes = (g_cfg.rage_seedhc && g_cfg.rage_hitchance > 0.f && !r.wall)
                                         ? SeedHitChance(weapon, r.pawn, eye, ang, punch, tick) : -1;
-                            bool hcOk = seedRes >= 0 ? seedRes == 1 : HitChanceOk(weapon, r.pawn, eye, bullet);
+                            bool hcOk = seedRes >= 0 ? seedRes == 1 : HitChanceOk(weapon, r.pawn, eye, bullet, false, g_hcGroup);
                             bool fallback = false;
                             if (!hcOk && seedRes < 0 && BetterPoint(local, weapon, eye, punch, rcs, r, ang, bullet)) {
                                 // another selected hitbox passes: aim there instead of holding
