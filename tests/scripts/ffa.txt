@@ -17,7 +17,7 @@ cmd mp_teammates_are_enemies 1
 wait 0.5
 expect ffa == 1
 case ffa_teammate the ragebot shoots a teammate bot with the team check on
-cmd bot_kick; bot_quota 0; bot_add_t
+cmd bot_kick; bot_quota_mode normal; bot_quota 0; bot_add_t
 wait 3
 set rage_team_check 1
 weapon ak47

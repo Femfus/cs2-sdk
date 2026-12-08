@@ -1040,7 +1040,7 @@ namespace Rage2 {
                 if (!Console::Ok()) return r.Failf("console commands unavailable");
                 if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first");
                 TestConfig(r);
-                r.Cmd("bot_kick; bot_quota 0");
+                r.Cmd("bot_kick; bot_quota_mode normal; bot_quota 0");
                 r.Cmd("sv_cheats 1; mp_ignore_round_win_conditions 1; mp_respawn_on_death_t 1; mp_respawn_on_death_ct 1; "
                       "mp_autoteambalance 0; mp_limitteams 0; bot_dont_shoot 1; mp_freezetime 0; net_fakelag 0; net_fakeloss 0");
                 // a warmup that runs out restarts the round and respawns us at the spawn's angles

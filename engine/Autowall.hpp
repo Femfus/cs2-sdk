@@ -435,7 +435,7 @@ namespace Autowall {
         float body = CvarScale(g_cvBody[ct]), head = CvarScale(g_cvHead[ct]);
         switch (hitgroup) {
             case 1:  dmg *= w.hsMult; dmg *= head; break;
-            case 2: case 4: case 5: case 8: dmg *= body; break;
+            case 2: case 4: case 5: case 8: dmg *= body; break;   // 8 neck: = the chest, measured (tests/scripts/rage_neck_dmg.txt)
             case 3:  dmg = (float)((double)dmg * 1.25) * body; break;
             case 6: case 7: dmg = (float)((double)dmg * 0.75) * body; break;
             default: break;   // generic / other: unscaled

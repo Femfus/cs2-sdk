@@ -1,0 +1,25 @@
+# The "bots N" step from a bad quota mode (T64): a competitive map load (game_mode 1) left
+# bot_quota_mode "competitive", where one bot_add_ct gave 2 enemy bots and the unposed second one
+# got shot (rage_settings / rage_safe / aw_acc / rage_aa_target failed, 2026-12-08). "bots N" sets
+# the quota mode to normal and the quota itself (Scenarios.hpp SetEnemyBots), so it must give
+# exactly N enemy bots and no team mate from there too.
+# Run: python tests/run.py scripts/bots.txt
+case comp1 bots 1 after bot_quota_mode competitive
+cmd bot_kick; bot_quota 0; bot_quota_mode competitive
+wait 3
+bots 1
+wait 4
+expect enemy_bots == 1
+expect mate_bots == 0
+case comp2 bots 2 after bot_quota_mode competitive
+cmd bot_kick; bot_quota 0; bot_quota_mode competitive
+wait 3
+bots 2
+wait 4
+expect enemy_bots == 2
+expect mate_bots == 0
+case kept bots 1 again: the count is right, kept, still 1 four seconds later
+bots 1
+wait 4
+expect enemy_bots == 1
+expect mate_bots == 0

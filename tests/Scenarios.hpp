@@ -68,6 +68,44 @@ namespace Tests {
         return nullptr;
     }
 
+    // Exactly n live enemy bots and no team mate bots, one call per tick of a step (T64).
+    // bot_add_* is not used: after a competitive map load (game_mode 1, the pin) the server's
+    // bot_quota_mode was "competitive" and one bot_add_ct gave 2 enemy bots; switched to normal
+    // in the same session, the next bot_add_ct still gave an enemy + a team mate (2026-12-08).
+    // So: quota mode normal, kick, then the quota itself with the bots joining the enemy team;
+    // a wrong count after 5 s is kicked and set again (3 tries). bot_join_team goes back to any.
+    // st: zero it before the first call. Returns 1 done, 0 wait, -1 failed (3 tries).
+    struct BotSet { ULONGLONG kickAt = 0, quotaAt = 0; int tries = 0; };
+    inline int SetEnemyBots(Run& r, int n, BotSet& st) {
+        if (!r.local) return 0;
+        ULONGLONG now = GetTickCount64();
+        int team = Read<uint8_t>(r.local + EO::m_iTeamNum);
+        if (!st.kickAt) {
+            if (++st.tries > 3) return -1;
+            r.Cmd("bot_quota_mode normal; bot_kick; bot_quota 0");
+            st.kickAt = now; st.quotaAt = 0;
+            return 0;
+        }
+        if (now - st.kickAt < 800) return 0;
+        if (!st.quotaAt) {
+            r.Cmd("bot_quota_mode normal; bot_join_team %s; bot_quota %d", team == 2 ? "ct" : "t", n);
+            st.quotaAt = now;
+            return 0;
+        }
+        int enemies = 0, mates = 0;
+        for (int i = 1; i <= 64; ++i) {
+            uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
+            if (!p || p == r.local || !IsAlive(p)) continue;
+            if (Read<uint8_t>(p + EO::m_iTeamNum) != team) ++enemies; else ++mates;
+        }
+        if (enemies == n && !mates && now - st.quotaAt >= 600) { r.Cmd("bot_join_team any"); return 1; }
+        if (now - st.quotaAt > 5000) {
+            r.Out("bots: %d enemy / %d team mate bot(s) 5 s after bot_quota %d: kicking again", enemies, mates, n);
+            st.kickAt = 0;
+        }
+        return 0;
+    }
+
     // The single enemy bot the scenario uses: slot + pawn, 0 if none alive.
     inline int EnemySlot(uintptr_t local, uintptr_t& pawn) {
         int team = local ? Read<uint8_t>(local + EO::m_iTeamNum) : 0;
@@ -157,7 +195,7 @@ namespace Tests {
         int        idxMode = -1;       // setpos_player index: 0 = entity slot, 1 = slot - 1
         int        placeTries = 0;
         int        gave = 0;
-        ULONGLONG  lastAdd = 0;
+        BotSet     bots;
         ULONGLONG  lastPlace = 0, stillSince = 0;
         Vector3    target{};
         int        logStart = 0;       // ShotLog index at the start of the case
@@ -250,7 +288,7 @@ namespace Tests {
                   r.Param("hc", "per-case"), timescale, AimPunch::Ok() ? "ok" : "OFF",
                   ShotLog::HitCounter(r.local) >= 0 ? "ok" : "OFF (health fallback)");
             // bots out first: the spot's line-of-sight check must not stop on one
-            r.Cmd("bot_kick; bot_quota 0");
+            r.Cmd("bot_kick; bot_quota_mode normal; bot_quota 0");
             r.Cmd("sv_cheats 1; engine_no_focus_sleep 0; mp_ignore_round_win_conditions 1; mp_respawn_on_death_t 1; "
                   "mp_respawn_on_death_ct 1; mp_autoteambalance 0; mp_limitteams 0; bot_dont_shoot 1; bot_stop 1; "
                   "sv_infinite_ammo 1; mp_freezetime 0");
@@ -313,27 +351,19 @@ namespace Tests {
                            st->spot.x, st->spot.y, st->spot.yaw, at, free, freeLow, need);
         }, 90000 });
 
-        // 2 bots: exactly one enemy bot
+        // 2 bots: exactly one enemy bot (SetEnemyBots)
         r.steps.push_back({ "bots", [st](Run& r) -> Res {
-            int team = Read<uint8_t>(r.local + EO::m_iTeamNum);
-            if (r.First()) {
-                r.Cmd("bot_kick; bot_quota 0");
-                return Wait;
-            }
-            if (r.StepMs() < 600) return Wait;
+            if (r.First()) st->bots = {};
+            int res = SetEnemyBots(r, 1, st->bots);
+            if (res < 0) return r.Failf("bots: not exactly 1 enemy bot after 3 tries");
+            if (!res) return Wait;
             uintptr_t pawn = 0;
             int slot = EnemySlot(r.local, pawn);
-            if (!slot) {
-                if (GetTickCount64() - st->lastAdd > 2000) {
-                    st->lastAdd = GetTickCount64();
-                    r.Cmd(team == 2 ? "bot_add_ct" : "bot_add_t");
-                }
-                return Wait;
-            }
+            if (!slot) return Wait;
             st->botSlot = slot;
             r.Out("enemy bot in slot %d", slot);
             return Next;
-        }, 10000 });
+        }, 20000 });
 
         // 3 weapon for the current case (SelectWeapon)
         r.steps.push_back({ "weapon", [st](Run& r) -> Res {
@@ -1846,7 +1876,8 @@ namespace Tests {
                     if (p && p != r.local && i != lineSlot && Read<uint8_t>(p + EO::m_iTeamNum) != team && IsAlive(p)) { side = i; sp = p; break; }
                 }
                 if (!side) {
-                    if (GetTickCount64() - ss->sideAdd > 2000) { ss->sideAdd = GetTickCount64(); r.Cmd(team == 2 ? "bot_add_ct" : "bot_add_t"); }
+                    // the quota, not bot_add (SetEnemyBots: bot_add gave an extra bot, T64)
+                    if (GetTickCount64() - ss->sideAdd > 2000) { ss->sideAdd = GetTickCount64(); r.Cmd("bot_quota_mode normal; bot_join_team %s; bot_quota 2", team == 2 ? "ct" : "t"); }
                     return Wait;
                 }
                 if (ss->sideSlot != side || ss->sidePos.IsZero()) {
@@ -2455,7 +2486,7 @@ namespace Tests {
                 if (!Console::Ok()) return r.Failf("console commands unavailable (see the [console] line at injection)");
                 if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first (offline)");
                 TestConfig(r);
-                r.Cmd("sv_cheats 1; bot_kick; bot_quota 0; mp_freezetime 0; sv_infinite_ammo 1; mp_respawn_on_death_t 1; mp_respawn_on_death_ct 1");
+                r.Cmd("sv_cheats 1; bot_kick; bot_quota_mode normal; bot_quota 0; mp_freezetime 0; sv_infinite_ammo 1; mp_respawn_on_death_t 1; mp_respawn_on_death_ct 1");
                 r.Cmd("mp_warmup_pausetimer 1; mp_warmup_start");
                 Diag::Reset();
                 return Wait;

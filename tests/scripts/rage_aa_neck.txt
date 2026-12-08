@@ -12,8 +12,6 @@
 # engine's trace), group_rejects (head / neck points dropped). Neck damage is body damage, so a
 # neck hit and a chest hit drop the same health: with body_first 0 the bullet's centre line
 # enters the neck first (and with ns=1 every bullet flies along it).
-# bot_quota 1 after "bots 1": here one bot_add_ct gave 2 enemy bots (2026-12-08); the second one
-# walked around between cases (bot_freeze 0) and was shot at instead (pose at the presses yaw_rel 94).
 # Baseline (old rule, any group): python tests/run.py cfg.dbg.rage_anygroup=1 scripts/rage_aa_neck.txt
 # Params: wpn (ssg08), ns (0 spread with hit chance $hc, 1 nospread), half (shots per half, 2
 # halves a case), wait (timeout of a half, s).
@@ -28,8 +26,6 @@ setup
 cmd weapon_accuracy_nospread $ns
 cleanup weapon_accuracy_nospread 0; bot_freeze 0
 bots 1
-cmd bot_quota 1
-wait 2
 weapon $wpn
 set rage_hitchance $hc
 

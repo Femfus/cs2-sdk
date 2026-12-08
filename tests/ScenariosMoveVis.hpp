@@ -1135,7 +1135,7 @@ namespace MoveVis {
             if (!s.revAt && r.StepMs() > 3000) {
                 s.revAt = GetTickCount64();
                 r.Out("revive: the dead bot did not respawn in 3 s: kicked and a new one added");
-                r.Cmd("bot_kick; %s", Read<uint8_t>(r.local + EO::m_iTeamNum) == 2 ? "bot_add_ct" : "bot_add_t");
+                r.Cmd("bot_kick; bot_quota_mode normal; %s", Read<uint8_t>(r.local + EO::m_iTeamNum) == 2 ? "bot_add_ct" : "bot_add_t");
             }
             return Wait;
         }, 12000 });

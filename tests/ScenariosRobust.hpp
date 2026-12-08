@@ -544,7 +544,7 @@ namespace Robust {
             if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first (offline with bots)");
             if (!Trace::Ok()) return r.Failf("engine trace unavailable (the spot check and the aimbot's visibility need it)");
             TestConfig(r);
-            r.Cmd("bot_kick; bot_quota 0");
+            r.Cmd("bot_kick; bot_quota_mode normal; bot_quota 0");
             r.Cmd("sv_cheats 1; mp_ignore_round_win_conditions 1; mp_respawn_on_death_t 1; mp_respawn_on_death_ct 1; "
                   "mp_autoteambalance 0; mp_limitteams 0; bot_dont_shoot 1; bot_stop 1; mp_freezetime 0");
             Vector3 o = GetAbsOrigin(r.local), eye = EyePos(r.local), low = o;

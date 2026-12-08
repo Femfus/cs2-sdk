@@ -733,8 +733,11 @@ namespace Ragebot {
     // the head first (rage_aa_neck.txt ctl: 10/10), so a neck point whose line meets the head
     // first is kept, as a head shot (head damage, more than the neck's). For the hit chance /
     // seed of a kept neck point a ray counts when the first capsule it meets is the neck, the
-    // head, or of a hitbox that is on (rage_hitboxes): neck damage is body damage
-    // (Autowall::Scale), so a spread ray into an enabled chest is worth what the neck is (FirstOk).
+    // head, or of a hitbox that is on (rage_hitboxes): neck damage is body damage, exactly the
+    // chest's (measured, rage_neck_dmg.txt: SSG 85 / 85, armored 72-73 / 72-73, AK 34-35 / 34-35,
+    // armored 27 / 27; Autowall::Scale group 8), so a spread ray into an enabled chest is worth
+    // what the neck is (FirstOk). The server's trace even registers a neck hit as hit group 2
+    // (chest); the gain of a clean neck line is the aim point, a centred one, not the damage.
     // Chest / stomach / pelvis / arms / legs stay "any group": a neighbouring body part does
     // the same or more damage (legs x0.75 behind a chest x1 only gains), and their damage is
     // already the group met first (VisibleDamageOk).
@@ -2171,8 +2174,14 @@ namespace Ragebot {
         ++g_awCalls;
         dmg = Autowall::Damage(eye, p.pos, pawn, hg, walls);
         if (!Autowall::Ok()) g_awTick = false;   // faulted and switched itself off: visible-only from here
-        // a head / neck point whose bullet registers another group (the engine's hitgroup): no head / neck shot
-        if (dmg > 0.f && hg != 0 && !LineGroupOk(AimGroup(p.hitbox), hg) && !g_dbgAnyGroup) {
+        // a head point whose bullet registers another group (the engine's hitgroup): no head shot.
+        // A neck point: the engine's trace reports a neck hit as hit group 2 (chest), so it can't
+        // tell neck from chest (rage_neck_dmg.txt): the client capsules decide (GroupOk).
+        int aim = AimGroup(p.hitbox);
+        if (dmg > 0.f && aim == 8 && !g_dbgAnyGroup) {
+            int fg = 0;
+            if (!GroupOk(pawn, eye, p, fg)) return false;
+        } else if (dmg > 0.f && hg != 0 && !LineGroupOk(aim, hg) && !g_dbgAnyGroup) {
             InterlockedIncrement(&g_groupRejects);
             return false;
         }

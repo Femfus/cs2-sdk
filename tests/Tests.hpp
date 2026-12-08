@@ -580,6 +580,12 @@ namespace Tests {
     //                                    (rage_moving, botmove on, env bot_move, the mimic target).
     //   other bot behaviour cvars at their defaults; bot_all_weapons undoes bot_knives_only (a
     //   command with no convar to reset).
+    //   bot_quota_mode normal            default; a competitive map load (game_mode 1) leaves it
+    //                                    "competitive", where one bot_add_ct gave 2 enemy bots
+    //                                    (2026-12-08, T64: rage_settings / rage_safe / aw_acc failed,
+    //                                    the second unposed bot got shot). Every bot setup that kicks
+    //                                    sends it again ("bot_kick; bot_quota_mode normal; bot_quota 0"):
+    //                                    a map load inside a run (spot -> de_nuke) sets it back.
     inline constexpr const char* kPinMode = "game_type 0; game_mode 1";
     inline const char* const kPinned[] = {
         kPinMode,
@@ -590,7 +596,7 @@ namespace Tests {
         "mp_free_armor 0; mp_respawn_immunitytime -1; sv_infinite_ammo 1; mp_freezetime 0; mp_teammates_are_enemies 0; "
         "weapon_accuracy_nospread 0; mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1",
         "bot_stop 1; bot_freeze 0; bot_zombie 0; bot_dont_shoot 1; bot_ignore_players 0; bot_ignore_enemies 0; bot_crouch 0; "
-        "bot_strafe 0; bot_walk 0; bot_flipout 0; bot_mimic 0; bot_mimic_yaw_offset 180; bot_join_after_player 1; bot_join_team any; bot_all_weapons",
+        "bot_strafe 0; bot_walk 0; bot_flipout 0; bot_mimic 0; bot_mimic_yaw_offset 180; bot_join_after_player 1; bot_join_team any; bot_quota_mode normal; bot_all_weapons",
     };
     // A "map" console line with the pinned game type / mode in front (they apply at the load).
     inline std::string MapCmd(const std::string& map) { return std::string(kPinMode) + "; map " + map; }

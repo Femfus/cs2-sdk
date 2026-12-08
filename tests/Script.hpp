@@ -53,6 +53,7 @@ namespace Tests { namespace Script {
         // asked / unavailable), the target's eye pitch and its yaw off the target -> us line
         int aimHb = -1, firstGroup = -1, awGroup = -1;
         float bPitch = NAN, bYawRel = NAN;
+        int tick = -1;                            // the press's client tick (pairs it with its ShotLog shot)
     };
     struct CaseRun {
         std::string name = "-", desc;
@@ -291,6 +292,11 @@ namespace Tests { namespace Script {
         int headP = 0, neckP = 0, bodyFirst = 0, awFirstN = 0, awBodyFirst = 0, poseN = 0;
         float pPitchMin = 1e9f, pPitchMax = -1e9f, pYawRelMin = 1e9f, pYawRelMax = -1e9f;
         int firstGroups[11] = {};           // head- / neck-aimed presses by the group met first (0: none)
+        int awGroups[11] = {};              // the same by the engine's trace (autowall hitgroup)
+        // health drop per hit by the group the press's line met first (T64 neck damage): hits
+        // that did not kill (n, min, max), kills (kill)
+        struct GroupDrop { int n = 0, kill = 0, min = 0, max = 0; };
+        GroupDrop drop[11];
     };
     // value at the 95th percentile (nearest rank) of v (sorted here), 0 for none
     inline float P95(std::vector<float>& v) {
@@ -501,7 +507,12 @@ namespace Tests { namespace Script {
                 // another group first, not the head (a neck point may meet it first) nor none
                 if (p.firstGroup > 1 && p.firstGroup != aimed) ++x.bodyFirst;
                 ++x.firstGroups[p.firstGroup >= 1 && p.firstGroup <= 10 ? p.firstGroup : 0];
-                if (p.awGroup >= 0) { ++x.awFirstN; if (p.awGroup != aimed && p.awGroup != 1) ++x.awBodyFirst; }
+                if (p.awGroup >= 0) {
+                    ++x.awGroups[p.awGroup <= 10 ? p.awGroup : 0];
+                    // the engine's trace reports a neck hit as group 2 (chest, rage_neck_dmg.txt):
+                    // it can't tell neck-first from chest-first, so neck presses stay out of aw_body_first
+                    if (aimed == 1) { ++x.awFirstN; if (p.awGroup != 1) ++x.awBodyFirst; }
+                }
             }
             if (std::isfinite(p.bPitch)) {
                 ++x.poseN;
@@ -511,6 +522,17 @@ namespace Tests { namespace Script {
         }
         std::sort(ttp.begin(), ttp.end());
         if (!ttp.empty()) { x.ttpMed = ttp[ttp.size() / 2]; x.ttpMax = ttp.back(); }
+        for (int i = start; i < count; ++i) {   // health drop per hit by the first group (press of the same tick)
+            const ShotLog::Shot& s = ShotLog::g_shots[i];
+            if (s.state != ShotLog::Hit) continue;
+            int g = -1;
+            for (const Press& p : S.cur.presses) if (p.tick == s.in.tick) { g = p.firstGroup; break; }
+            if (g < 1 || g > 10) continue;
+            Stats::GroupDrop& d = x.drop[g];
+            if (s.killed) { ++d.kill; continue; }
+            if (s.dmg <= 0) continue;
+            d.min = d.n && d.min < s.dmg ? d.min : s.dmg; d.max = d.max > s.dmg ? d.max : s.dmg; ++d.n;
+        }
         x.why = Diag::Count(start, count);
         return x;
     }
@@ -769,11 +791,30 @@ namespace Tests { namespace Script {
             else if (m == "head_presses") v = x.headP;
             else if (m == "neck_presses") v = x.neckP;
             else if (m == "body_first") v = x.headP + x.neckP ? x.bodyFirst : kNoSamples;
-            else if (m == "body_first_n") v = x.bodyFirst;   // the same, 0 without a head / neck press (hold-fire cases)
+            else if (m == "body_first_n") v = x.bodyFirst;
+            else if (m.compare(0, 5, "drop_") == 0) {   // drop_<head|neck|chest>_<n|kill|min|max>: health drop by first group
+                size_t u = m.find('_', 5);
+                std::string gn = u == std::string::npos ? "" : m.substr(5, u - 5), f = u == std::string::npos ? "" : m.substr(u + 1);
+                int g = gn == "head" ? 1 : gn == "chest" ? 2 : gn == "stomach" ? 3 : gn == "neck" ? 8 : -1;
+                if (g < 0 || (f != "n" && f != "kill" && f != "min" && f != "max")) hit = false;
+                else {
+                    const Stats::GroupDrop& d = x.drop[g];
+                    v = f == "n" ? d.n : f == "kill" ? d.kill : (d.n ? (f == "min" ? d.min : d.max) : kNoSamples);
+                }
+            }   // the same, 0 without a head / neck press (hold-fire cases)
             else if (m == "aw_first_n") v = x.awFirstN;
             else if (m == "aw_body_first") v = x.awFirstN ? x.awBodyFirst : kNoSamples;
             else if (m == "body_hits") v = x.hits - x.head - x.killed;
             else if (m == "group_rejects") v = (double)(Ragebot::g_groupRejects - c.groupRej0);
+            else if (m == "enemy_bots" || m == "mate_bots") {   // live pawns on the other team / ours (not us), now
+                int team = r.local ? Read<uint8_t>(r.local + EO::m_iTeamNum) : 0, en = 0, mt = 0;
+                for (int i = 1; i <= 64; ++i) {
+                    uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
+                    if (!p || p == r.local || !IsAlive(p)) continue;
+                    if (Read<uint8_t>(p + EO::m_iTeamNum) != team) ++en; else ++mt;
+                }
+                v = m == "enemy_bots" ? en : mt;
+            }
             else hit = false;
             if (hit) return true;
         }
@@ -1079,19 +1120,39 @@ namespace Tests { namespace Script {
     inline std::string AaSummary(const State& S) {
         Stats x = Compute(S);
         if (!x.headP && !x.neckP) return {};
-        char b[400];
+        char b[512];
         int o = snprintf(b, sizeof(b), "  %-13s head %d/%d  body %d  killed %d  neck_presses %d  body_first %d/%d (",
                          "", x.head, x.hits - x.killed, x.hits - x.head - x.killed, x.killed, x.neckP, x.bodyFirst, x.headP + x.neckP);
         static const char* kG[11] = { "none", "head", "chest", "stomach", "arm_l", "arm_r", "leg_l", "leg_r", "neck", "g9", "g10" };
         bool first = true;
         for (int g = 0; g <= 10 && o > 0 && o < (int)sizeof(b) - 32; ++g)
             if (x.firstGroups[g]) { o += snprintf(b + o, sizeof(b) - o, "%s%s %d", first ? "" : " ", kG[g], x.firstGroups[g]); first = false; }
+        if (o > 0 && o < (int)sizeof(b) - 160) {   // the engine's trace, by group too
+            o += snprintf(b + o, sizeof(b) - o, ")  aw_body_first %d/%d (", x.awBodyFirst, x.awFirstN);
+            bool f2 = true;
+            for (int g = 0; g <= 10 && o > 0 && o < (int)sizeof(b) - 32; ++g)
+                if (x.awGroups[g]) { o += snprintf(b + o, sizeof(b) - o, "%s%s %d", f2 ? "" : " ", kG[g], x.awGroups[g]); f2 = false; }
+        }
         if (o > 0 && o < (int)sizeof(b) - 160)
-            o += snprintf(b + o, sizeof(b) - o, ")  aw_body_first %d/%d  group_rejects %ld  pose pitch %.0f..%.0f yaw_rel %.0f..%.0f",
-                          x.awBodyFirst, x.awFirstN, (long)(Ragebot::g_groupRejects - S.cur.groupRej0),
+            o += snprintf(b + o, sizeof(b) - o, ")  group_rejects %ld  pose pitch %.0f..%.0f yaw_rel %.0f..%.0f", (long)(Ragebot::g_groupRejects - S.cur.groupRej0),
                           x.poseN ? x.pPitchMin : 0.f, x.poseN ? x.pPitchMax : 0.f,
                           x.poseN ? x.pYawRelMin : 0.f, x.poseN ? x.pYawRelMax : 0.f);
         return b;
+    }
+
+    // The case's health drop per hit by the group its line met first ("" without such a hit, T64).
+    inline std::string DropSummary(const State& S) {
+        Stats x = Compute(S);
+        static const char* kG[11] = { "none", "head", "chest", "stomach", "arm_l", "arm_r", "leg_l", "leg_r", "neck", "g9", "g10" };
+        char b[400]; int o = 0; bool any = false;
+        o += snprintf(b, sizeof(b), "  %-13s drop by first group:", "");
+        for (int g = 1; g <= 10 && o > 0 && o < (int)sizeof(b) - 48; ++g) {
+            const Stats::GroupDrop& d = x.drop[g];
+            if (!d.n && !d.kill) continue;
+            any = true;
+            o += snprintf(b + o, sizeof(b) - o, "  %s %d hit(s) %d..%d, %d kill(s)", kG[g], d.n, d.min, d.max, d.kill);
+        }
+        return any ? std::string(b) : std::string();
     }
 
     // The case's prediction / server truth line ("" when nothing was predicted).
@@ -1220,6 +1281,8 @@ namespace Tests { namespace Script {
         if (!t.empty()) { S.table.push_back(t); r.Out("%s", t.c_str()); }
         std::string a = AaSummary(S);
         if (!a.empty()) { S.table.push_back(a); r.Out("%s", a.c_str()); }
+        std::string d = DropSummary(S);
+        if (!d.empty()) { S.table.push_back(d); r.Out("%s", d.c_str()); }
     }
     // A fresh case `idx` (its stats from now on). StartCase: the next case; a retry after an
     // environment problem (EnvHandle) starts the same one again.
@@ -1644,6 +1707,7 @@ namespace Tests { namespace Script {
                 Press& pr = S.cur.presses.back();
                 pr.aimHb = si.hitbox;
                 pr.firstGroup = FirstGroup(si.pawn, si.tick, si.eye, si.point);
+                pr.tick = si.tick;
                 float bp = 0.f, by = 0.f;
                 if (BotPose(r.local, si.pawn, bp, by)) { pr.bPitch = bp; pr.bYawRel = by; }
                 if ((si.hitbox == Ragebot::HbHead || si.hitbox == Ragebot::HbNeck) && !si.wall && r.ctx && Autowall::Begin(r.local, r.ctx->weapon)) {
@@ -2162,7 +2226,7 @@ namespace Tests { namespace Script {
             if (at && !S.spotKicked) {
                 // blocked: a bot may stand in the way; kick them and look again
                 S.spotKicked = true;
-                r.Cmd("bot_kick; bot_quota 0");
+                r.Cmd("bot_kick; bot_quota_mode normal; bot_quota 0");
                 r.Out("spot: line of sight %.0f / %.0f of %.0f units: bots kicked, checking again", free, freeLow, need);
                 return Wait;
             }
@@ -2272,7 +2336,7 @@ namespace Tests { namespace Script {
         case VBots: {
             Int(a[1], iv, 1, 10);
             if (!r.local) return r.Failf("no local player");
-            int team = Read<uint8_t>(r.local + EO::m_iTeamNum), alive = 0;
+            int team = Read<uint8_t>(r.local + EO::m_iTeamNum);
             if (r.First()) {
                 // already right (the exact count of enemies, no team mates): keep them, no kick
                 int enemies = 0, friends = 0;
@@ -2284,22 +2348,21 @@ namespace Tests { namespace Script {
                 if (enemies == iv && !friends) {
                     uintptr_t pawn = 0;
                     S.rs.botSlot = EnemySlot(r.local, pawn);
-                    if (S.rs.botSlot) { r.Out("%d enemy bot(s) already there (kept), the first in slot %d", enemies, S.rs.botSlot); return Next; }
+                    if (S.rs.botSlot) {
+                        r.Cmd("bot_quota_mode normal; bot_quota %d", iv);   // no late extra bot (SetEnemyBots)
+                        r.Out("%d enemy bot(s) already there (kept), the first in slot %d", enemies, S.rs.botSlot);
+                        return Next;
+                    }
                 }
-                r.Cmd("bot_kick; bot_quota 0"); S.rs.lastAdd = 0; return Wait;
+                S.rs.bots = {};
             }
-            if (r.StepMs() < 600) return Wait;
-            for (int i = 1; i <= 64; ++i) {
-                uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
-                if (p && p != r.local && Read<uint8_t>(p + EO::m_iTeamNum) != team && IsAlive(p)) ++alive;
-            }
-            if (alive < iv) {
-                if (now - S.rs.lastAdd > 1500) { S.rs.lastAdd = now; r.Cmd(team == 2 ? "bot_add_ct" : "bot_add_t"); }
-                return Wait;
-            }
+            int res = SetEnemyBots(r, iv, S.rs.bots);   // Scenarios.hpp: quota, not bot_add (T64)
+            if (res < 0) return r.Failf("bots: not exactly %d enemy bot(s) after 3 tries", iv);
+            if (!res) return Wait;
             uintptr_t pawn = 0;
             S.rs.botSlot = EnemySlot(r.local, pawn);
-            r.Out("%d enemy bot(s), the first in slot %d", alive, S.rs.botSlot);
+            if (!S.rs.botSlot) return Wait;
+            r.Out("%d enemy bot(s), the first in slot %d", iv, S.rs.botSlot);
             return Next;
         }
 
@@ -2750,7 +2813,7 @@ namespace Tests { namespace Script {
         case VMap: case VSpot: return 90000;
         case VSetup:  return (DWORD)kSetupWaitMaxMs + 5000;   // the freeze / pawn wait fails itself at kSetupWaitMaxMs
         case VTruth:  return 5000;      // the probe: 64 ticks + console latency
-        case VBots:   Int(in.a[1], iv, 1, 10); return 10000 + 3000 * iv;
+        case VBots:   Int(in.a[1], iv, 1, 10); return 20000 + 3000 * iv;
         case VPlace:  return 8000;
         case VMate:   return 15000;
         case VWallSpot: return 5000;

@@ -1,0 +1,435 @@
+# Neck damage (T64): how much does a hit into the neck take, against the chest and the head?
+# Damage scales 1 (none of the test scaling), nospread, autowall on (its predicted damage per
+# press: Autowall::Scale, the neck = hit group 8 at the body scale), hit chance 0, 800 units.
+# Pose: the bot faces us with its pitch UP (our anti-aim pitch 2 copied by the mimic, frozen):
+# the line to the neck centre then meets the neck first (pitch 0 / down: the head first,
+# rage_aa_neck.txt ctl).
+# Measured 2026-12-08 (health drop per hit, 4 hits each): neck = chest exactly, the head kills:
+#   SSG 08 no armor neck 85 / chest 85-86, armor neck 72-73 / chest 72-73; AK-47 no armor 34-35 /
+#   34-35, armor 27 / 27; head 4/4 kills in every set. So the neck takes body damage
+#   (Autowall::Scale group 8 at the body scale is right, aw_err <= 2). The engine's own trace
+#   reports a neck hit as hit group 2 (chest): aw groups "chest 4" on the neck presses.
+# Each shot at full health (SetHealth 100 before each), so a neck hit at head damage would kill.
+#   <gun>_<part>_a<armor>: gun ssg08 / ak47, part neck (rage_hitboxes 2) / chest (4) / head (1),
+#   armor 0 (mp_free_armor 0) / 2 (kevlar + helmet, the bot respawned with it)
+# Metrics: drop_<group>_n / _min / _max / _kill (health drop per hit by the group the press's
+# line met first), aw_err_max (|predicted - drop|, hits that did not kill).
+# Run: python tests/run.py scripts/rage_neck_dmg.txt [dist=800]
+param dist 800
+spot nuke
+setup
+cmd weapon_accuracy_nospread 1
+cmd mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1
+cleanup weapon_accuracy_nospread 0; bot_freeze 0; mp_free_armor 0
+set rage_autowall 1
+set rage_mindmg 1
+set rage_hitchance 0
+set rage_multipoint 1
+
+# ---- ssg08, armor 0 ----
+cmd mp_free_armor 0
+cmd bot_kick
+wait 1
+bots 1
+weapon ssg08
+
+case ssg08_neck_a0 ssg08 at $dist, neck only, armor 0, bot facing us pitch up
+set rage_hitboxes 2
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor == 0
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+expect drop_neck_n >= 3
+expect drop_neck_kill == 0
+# the prediction (neck = body scale) within 1 of the drop on 3+ hits (an AK hit can pair with a merged drop)
+expect aw_err_le1 >= 3
+
+case ssg08_chest_a0 ssg08 at $dist, chest only, armor 0, bot facing us pitch up
+set rage_hitboxes 4
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor == 0
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+expect drop_chest_n >= 3
+expect drop_chest_kill == 0
+# the prediction (neck = body scale) within 1 of the drop on 3+ hits (an AK hit can pair with a merged drop)
+expect aw_err_le1 >= 3
+
+case ssg08_head_a0 ssg08 at $dist, head only, armor 0, bot facing us pitch up
+set rage_hitboxes 1
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor == 0
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+# the head kills at full health with either gun, armor or not
+expect drop_head_kill >= 3
+expect drop_head_n == 0
+
+# ---- ssg08, armor 2 ----
+cmd mp_free_armor 2
+cmd bot_kick
+wait 1
+bots 1
+weapon ssg08
+
+case ssg08_neck_a2 ssg08 at $dist, neck only, armor 2, bot facing us pitch up
+set rage_hitboxes 2
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor >= 1
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+expect drop_neck_n >= 3
+expect drop_neck_kill == 0
+# the prediction (neck = body scale) within 1 of the drop on 3+ hits (an AK hit can pair with a merged drop)
+expect aw_err_le1 >= 3
+
+case ssg08_chest_a2 ssg08 at $dist, chest only, armor 2, bot facing us pitch up
+set rage_hitboxes 4
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor >= 1
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+expect drop_chest_n >= 3
+expect drop_chest_kill == 0
+# the prediction (neck = body scale) within 1 of the drop on 3+ hits (an AK hit can pair with a merged drop)
+expect aw_err_le1 >= 3
+
+case ssg08_head_a2 ssg08 at $dist, head only, armor 2, bot facing us pitch up
+set rage_hitboxes 1
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor >= 1
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+# the head kills at full health with either gun, armor or not
+expect drop_head_kill >= 3
+expect drop_head_n == 0
+
+# ---- ak47, armor 0 ----
+cmd mp_free_armor 0
+cmd bot_kick
+wait 1
+bots 1
+weapon ak47
+
+case ak47_neck_a0 ak47 at $dist, neck only, armor 0, bot facing us pitch up
+set rage_hitboxes 2
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor == 0
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+expect drop_neck_n >= 3
+expect drop_neck_kill == 0
+# the prediction (neck = body scale) within 1 of the drop on 3+ hits (an AK hit can pair with a merged drop)
+expect aw_err_le1 >= 3
+
+case ak47_chest_a0 ak47 at $dist, chest only, armor 0, bot facing us pitch up
+set rage_hitboxes 4
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor == 0
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+expect drop_chest_n >= 3
+expect drop_chest_kill == 0
+# the prediction (neck = body scale) within 1 of the drop on 3+ hits (an AK hit can pair with a merged drop)
+expect aw_err_le1 >= 3
+
+case ak47_head_a0 ak47 at $dist, head only, armor 0, bot facing us pitch up
+set rage_hitboxes 1
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor == 0
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+# the head kills at full health with either gun, armor or not
+expect drop_head_kill >= 3
+expect drop_head_n == 0
+
+# ---- ak47, armor 2 ----
+cmd mp_free_armor 2
+cmd bot_kick
+wait 1
+bots 1
+weapon ak47
+
+case ak47_neck_a2 ak47 at $dist, neck only, armor 2, bot facing us pitch up
+set rage_hitboxes 2
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor >= 1
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+expect drop_neck_n >= 3
+expect drop_neck_kill == 0
+# the prediction (neck = body scale) within 1 of the drop on 3+ hits (an AK hit can pair with a merged drop)
+expect aw_err_le1 >= 3
+
+case ak47_chest_a2 ak47 at $dist, chest only, armor 2, bot facing us pitch up
+set rage_hitboxes 4
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor >= 1
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+expect drop_chest_n >= 3
+expect drop_chest_kill == 0
+# the prediction (neck = body scale) within 1 of the drop on 3+ hits (an AK hit can pair with a merged drop)
+expect aw_err_le1 >= 3
+
+case ak47_head_a2 ak47 at $dist, head only, armor 2, bot facing us pitch up
+set rage_hitboxes 1
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 2
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+expect bot_armor >= 1
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+cmd ent_fire player SetHealth 100
+wait 0.3
+fire 1 10
+expect press_pitch_max <= -80
+# the head kills at full health with either gun, armor or not
+expect drop_head_kill >= 3
+expect drop_head_n == 0
