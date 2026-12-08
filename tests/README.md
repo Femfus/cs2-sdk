@@ -98,7 +98,7 @@ What keeps the harness from touching a real game or the player's own setup:
   clear the StepAlloc "ours" set.
 - **Pinned environment** (T52, `tests/Tests.hpp` `kPinned` / `ApplyPinned`): every run (`Start`, F6,
   run.txt, run.py, the lifecycle loop) first sends the same server state, then its scenario's own setup
-  goes on top (a scenario overrides what it needs: `bot_stop 1`, damage scales, ...). Results no longer
+  goes on top (a scenario overrides what it needs: `bot_stop 0` to walk a bot, damage scales, ...). Results no longer
   depend on what an earlier run, the lifecycle loop or a main-menu game left behind (2026-12-07: bots
   stopped walking / joining for the rest of a session after main-menu map loads). `pin=0` in a request
   skips it. Names and defaults are CS2's own convar list (s2docs); "suite" marks a value that is not the
@@ -113,7 +113,8 @@ What keeps the harness from touching a real game or the player's own setup:
   | spawn immunity | `mp_respawn_immunitytime -1` (suite: negative = off; 0 is not off) |
   | ammo, freeze time | `sv_infinite_ammo 1`, `mp_freezetime 0` (suite: every setup sets them) |
   | rules | `mp_teammates_are_enemies 0`, `weapon_accuracy_nospread 0`, `mp_damage_scale_{ct,t}_{head,body} 1` (defaults) |
-  | bots | `bot_stop 0`, `bot_freeze 0`, `bot_zombie 0`, `bot_dont_shoot 0`, `bot_ignore_players 0`, `bot_ignore_enemies 0`, `bot_crouch 0`, `bot_strafe 0`, `bot_walk 0`, `bot_flipout 0`, `bot_mimic 0`, `bot_mimic_yaw_offset 180`, `bot_join_after_player 1`, `bot_join_team any` (defaults), and the command `bot_all_weapons` (undoes `bot_knives_only`). `bot_quota` is left alone: scenarios kick / add their own bots |
+  | bots, still and harmless | `bot_stop 1`, `bot_dont_shoot 1` (suite). `bot_quota` is not pinned, so bots an earlier run left can be on the map; with the defaults (0 / 0) they walked up and shot the player, and the damage slowed them (2026-12-08: `rage_pick stop_phys antiaim` failed `stop_phys` 145 of 215 u/s, `antiaim` jitter180 walked 61 vs 115, the player died). No scenario needs a bot to shoot it; the ones that need a walking bot set it themselves (`rage_moving`, the script verb `botmove on` in `cond.txt` / `rage_targets.txt` / `truth.txt`, `env` `bot_move`: `bot_ignore_players 1; bot_stop 0`; the mimic target: `bot_stop 0; bot_mimic 1`). Kicking leftover bots in the pin instead was not chosen: it would change `bot_quota` and make every bot scenario wait for a bot to join again |
+  | bots, defaults | `bot_freeze 0`, `bot_zombie 0`, `bot_ignore_players 0`, `bot_ignore_enemies 0`, `bot_crouch 0`, `bot_strafe 0`, `bot_walk 0`, `bot_flipout 0`, `bot_mimic 0`, `bot_mimic_yaw_offset 180`, `bot_join_after_player 1`, `bot_join_team any` (defaults), and the command `bot_all_weapons` (undoes `bot_knives_only`). `bot_quota` is left alone: scenarios kick / add their own bots |
 
   Not pinned: warmup (`mp_warmup_pausetimer` / `mp_warmup_start` would restart a round mid-run; the
   setups that need endless warmup set it), `mp_respawn_on_death_*`, team balance. The `env` scenario
@@ -1107,6 +1108,12 @@ that anti-aim is OFF in water (`AntiAim::LocalCanAA`, `m_flWaterLevel > 0`). For
 `Tests::g_lastSent`) in water with anti-aim on, the command's sent pitch / yaw must equal the camera's
 within 0.5 deg (anti-aim here sends pitch 89 / yaw +180). Fewer than 16 such ticks (the pool not reached)
 is `[ENV]`; `m_flWaterLevel` unresolved is a FAIL (anti-aim would have no water check at all).
+"In water" is per tick: wet on any CreateMove call of it. At the waterline the client's re-prediction
+flips the level within one tick (2026-12-08: 0.008 / 0.016 on the first call, 0.000 on the last, 1-2
+ticks of ~160 per pool run), and the sent command is the last call's: anti-aim faked those ticks (a
+real 1-tick leak at feet depth). `LocalCanAA` now keeps the whole tick off once a call saw water
+(`AntiAim::g_waterTick`). A faked tick is listed (`aa_water: faked tick ...`) with the level of its
+calls (first / last / min / max).
 
 ### `esp_align`
 

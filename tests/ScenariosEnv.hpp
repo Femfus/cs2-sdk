@@ -56,7 +56,8 @@ namespace Env {
         // 0 ready: alive, the freeze time over (the pin's mp_freezetime 0 counts from the next round)
         r.steps.push_back({ "ready", [](Run& r) -> Res {
             if (!Console::Ok()) return r.Failf("console commands unavailable (see the [console] line at injection)");
-            // bots that are already there do not shoot us during the jump (the pin's bot_dont_shoot is 0)
+            // bots that are already there do not come at us during the jump (the pin has them still
+            // and not shooting; bot_move below walks one with bot_ignore_players 1)
             if (r.First()) r.Cmd("bot_ignore_players 1");
             RoundState rs = ReadRound(r.client);
             if (r.local && IsAlive(r.local) && rs.ok && !rs.freeze) return Next;

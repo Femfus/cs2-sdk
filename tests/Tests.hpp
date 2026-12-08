@@ -558,8 +558,14 @@ namespace Tests {
     //   mp_respawn_immunitytime -1       suite: negative = off (0 is NOT off, tests/Script.hpp setup)
     //   sv_infinite_ammo 1, mp_freezetime 0   suite (every setup sets them)
     //   mp_teammates_are_enemies 0, damage scales 1, weapon_accuracy_nospread 0: defaults
-    //   bot behaviour cvars at their defaults; bot_all_weapons undoes bot_knives_only (a command
-    //   with no convar to reset). bot_quota is left alone (scenarios kick / add their own bots).
+    //   bot_stop 1 / bot_dont_shoot 1    suite: bot_quota is left alone (scenarios kick / add their
+    //                                    own bots), so bots an earlier run left can be there; with
+    //                                    0 / 0 they walked up and shot the player, and the damage
+    //                                    slowed the movement tests (stop_phys, antiaim, 2026-12-08).
+    //                                    Scenarios that need a walking bot set bot_stop 0 themselves
+    //                                    (rage_moving, botmove on, env bot_move, the mimic target).
+    //   other bot behaviour cvars at their defaults; bot_all_weapons undoes bot_knives_only (a
+    //   command with no convar to reset).
     inline constexpr const char* kPinMode = "game_type 0; game_mode 1";
     inline const char* const kPinned[] = {
         kPinMode,
@@ -569,7 +575,7 @@ namespace Tests {
         "sv_staminamax 80; sv_autobunnyhopping 0; sv_enablebunnyhopping 0",
         "mp_free_armor 0; mp_respawn_immunitytime -1; sv_infinite_ammo 1; mp_freezetime 0; mp_teammates_are_enemies 0; "
         "weapon_accuracy_nospread 0; mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1",
-        "bot_stop 0; bot_freeze 0; bot_zombie 0; bot_dont_shoot 0; bot_ignore_players 0; bot_ignore_enemies 0; bot_crouch 0; "
+        "bot_stop 1; bot_freeze 0; bot_zombie 0; bot_dont_shoot 1; bot_ignore_players 0; bot_ignore_enemies 0; bot_crouch 0; "
         "bot_strafe 0; bot_walk 0; bot_flipout 0; bot_mimic 0; bot_mimic_yaw_offset 180; bot_join_after_player 1; bot_join_team any; bot_all_weapons",
     };
     // A "map" console line with the pinned game type / mode in front (they apply at the load).
@@ -816,10 +822,15 @@ namespace Tests {
     // T52 (move_env "aa_water"): the last finished tick's sent angles against that tick's camera,
     // with the pawn's water level read before the features ran (what AntiAim::LocalCanAA reads)
     // and whether anti-aim was on in the config then. Filled by FixChecks at the next tick.
+    // The level is kept per call too (last / min / max): at the waterline re-prediction flips
+    // it within one tick (0.008 on the first call, 0.000 on the last), and the sent command is
+    // the last call's.
     inline Vector3   g_simView{};
     inline float     g_simWater = -1.f;           // -1: unknown (no pawn / m_flWaterLevel unresolved)
     inline bool      g_simAaOn = false;
-    struct SentTick { int tick = -1; bool ok = false, aaOn = false; float water = -1.f; Vector3 sent{}, view{}; };
+    inline float     g_simWaterLast = -1.f, g_simWaterMin = -1.f, g_simWaterMax = -1.f;   // over the tick's calls
+    inline int       g_simCalls = 0;
+    struct SentTick { int tick = -1; bool ok = false, aaOn = false; float water = -1.f, waterLast = -1.f, waterMin = -1.f, waterMax = -1.f; int calls = 0; Vector3 sent{}, view{}; };
     inline SentTick  g_lastSent;                  // game thread only
 
     inline bool SpareStepEmpty(const CSubtickMoveStep* st) {
@@ -891,7 +902,13 @@ namespace Tests {
             InterlockedAdd(&g_spareObjs, n);
             if (s) { InterlockedAdd(&g_spareStale, s); InterlockedIncrement(&g_spareStaleCalls); }
         }
-        if (ctx.tick < 0 || ctx.tick == g_simTick) return;
+        auto waterNow = [&]() { return ctx.pawn && AntiAim::m_flWaterLevel ? Read<float>(ctx.pawn + AntiAim::m_flWaterLevel) : -1.f; };
+        if (ctx.tick >= 0 && ctx.tick == g_simTick) {   // a later call of the same tick
+            float w = waterNow();
+            g_simWaterLast = w; g_simWaterMin = fminf(g_simWaterMin, w); g_simWaterMax = fmaxf(g_simWaterMax, w); ++g_simCalls;
+            return;
+        }
+        if (ctx.tick < 0) return;
         // a new tick: the last tick's command is final now
         uint64_t v = 0, ch = 0;
         if (g_simCmd && g_simTick >= 0) KsCount(g_simCmd);
@@ -900,6 +917,7 @@ namespace Tests {
             g_lastSent.tick = g_simTick;
             g_lastSent.ok = prev.ViewAngles(g_lastSent.sent);
             g_lastSent.view = g_simView; g_lastSent.water = g_simWater; g_lastSent.aaOn = g_simAaOn;
+            g_lastSent.waterLast = g_simWaterLast; g_lastSent.waterMin = g_simWaterMin; g_lastSent.waterMax = g_simWaterMax; g_lastSent.calls = g_simCalls;
         }
         if (g_simCmd && g_simTick >= 0 && ReadButtons(g_simCmd, v, ch)) {
             constexpr uint64_t kMask = UserCmd::IN_ATTACK | (1ull << 16);   // IN_SPEED
@@ -922,7 +940,8 @@ namespace Tests {
         if (g_simTick >= 0 && !g_simAlive && alive) g_simRespawnTick = ctx.tick;
         g_simCmd = c; g_simTick = ctx.tick; g_simAlive = alive;
         g_simView = ctx.view;
-        g_simWater = ctx.pawn && AntiAim::m_flWaterLevel ? Read<float>(ctx.pawn + AntiAim::m_flWaterLevel) : -1.f;
+        g_simWater = waterNow();
+        g_simWaterLast = g_simWaterMin = g_simWaterMax = g_simWater; g_simCalls = 1;
         g_simAaOn = g_cfg.aa_enabled;
     }
 

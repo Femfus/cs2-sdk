@@ -559,25 +559,36 @@ namespace MoveVis {
         int       lastSentTick = -1;
         int       wTicks[FsCount] = {}, wBad[FsCount] = {}, wNoCmd[FsCount] = {};
         float     wMax[FsCount] = {};
+        std::vector<std::string> diag;
     };
 
     // T52 aa_water: the last finished tick (FixChecks, tests/Tests.hpp g_lastSent), once per tick:
     // in water with anti-aim on, the command's pitch / yaw must equal the camera's (anti-aim is
-    // off in water: AntiAim::LocalCanAA). A direct check, not the swim time.
+    // off in water: AntiAim::LocalCanAA). A direct check, not the swim time. A faked tick is
+    // listed with the water level of its calls (first / last / min / max).
     constexpr float kAaWaterTol = 0.5f;   // deg; anti-aim here sends pitch 89 / yaw +180
     inline void AaWaterSample(MoveEnvState& st, int fs) {
         const SentTick& s = g_lastSent;
         if (s.tick < 0 || s.tick == st.lastSentTick) return;
         st.lastSentTick = s.tick;
-        if (!s.aaOn || !(s.water > 0.f)) return;
+        // in water on any CreateMove call of the tick (the level can flip within a tick at the
+        // waterline; anti-aim keeps the whole tick off then: AntiAim::LocalCanAA)
+        if (!s.aaOn || !(s.waterMax > 0.f)) return;
         ++st.wTicks[fs];
         if (!s.ok) { ++st.wNoCmd[fs]; return; }
         float d = fmaxf(fabsf(Aimbot::AngleDiff(s.sent.x, s.view.x)), fabsf(Aimbot::AngleDiff(s.sent.y, s.view.y)));
         st.wMax[fs] = fmaxf(st.wMax[fs], d);
-        if (d > kAaWaterTol) ++st.wBad[fs];
+        if (d > kAaWaterTol) {
+            ++st.wBad[fs];
+            char b[256];
+            snprintf(b, sizeof b, "aa_water: faked tick %d: diff %.1f, water first %.3f last %.3f min %.3f max %.3f, calls %d, sent %.1f %.1f view %.1f %.1f",
+                      s.tick, d, s.water, s.waterLast, s.waterMin, s.waterMax, s.calls, s.sent.x, s.sent.y, s.view.x, s.view.y);
+            if (st.diag.size() < 8) st.diag.push_back(b);
+        }
     }
 
     inline void AaWaterReport(Run& r, const MoveEnvState& st) {
+        for (const auto& d : st.diag) r.Out("%s", d.c_str());
         for (int fs : st.sets) {
             if (fs != FsAA && fs != FsAll) continue;
             if (!AntiAim::m_flWaterLevel) {

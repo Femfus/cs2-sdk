@@ -29,6 +29,7 @@ namespace AntiAim {
     inline uintptr_t m_flWaterLevel = 0;
     constexpr float kWaterSkip = 0.f;        // above this: in water (feet wet, wading included)
     inline float g_waterLevel = -1.f;        // the last tick's (debug / tests), -1 unknown
+    inline int   g_waterTick = -1;           // the last tick a call saw the player in water (LocalCanAA)
 
     inline bool InWater(uintptr_t pawn) {
         if (!m_flWaterLevel || !pawn) { g_waterLevel = -1.f; return false; }
@@ -350,7 +351,12 @@ namespace AntiAim {
         if (!ctx.pawn || !ctx.alive) return false;
         uint8_t mt = Read<uint8_t>(ctx.pawn + m_MoveType);
         if (mt == MOVETYPE_NOCLIP || mt == MOVETYPE_OBSERVER || mt == MOVETYPE_LADDER) return false;
-        if (InWater(ctx.pawn)) return false;   // swimming follows the sent angles (m_flWaterLevel)
+        // swimming follows the sent angles (m_flWaterLevel). Per tick, not per call: at the
+        // waterline the client's re-prediction flips the level within one tick (measured
+        // 2026-12-08, move_env pool: first call 0.008 / 0.016, the last call 0.000), and the
+        // last call's command is the one sent, so a tick seen wet on any call stays off.
+        if (InWater(ctx.pawn)) { g_waterTick = ctx.tick; return false; }
+        if (ctx.tick >= 0 && ctx.tick == g_waterTick) return false;
         // never while a grenade is out: the throw would go in the fake direction
         if (IsGrenadeDef(ctx.weaponDef)) return false;
         return true;
@@ -409,7 +415,7 @@ namespace AntiAim {
         if (!ctx.cmd.Ok()) { SetWhy("inactive: no command"); return; }
         if (g_cfg.aa_pitch == PitchNone && g_cfg.aa_yaw == YawNone) { SetWhy("inactive: pitch and yaw both Off"); return; }
         if (!ctx.pawn || !ctx.alive) { SetWhy("inactive: dead / no pawn"); return; }
-        if (!LocalCanAA(ctx)) { SetWhy(IsGrenadeDef(ctx.weaponDef) ? "inactive: grenade out" : g_waterLevel > kWaterSkip ? "inactive: in water" : "inactive: noclip / ladder / observer"); return; }
+        if (!LocalCanAA(ctx)) { SetWhy(IsGrenadeDef(ctx.weaponDef) ? "inactive: grenade out" : (g_waterLevel > kWaterSkip || ctx.tick == g_waterTick) ? "inactive: in water" : "inactive: noclip / ladder / observer"); return; }
 
         // never while shooting or using: those must go where you actually look
         if (ctx.cmd.Presses(UserCmd::IN_ATTACK | UserCmd::IN_ATTACK2 | UserCmd::IN_USE)) { SetWhy("inactive: attack / use pressed"); return; }
