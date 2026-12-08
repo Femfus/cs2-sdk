@@ -181,6 +181,8 @@ namespace Tests { namespace Script {
         // failure diagnostics (tests/Diag.hpp): speed-loss ticks and the worst loss; nofire.<reason>,
         // missdiag.<reason>, loss.<reason> are checked in KnownMetric
         "loss_n", "loss_worst",
+        // backtrack (features/Records.hpp; tests/ScriptBacktrack.hpp, tests/scripts/rage_backtrack.txt)
+        "bt_on", "bt_presses", "bt_live_presses", "bt_shots", "bt_hits", "bt_misses", "bt_hitrate", "bt_age_min", "bt_age_max", "bt_age_avg", "bt_nolive", "bt_picks", "bt_applied", "bt_apply_fail", "bt_check_moved", "bt_teleports", "bt_evals", "bt_traces", "bt_age_seen", "bt_records", "bt_truth_n", "bt_lc_head_max", "bt_lc_pos_max", "bt_lc_fallback", "live_lc_head_max",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>

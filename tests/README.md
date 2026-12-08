@@ -205,14 +205,17 @@ a few reads per tick (game thread, through the non-blocking log):
 | Line | When | Example |
 |---|---|---|
 | header | every map entry | `[olog] header: map de_mirage \| server remote \| -insecure yes \| sv_subtick_movement_view_angles 1 \| sv_maxunlag n/a \| tickrate 64 \| sv_airaccelerate 12.0 \| mp_teammates_are_enemies 1 \| ping 48 ms \| choke n/a \| build Dec  8 2026 14:02:11` |
-| shot | every ragebot press | `[olog] shot#12 -> enemy (3) ssg08 \| aim Head (head) multipoint \| first chest MISMATCH \| dmg n/a hc 71% \| visible \| enemy pitch 89 down, yaw 178 back, 0 u/s ground \| me 2 u/s ping 48 \| tick 51230` |
+| shot | every ragebot press | `[olog] shot#12 -> enemy (3) ssg08 \| aim Head (head) multipoint \| first chest MISMATCH \| dmg n/a hc 71% \| visible \| enemy pitch 89 down, yaw 178 back, 0 u/s ground \| me 2 u/s ping 48 \| bt 3t \| tick 51230` |
 | outcome | hit / miss / no fire | `[olog] shot#12 -> hit ~head 98 (5 ticks)`, `[olog] shot#13 -> miss (resolver) exact seed said hit \| enemy yaw moved 3 deg since the press \| spread+inacc 0.0031` |
 | summary | every 30 s with shots | `[olog] summary 30s: shots 14 hits 6 (head 4 = 67% of hits) misses 8 nofire 0 unknown 0 \| misses: spread 2 resolver 6 \| pose shots/hits: facing 3/2 hs 2, side 1/1 hs 0, back 10/3 hs 2 \| pitch: level 4/3 hs 2, down 10/3 hs 2, up 0/0 hs 0` |
 | cam | anti-aim on: the camera was put back from sent angles, a frame was drawn with a fake, or the camera pitch sat on the anti-aim pitch for 32 ticks (at most one line per 0.5 s) | `[olog] cam: camera put back from sent angles +3 (mid-command +2, mouse-delta +1) \| frames drawn with a fake +0 \| Present saw a fake +4 \| camera 12.3 87.0, sent 89.0 -93.0` |
 | bhop | bhop held, per 10 hops | `[olog] bhop 10 hops: no ground tick 8, 1 ground tick 2, 2+ 0 \| speed in -> out avg 402 -> 399 (-0.7%), worst -4.1% \| strafer subtick, sv_subtick_movement_view_angles 1` |
 
 - `first`: the hit group the eye -> point line enters first on the client capsules
-  (`Ragebot::FirstCapsule`); `MISMATCH` = an aimed head that the line meets the body before.
+  (`Ragebot::FirstCapsule`; a backtrack shot: the record's capsules); `MISMATCH` = an aimed head
+  that the line meets the body before.
+- `bt`: backtrack (`features/Records.hpp`): `bt 3t` = the press aimed at a record 3 ticks behind
+  the live one (its history entry carried that record's render time), `bt 0` = the live one.
 - Hit = the server's hit counter (`m_totalHitsOnServer`) went up: the server's verdict, paired with
   the newest fired shot (as `ShotLog`). The damage is the target's health drop; the hit group is
   **not** sent to the client, so it is inferred from that damage against the open-air prediction per
@@ -626,7 +629,10 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
   key-step counts when they did not walk), `dbg.no_alloc 0|1` (never make new step objects:
   with `dbg.no_spares` the shortage as it was before the allocator), `dbg.rage_anygroup 0|1`
   (the ragebot's old rule: a head point / head spread ray counts when it meets any capsule first,
-  T53). Back to the defaults when the run ends.
+  T53), `dbg.bt_force 0|1` (backtrack: an older record is shot whenever one has a visible point,
+  oldest first, even with the live head visible), `dbg.bt_peek 0|1` (backtrack: the live scan's
+  result is dropped, as if the target had just stepped behind cover; only records can be shot).
+  Back to the defaults when the run ends.
 - `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
   at once, with or without a run. Without a run it changes the player's own config (it
   stays, but no run reads it: the next run starts from the defaults, so set a run's settings
@@ -972,6 +978,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `rage_aa_target.txt` | the ragebot vs anti-aim poses (T53), head only, multipoint off / on, 800 / 1500: (a) facing us pitch 0, (b) backward + pitch down, (c) backward, (d) facing us pitch down, (e) jitter around backward + down. Pose: the bot mimics us with our anti-aim on, then `mimic off` and our anti-aim off before any shot (a mimicking bot faces us on our press ticks); each case checks the pose at the presses (`press_pitch_*`, `press_yaw_rel_*`). Per case an AA line: head / body hits, `body_first` (by group), `aw_body_first`, `group_rejects`. Params `wpn` (deagle / ssg08), `ns` (1 nospread, 0 spread + hit chance `hc`), `shots`; `cfg.dbg.rage_anygroup=1` runs the old rule | not yet measured (see below) |
 | `rage_aa_neck.txt` | the ragebot's neck points (T64), SSG 08 scoped, 800 / 1500: control (neck only, facing us: the neck line meets the head first, kept as a head shot), backward + pitch down with neck only (hold fire) and head + neck, multipoint off / on. Per case the AA line with `neck_presses` and `body_first` (must be 0). Params `wpn`, `ns`, `hc`, `half`, `wait`; `cfg.dbg.rage_anygroup=1` runs the old rule | see below |
 | `rage_neck_dmg.txt` | neck damage (T64): damage scales 1, nospread, 800 u, the bot facing us with its pitch up (the neck line meets the neck first), SSG 08 / AK-47, no armor / kevlar + helmet, neck vs chest vs head, each shot at full health. `drop_<group>_n/_min/_max/_kill` (health drop per hit by the group the line met first), `aw_err_max` (the neck prediction). Measured 2026-12-08: neck = chest (SSG 85/85, armored 72-73; AK 34-35, armored 27), the head kills; the engine's trace reports a neck hit as group 2 (chest) | all pass |
+| `rage_backtrack.txt` | backtrack (T69, `features/Records.hpp`): truth on, AK at 800, no spread, hc 0, auto-stop off. `walk_off` / `walk_on`: the bot walks its route, backtrack off vs on (default rules), hits / presses to compare, no record press with it off; `walk_force` (`dbg.bt_force`): the oldest record with a visible point (~12 ticks behind a walking bot) is shot: age 4-13 ticks, every press's history entry written (`bt_applied`, no `bt_apply_fail`), the check fields moved, the server lag-compensated to the record (`bt_lc_head_max` <= 1, `bt_lc_pos_max` <= 0.5, no target-time fallback) and hit rate >= 90 %; `bt_ms50`: `rage_bt_ms 50`, no record older than 3 ticks; `peek_strafe` (`dbg.bt_peek`, the bot strafing): only records shot, still >= 90 % hits; `peek_off`: the same with backtrack off, no press; `teleport`: re-placing the bot throws its records away (`bt_teleports`). The case's backtrack line: `backtrack: N/P presses at a record (age a..b, avg t), fired F hit H \| picks applied fail \| truth: lc_head max, pos max, fallback` | not yet run |
 | `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (no fewer than 8 segments on a tick the step pool did not cap, >= 1.5 on average, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
 | `chams.txt` | chams: hook verified and materials made; an enemy bot in front drawn with our material (no team / XQZ draws); a team mate in view not drawn with `chams_team` 0, drawn with 1; flat / shaded / glow each draw; the bot behind the thin wall (`bot_visible` 0) drawn by the XQZ pass; still drawn after `bot_kill` + respawn; nothing drawn when off | ~30 entries a frame per bot (9,400-9,600 in 1 s), the same through the wall |
 | `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
@@ -1022,6 +1029,27 @@ neck line meeting the head first is kept (a head shot; the neck capsule is nearl
 head and the chest), and a spread ray of a neck point also counts when it meets the head or a hitbox
 that is on first (`LineGroupOk` / `FirstOk`). `dbg.rage_anygroup 1` (test switch) restores the old
 rule (any capsule) for a baseline in the same build.
+
+Backtrack metrics (`rage_backtrack.txt`, T69; `tests/ScriptBacktrack.hpp`, its own chain outside
+`Script.hpp`'s, C1061). Per case, the case's presses paired with `Records`' shot ring by press tick:
+`bt_on` (`rage_backtrack` now), `bt_presses` (presses at an older record, age > 0) / `bt_live_presses`
+(the rest), `bt_shots` / `bt_hits` / `bt_misses` / `bt_hitrate` (of the record presses that fired; the
+server's hit counter), `bt_age_min` / `_max` / `_avg` (ticks behind the live record, render time).
+Counters since the case start: `bt_nolive` (record looks with no visible live point), `bt_picks`
+(decisions that went to a record), `bt_applied` / `bt_apply_fail` (presses whose attack history entry
+did / did not get the record's timing), `bt_check_moved` (presses whose lag-comp check fields were
+moved to the record: truth on only), `bt_teleports` (record histories thrown away for a jump > 64
+units), `bt_evals` / `bt_traces` (records looked at, traces spent), `bt_age_seen` (oldest usable
+record seen). Now: `bt_records` (records held for the first enemy bot). Server truth (truth on):
+`bt_truth_n`, `bt_lc_head_max` / `bt_lc_pos_max` (the server's lag-compensated head / origin vs the
+record: the press moves the client's check fields by the record's offset from the live pose, so ~0 =
+the server rewound to the record; a shot with no "Head pos diff" line counts 0), `bt_lc_fallback`
+(record shots lag-compensated by target time / clamped to `sv_maxunlag` instead of the history
+entry), `live_lc_head_max` (the same head check over the live presses). Records are taken only while
+the ragebot runs (the tests turn it on during `fire`). Truth-based prediction checks (`expect_agree`,
+`misses.*` classes) use the live capsules: not meaningful for record presses. With `rage_backtrack`
+on by default, older scripts can now get record presses where the live scan had no visible head
+(e.g. `truth.txt` `expect_agree` on walking bots): set `rage_backtrack 0` there for the old behaviour.
 
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument

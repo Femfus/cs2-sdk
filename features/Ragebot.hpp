@@ -24,6 +24,7 @@
 #include "../engine/Visibility.hpp"
 #include "../engine/Autowall.hpp"
 #include "../engine/Seed.hpp"         // exact spread seed (rage_seedhc)
+#include "Records.hpp"                 // backtrack records (rage_backtrack)
 
 // Ragebot core (ROADMAP Phase 3, Rage tab): hitscan + multipoint, target selection,
 // autofire and auto-scope. Runs in hkCreateMove after the original, before anti-aim, and
@@ -2298,6 +2299,80 @@ namespace Ragebot {
         return r;
     }
 
+    // ---- backtrack (features/Records.hpp) ----
+    // After the live scan, when it found no visible point (nothing, or only a wallbang) or a
+    // visible one below the head: older records of the targets get a look. Per target (the
+    // live one first, then by FOV; kBtCands) its oldest usable record and its steadiest
+    // (Records::Pick); their capsule centres in hitbox priority order, at most kBtPerRec
+    // traces per record and kBtTraces in all. A record point counts like a live one (the
+    // trace reaches it or stops on the pawn, GroupOk, VisibleDamageOk): the server puts the
+    // pawn back there for the shot. It wins when the live result had nothing visible, or
+    // its hitbox comes before the live one's. The chosen record's capsules then stand in for
+    // the pawn's for the rest of the decision (hit chance, seed, BetterPoint, through
+    // Skeleton::g_capsOverride) and the press's history entry gets its timing
+    // (Records::ApplyShot). Tests: Records::g_dbgForce (dbg.bt_force): any record point wins;
+    // Records::g_dbgPeek (dbg.bt_peek): the live result is dropped (only records are shot).
+    // No autowall on records (the engine's bullet would meet the pawn where it is now).
+    constexpr int kBtTraces = 6, kBtPerRec = 2, kBtCands = 2;
+    inline volatile LONG g_btChosen = 0;   // decisions that went to an older record
+    inline Result BacktrackPick(uintptr_t local, const Vector3& eye, const Vector3& view, const Result& liveIn, int& traces) {
+        // tests (dbg.bt_peek): the live pose counts as hidden, as if the target just stepped behind cover
+        const Result live = Records::g_dbgPeek ? Result{} : liveIn;
+        if (!g_cfg.rage_backtrack || Records::g_liveTick != g_tick) return live;
+        bool force = Records::g_dbgForce;   // tests: a record whenever one has a point (oldest first)
+        if (!force && live.found && !live.wall && live.hitbox == HbHead) return live;
+        if (!live.found || live.wall) InterlockedIncrement(&Records::g_noLive);
+        PROFILE_ZONE_PER("rage backtrack", "game", DecideZone());
+        struct Tg { int slot; float fov; };
+        Tg ts[64]; int nt = 0;
+        for (int i = 1; i <= 64; ++i) {
+            const Records::Record* r0 = Records::Count(i) >= 2 ? Records::At(i, 0) : nullptr;
+            if (!r0 || r0->tick != g_tick || EntityCache::g_slotPawn[i].load(std::memory_order_relaxed) != r0->pawn) continue;
+            if (m_bGunGameImmunity && Read<bool>(r0->pawn + m_bGunGameImmunity)) continue;
+            float fov = Aimbot::FOVDist(view, Aimbot::CalcAngle(eye, r0->head));
+            if (!(fov <= g_cfg.rage_fov)) continue;
+            if (live.found && i == live.slot) fov = -1.f;
+            Tg k{ i, fov }; int j = nt++ - 1;
+            while (j >= 0 && ts[j].fov > k.fov) { ts[j + 1] = ts[j]; --j; }
+            ts[j + 1] = k;
+        }
+        Result best = force ? Result{} : live;
+        const Records::Record* bestRec = nullptr;
+        int used = 0;
+        Point pts[kMaxPoints];
+        for (int ti = 0; ti < nt && ti < kBtCands && used < kBtTraces; ++ti) {
+            const Records::Record* recs[2];
+            int nr = Records::Pick(ts[ti].slot, recs);
+            for (int k = 0; k < nr && used < kBtTraces; ++k) {
+                const Records::Record* rec = recs[k];
+                Records::Override(rec);
+                InterlockedIncrement(&Records::g_evals);
+                int np = BuildPoints(rec->pawn, eye, false, pts, kMaxPoints, g_tick);
+                for (int j = 0, per = 0; j < np && per < kBtPerRec && used < kBtTraces; ++j) {
+                    const Point& p = pts[j];
+                    if (best.found && !best.wall && p.hitbox >= best.hitbox) break;   // nothing better left here
+                    ++per; ++used;
+                    if (!TracePoint(local, eye, p, rec->pawn, traces)) {
+                        if (!Trace::Ok()) { Records::Override(nullptr); return live; }
+                        continue;
+                    }
+                    float dmg = -1.f; int hg = p.group;
+                    if (!GroupOk(rec->pawn, eye, p, hg)) continue;
+                    if (!VisibleDamageOk(rec->pawn, eye, p, dmg, hg)) continue;
+                    best = { true, ts[ti].slot, rec->pawn, p.pos, p.hitbox, p.index, false, dmg, 0 };
+                    bestRec = rec;
+                    break;
+                }
+            }
+        }
+        Records::Override(nullptr);
+        InterlockedAdd(&Records::g_btTraces, used);
+        if (!bestRec) return live;
+        Records::Select(g_tick, best.slot, *bestRec);
+        InterlockedIncrement(&g_btChosen);
+        return best;
+    }
+
     // ---- per tick state ----
     inline bool    g_pressNow   = false;   // this tick presses attack
     inline float   g_pressWhen  = 0.f;     // ... with its step at this time in the tick (PressWhen)
@@ -2421,7 +2496,7 @@ namespace Ragebot {
         if (keepPress || keepScope) {
             bool aimed = false;
             if (cmd.cmd) {
-                if (keepPress) PressAttack(cmd, g_pressWhen);
+                if (keepPress) { PressAttack(cmd, g_pressWhen); Records::ApplyShot(cmd, tick); }
                 if (keepScope) cmd.Press(UserCmd::IN_ATTACK2);
                 if (keepPress && g_target && ctx.pawn && ctx.alive) aimed = AimCmd(ctx);
             }
@@ -2475,6 +2550,7 @@ namespace Ragebot {
             Profile::Scope zDecide(DecideZone());
             int64_t q0 = Profile::Now();
             g_tick = tick;
+            Records::Tick(ctx, g_cfg.rage_backtrack, g_cfg.rage_team_check);   // backtrack records of this tick
             g_pressPrev = g_pressNow; g_scopePrev = g_scopeNow;
             // turned off with a press held and back on within its release tick: let go here
             if (g_offRel.tick == tick) { g_pressPrev |= g_offRel.attack; g_scopePrev |= g_offRel.attack2; }
@@ -2507,6 +2583,7 @@ namespace Ragebot {
                 int budget = (readyNow && g_lastCands == 1) ? kReadyBudget : kTraceBudget;
                 int nCands = 0;
                 Result r = Scan(local, eye, view, traces, reused, budget, &nCands);
+                r = BacktrackPick(local, eye, view, r, traces);   // an older record of a target instead (backtrack)
                 g_lastCands = nCands;
                 InterlockedIncrement(&g_scans);
                 g_traces = traces; g_reused = reused;
@@ -2628,6 +2705,7 @@ namespace Ragebot {
                                            m_bInReload ? (int)Read<bool>(weapon + m_bInReload) : -1,
                                            g_engageTick };
                                 InterlockedIncrement(&g_shotSeq);
+                                Records::NoteShot(g_shotSeq, tick, r.slot);
                             } else {
                                 InterlockedIncrement(&g_hcHeld);
                                 // hook point: held back by the hit chance; stop if running is why
@@ -2645,6 +2723,7 @@ namespace Ragebot {
             if (stopOn || g_stopNow) StopDecide(ctx, eligible, stopWanted, shot);
             if (g_stopNow) g_walkNow = false;   // walk would slow the counter-strafe
             g_walkRelease = g_walkPrev && !g_walkNow && !userWalk;
+            Records::EndDecide();   // the record's capsules no longer stand in for the pawn's
             int64_t dq = Profile::Now() - q0;
             g_decQpc += dq; InterlockedIncrement(&g_decN);
             if (dq > g_decMaxQpc) g_decMaxQpc = dq;
@@ -2660,7 +2739,7 @@ namespace Ragebot {
         // button-less step when no spare object is left: UserCmd::Cmd::Button)
         if (g_scopeNow)                   cmd.Press(UserCmd::IN_ATTACK2);
         else if (g_scopePrev)             cmd.Release(UserCmd::IN_ATTACK2);
-        if (g_pressNow)                   PressAttack(cmd, g_pressWhen);
+        if (g_pressNow) {                 PressAttack(cmd, g_pressWhen); Records::ApplyShot(cmd, tick); }
         else if (g_pressPrev) {
             // let go, unless the player holds attack themselves
             if (!Input::Down(VK_LBUTTON)) cmd.Release(UserCmd::IN_ATTACK);

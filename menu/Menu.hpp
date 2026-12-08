@@ -249,6 +249,15 @@ namespace Menu {
         ImGui::EndDisabled();
         if (g_cfg.rage_autowall && !Autowall::Ok())
             ImGui::TextDisabled("Autowall unavailable in this build: visible points only.");
+        ImGui::Checkbox("Backtrack", &g_cfg.rage_backtrack);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Also shoots where a target was a few ticks ago (the server rewinds it there): targets that just moved behind cover or out of a shot.");
+        ImGui::BeginDisabled(!g_cfg.rage_backtrack);
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderInt("Backtrack max", &g_cfg.rage_bt_ms, 1, 200, "%d ms", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How far back records go. The server's own limit (sv_maxunlag) applies on top.");
+        ImGui::EndDisabled();
         ImGui::EndDisabled();
         EndColumns(cols);
     }

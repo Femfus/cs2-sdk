@@ -120,6 +120,10 @@ struct Config {
     bool  rage_seedhc       = false;  // hit chance from the shot's exact spread seed (engine/Seed.hpp) instead of 128 samples
     int   rage_seedwait     = 0;      // with rage_seedhc: wait up to this many ticks (0-2) for a tick whose seed hits
 
+    // ---- Ragebot backtrack (features/Records.hpp) ----
+    bool  rage_backtrack    = true;   // shoot older records of a target (server lag compensation)
+    int   rage_bt_ms        = 200;    // how far back, ms (1-200; the server's sv_maxunlag also limits it)
+
     // ---- Online log (features/OnlineLog.hpp) ----
     bool  online_log        = true;   // [olog] lines in log.txt: every ragebot shot + outcome, summaries, camera under anti-aim, bhop
 

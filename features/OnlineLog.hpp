@@ -18,6 +18,7 @@
 #include "Movement.hpp"
 #include "Ragebot.hpp"
 #include "ShotLog.hpp"
+#include "Records.hpp"
 
 // Online log (g_cfg.online_log, default on): facts about every ragebot shot, the camera under
 // anti-aim and the bhop, written to %APPDATA%\MollySDK\log.txt through the non-blocking Log
@@ -34,7 +35,8 @@
 //            group, centre / multipoint, predicted damage, hit chance, the hit group the
 //            eye -> point line enters first on the client capsules (Ragebot::FirstCapsule),
 //            visible / autowall, the enemy's pose (pitch, yaw relative to us: facing / side /
-//            back), speed and flags, our speed, ping, tick.
+//            back), speed and flags, our speed, ping, backtrack ("bt 3t": the record shot
+//            was 3 ticks behind the live one, features/Records.hpp; "bt 0": the live one), tick.
 //   shot#N -> hit <group> <dmg> / miss (<reason>) / no fire / outcome unknown
 //            Hit = the server's hit counter (CCSPlayer_BulletServices::m_totalHitsOnServer,
 //            ShotLog::HitCounter) went up: the server's verdict, paired with the newest fired
@@ -253,8 +255,14 @@ namespace OnlineLog {
         uint32_t fl = pawn ? Read<uint32_t>(pawn + Movement::m_fFlags) : 0;
         float tSpeed = sqrtf(s.tVel.x * s.tVel.x + s.tVel.y * s.tVel.y);
         // the line eye -> point and the centre line (sent + punch): first capsule entered
+        // (a backtrack shot: the record's capsules, features/Records.hpp)
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = pawn ? Skeleton::HitboxPointsAt(pawn, in.tick, caps, Skeleton::kMaxBoxes) : 0;
+        const Records::Shot* bt = Records::ShotAtTick(in.tick);
+        if (bt && bt->slot != in.slot) bt = nullptr;
+        int btAge = bt ? bt->age : 0;
+        int n = 0;
+        if (bt && btAge > 0 && bt->n > 0) { n = bt->n; memcpy(caps, bt->caps, sizeof(Skeleton::Capsule) * (size_t)n); }
+        else n = pawn ? Skeleton::HitboxPointsAt(pawn, in.tick, caps, Skeleton::kMaxBoxes) : 0;
         int first = -1;
         Vector3 d = in.point - in.eye;
         float len = d.Length();
@@ -297,13 +305,15 @@ namespace OnlineLog {
         }
         int ping = PingMs(ctx.controller);
         float me = Speed2D(ctx.pawn);
+        char btS[16];   // backtrack: ticks behind the live record ("3t"), "0" = the live one
+        if (btAge > 0) snprintf(btS, sizeof(btS), "%dt", btAge); else snprintf(btS, sizeof(btS), "%s", "0");
         if (s.slot) {   // watch the target's health from here
             g_hpPawn[s.slot] = pawn; g_hp[s.slot] = pawn ? Read<int32_t>(pawn + EO::m_iHealth) : 0;
             g_drop[s.slot] = 0; g_pos[s.slot] = to;
         }
         InterlockedIncrement(&g_shots);
         ++g_sum.shots; ++g_sum.pShots[s.pose]; ++g_sum.cShots[s.pitchCls];
-        Log::Info("[olog] shot#%d -> %s (%d) %s | aim %s (%s) %s | first %s | dmg %s hc %s%s | %s%s | enemy pitch %.0f %s, yaw %.0f %s, %.0f u/s%s%s | me %.0f u/s ping %d | tick %d",
+        Log::Info("[olog] shot#%d -> %s (%d) %s | aim %s (%s) %s | first %s | dmg %s hc %s%s | %s%s | enemy pitch %.0f %s, yaw %.0f %s, %.0f u/s%s%s | me %.0f u/s ping %d | bt %s | tick %d",
                   s.id, name, s.slot, wn,
                   in.hitbox >= 0 && in.hitbox < Ragebot::HbCount ? Ragebot::kHitboxNames[in.hitbox] : "?", GroupName(aimed),
                   in.index >= Ragebot::kSurface ? "multipoint" : "center",
@@ -311,7 +321,7 @@ namespace OnlineLog {
                   in.wall ? "autowall" : "visible", in.fallback ? " fallback" : "",
                   ea.x, kPitchNames[s.pitchCls], yawRel, kPoseNames[s.pose], tSpeed,
                   (fl & Movement::FL_ONGROUND) ? " ground" : " air", (fl & FL_DUCKING) ? " duck" : "",
-                  me, ping, in.tick);
+                  me, ping, btS, in.tick);
     }
 
     // The hit group a health drop fits best (open-air prediction), -1 unknown.

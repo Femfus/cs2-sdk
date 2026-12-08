@@ -517,8 +517,19 @@ namespace Skeleton {
     inline int           g_tickCapsNext = 0;
     inline volatile LONG g_capsHits = 0, g_capsMisses = 0;   // debug: cache hits / fills
 
+    // Backtrack (features/Records.hpp): while set, HitboxPointsAt (tick >= 0) gives this pawn
+    // the capsules of an older record instead of its bones now. Game thread only; set and
+    // cleared inside one ragebot decision.
+    struct CapsOverride { uintptr_t pawn = 0; int n = 0; const Capsule* caps = nullptr; };
+    inline CapsOverride g_capsOverride{};
+
     // HitboxPoints through the cache. tick < 0: no caching.
     inline int HitboxPointsAt(uintptr_t pawn, int tick, Capsule* out, int cap) {
+        if (tick >= 0 && pawn && pawn == g_capsOverride.pawn && g_capsOverride.caps) {
+            int n = g_capsOverride.n < cap ? g_capsOverride.n : cap;
+            memcpy(out, g_capsOverride.caps, sizeof(Capsule) * (size_t)(n > 0 ? n : 0));
+            return n;
+        }
         if (tick < 0 || !pawn) return HitboxPoints(pawn, out, cap);
         uintptr_t bones = BoneArray(Node(pawn));
         if (!bones) return 0;

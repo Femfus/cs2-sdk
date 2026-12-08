@@ -1,0 +1,150 @@
+# Ragebot backtrack (T69; features/Records.hpp, Ragebot::BacktrackPick, tests/ScriptBacktrack.hpp).
+# The server lag-compensates other players to the attack history entry's render tick + fraction
+# (and its interpolation info); a backtrack press writes an older record's timing there and aims
+# at that record's capsules. Server truth on: the client fills the entry's target head / origin
+# check fields (cl_lagcompensation_test_auto_target), the press moves them to the record, and the
+# server logs how far its lag-compensated pose is from them ("Head pos diff", max error 0):
+# bt_lc_head_max ~0 = the server rewound to where the record said. bt_lc_fallback: shots the
+# server lag-compensated by target time / clamped to sv_maxunlag instead.
+# AK-47 at 800, no spread, hit chance 0, auto-stop off: a miss is a wrong pose, not spread.
+#   walk_off / walk_on   the bot walks its route: backtrack off vs on (default rules: a record
+#                        only when the live scan has no visible head). Compare hits / presses.
+#   walk_force           dbg.bt_force: a record whenever one has a visible point (oldest first,
+#                        ~12 ticks back = ~45 units behind a walking bot): every hit proves the
+#                        server rewound to the record (the live pose is far off).
+#   bt_ms50              the same with rage_bt_ms 50: no record older than 50 ms (3 ticks).
+#   peek_strafe          dbg.bt_peek: the live pose counts as hidden (as if the bot had just
+#                        stepped behind cover; the bot strafes, bot_strafe 1): only records are
+#                        shot, and they hit.
+#   peek_off             the same with backtrack off: nothing to shoot, no press.
+#   teleport             the bot re-placed (a jump): its records are thrown away (bt_teleports).
+# Records are only taken while the ragebot runs (the tests turn it on during fire only).
+# Run: python tests/run.py scripts/rage_backtrack.txt [dist=800 shots=30 wait=25]
+param dist 800
+param shots 30
+param wait 25
+spot nuke
+setup
+truth on
+cmd bot_knives_only 1
+bots 1
+weapon ak47
+set rage_autostop 0
+set rage_hitchance 0
+set rage_seedhc 0
+set rage_bt_ms 200
+cmd weapon_accuracy_nospread 1
+cleanup weapon_accuracy_nospread 0; bot_strafe 0; bot_stop 1; bot_ignore_players 0; bot_knives_only 0
+
+case walk_off backtrack off, the bot walks its route, $shots shots (baseline)
+set rage_backtrack 0
+place bot $dist
+botmove on
+wait 1
+fire $shots $wait
+botmove off
+expect bt_on == 0
+expect bt_presses == 0
+expect bt_picks == 0
+expect shots >= 20
+expect lc_head_p95 <= 1.0
+
+case walk_on backtrack on (default rules), the bot walks its route, $shots shots
+set rage_backtrack 1
+place bot $dist
+botmove on
+wait 1
+fire $shots $wait
+botmove off
+expect bt_on == 1
+expect bt_records >= 12
+expect shots >= 20
+expect bt_apply_fail == 0
+expect hits >= 18
+expect lc_head_p95 <= 1.0
+
+case walk_force dbg.bt_force: the oldest record with a visible point, the bot walks, $shots shots
+set rage_backtrack 1
+set dbg.bt_force 1
+place bot $dist
+botmove on
+wait 1
+fire $shots $wait
+botmove off
+set dbg.bt_force 0
+expect bot_speed_max >= 80
+expect bt_age_seen >= 4
+expect bt_presses >= 20
+expect bt_age_max >= 4
+expect bt_age_max <= 13
+expect bt_apply_fail == 0
+expect bt_applied >= 20
+expect bt_check_moved >= 20
+expect bt_truth_n >= 20
+expect bt_lc_fallback == 0
+expect bt_lc_head_max <= 1.0
+expect bt_lc_pos_max <= 0.5
+expect bt_hitrate >= 90
+
+case bt_ms50 rage_bt_ms 50 with dbg.bt_force: records no older than 3 ticks, the bot walks
+set rage_backtrack 1
+set rage_bt_ms 50
+set dbg.bt_force 1
+place bot $dist
+botmove on
+wait 1
+fire 20 $wait
+botmove off
+set dbg.bt_force 0
+set rage_bt_ms 200
+expect bt_presses >= 10
+expect bt_age_max <= 3
+expect bt_lc_fallback == 0
+expect bt_hitrate >= 90
+
+case peek_strafe dbg.bt_peek: the live pose hidden, only records shot, the bot strafes, 20 shots
+set rage_backtrack 1
+set dbg.bt_peek 1
+place bot $dist
+botmove on
+cmd bot_strafe 1
+wait 1
+fire 20 $wait
+cmd bot_strafe 0
+botmove off
+set dbg.bt_peek 0
+expect bt_nolive >= 20
+expect bt_live_presses == 0
+expect bt_presses >= 15
+expect bt_apply_fail == 0
+expect bt_lc_fallback == 0
+expect bt_lc_head_max <= 1.0
+expect bt_hitrate >= 90
+
+case peek_off dbg.bt_peek with backtrack off: nothing to shoot
+set rage_backtrack 0
+set dbg.bt_peek 1
+place bot $dist
+botmove on
+cmd bot_strafe 1
+wait 1
+fire 5 5
+cmd bot_strafe 0
+botmove off
+set dbg.bt_peek 0
+set rage_backtrack 1
+expect presses == 0
+
+case teleport the bot re-placed: its records are thrown away, no record across the jump
+# (records are taken while the ragebot runs: during fire)
+set rage_backtrack 1
+set dbg.bt_force 1
+place bot $dist
+fire 2 $wait
+place bot 650 64 now
+fire 5 $wait
+expect bt_teleports >= 1
+set dbg.bt_force 0
+expect bt_apply_fail == 0
+expect bt_lc_fallback == 0
+expect hits >= 4

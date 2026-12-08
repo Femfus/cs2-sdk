@@ -33,6 +33,7 @@
 #include "../features/ThirdPerson.hpp"
 #include "../features/VelocityGraph.hpp"
 #include "../features/Chams.hpp"
+#include "ScriptBacktrack.hpp"   // bt_* metrics (backtrack, features/Records.hpp)
 
 namespace Tests { namespace Script {
 
@@ -692,6 +693,7 @@ namespace Tests { namespace Script {
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
         if (MetricArenaPool(S, m, v)) return true;
         if (MetricChams(S, m, v)) return true;
+        if (Bt::Metric(S, r.local, m, v)) return true;
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
         // autowall now
@@ -1283,6 +1285,8 @@ namespace Tests { namespace Script {
         if (!a.empty()) { S.table.push_back(a); r.Out("%s", a.c_str()); }
         std::string d = DropSummary(S);
         if (!d.empty()) { S.table.push_back(d); r.Out("%s", d.c_str()); }
+        std::string bt = Bt::Summary(S);
+        if (!bt.empty()) { S.table.push_back(bt); r.Out("%s", bt.c_str()); }
     }
     // A fresh case `idx` (its stats from now on). StartCase: the next case; a retry after an
     // environment problem (EnvHandle) starts the same one again.
@@ -1294,6 +1298,7 @@ namespace Tests { namespace Script {
         S.cur.logStart = ShotLog::g_count;
         S.cur.tpHeld0 = Ragebot::g_tpHeld; S.cur.seedHeld0 = Ragebot::g_seedHeld;
         S.cur.groupRej0 = Ragebot::g_groupRejects;
+        Bt::CaseStart();
         S.cur.ologShots0 = OnlineLog::g_shots; S.cur.ologHits0 = OnlineLog::g_hits; S.cur.ologMiss0 = OnlineLog::g_misses;
         S.cur.ologNoFire0 = OnlineLog::g_nofire; S.cur.ologUnk0 = OnlineLog::g_unknown;
         S.foundTick = -1; S.needAfter = false;
