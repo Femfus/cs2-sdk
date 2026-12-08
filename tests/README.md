@@ -712,6 +712,7 @@ player's own settings.
 | `truth on\|off` | server truth: the server's per-shot logging cvars, the logging listener and its echo probe (fails the run if it does not come back: "server truth unavailable"); off at the end of the run |
 | `mimic on <yaw offset>\|off` | the bot copies our commands (`bot_knives_only 1; bot_mimic 1; bot_mimic_yaw_offset <yaw>`): our anti-aim angles, movement and jumps become its own; off: `bot_mimic 0` |
 | `expect_agree <max>` | at most `max` shots of the case where the predicted hit / miss differs from the server's (and at least one predicted) |
+| `bonediff on\|off` | client vs server bones of the first enemy bot, sampled every tick until off (`tests/BoneDiff.hpp`, offline only: fails the run if the server's pawns can't be read). Metrics `bd_*` and a `[bonediff]` line per case (see "Client vs server bones") |
 
 Movement conditions (`move`, `crouch`, `walk`, `bhop`, `jump on`, `strafe`, `circle`) are
 written into every command by `Tests::ApplyMove`, before Movement and the ragebot (which see
@@ -975,6 +976,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
 | `chams_mats.txt` | chams materials: all 9 styles available and each draws the enemy bot; Flat paints the set colour; Pulse / Rainbow / Rim colour changes every frame when animated, stands still at speed 0 (pulse the primary colour, rainbow grey at saturation 0 + brightness 0.5, rim = the rim colour); a new speed / scale / rim width remakes the layer materials and they still draw; a remake still loading (test hook) replaces the drawn pair only once loaded, one pending per material; Galaxy's three passes through the wall (XQZ); nothing drawn when off | ~300 colour changes a second animated |
 | `chams_overlay.txt` | chams textures and overlays: texture check verified, all 9 styles and 6 overlays available with every texture loaded; chams off + each overlay: the model's own material, then the overlay; each overlay over each style; pulse / rainbow overlay colour changes every frame, steady at speed 0, glow = colour x intensity; a new overlay speed remakes the galaxy / energy overlay materials; overlay through walls (chams off) draws the bot behind the thin wall; overlay off = no overlay draws; test hook: a missing texture found and never drawn (the style still draws), with a fallback the fallback draws; a missing `g_tMask2` takes only its own material away; Flat unavailable (test hook): the overlay still draws | 390 checks pass in ~75 s |
+| `bonediff.txt` | client vs server bones / head hitbox of a posed bot (T66), no shots: standing facing / backward / down (facing, pitch down) / back_down / side / side_down (backward + 90) / jit (jitter, mimic on); moving: mv_facing / mv_back_down (the bot mimics us walking A / D), walk (its own route). Checks only that the measurement ran and the server has the pose (`bd_ok`, `bd_n`, `bd_mismatch`, `bd_sv_head_height`, `bd_sv_pitch`, `bd_sv_yaw_rel`); the distances are the result. Params `dist`, `hold`, `jit` | not yet run |
 | `shotlog.txt` | online log (`[olog]` lines): per case its shot / hit / miss / no-fire lines equal the shot log's presses / hits / misses / nofire (`olog_*_err == 0`), a header was written; (a) AK at a standing bot, (b) Deagle at a bot looking backward + pitch down | not yet run |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
@@ -1011,6 +1013,47 @@ hitgroup is the head), and the hit chance / exact seed of a head point count onl
 whose first capsule is the head (`HitChanceWith` / `SeedHits`, `aimGroup`). Body points take any
 group, with the damage of the group met first. `dbg.rage_anygroup 1` (test switch) restores the old
 rule (any capsule) for a baseline in the same build.
+
+### Client vs server bones (`bonediff.txt`, `tests/BoneDiff.hpp`, T66)
+
+Online most ragebot misses were "resolver" misses (our seed said hit, the server said miss). The
+ragebot aims at the model's own hitboxes on the CLIENT's bones; `bonediff on` measures how far those
+are from the SERVER's. Offline the listen server runs in cs2.exe, so its pawns are read straight
+from server.dll's memory: read-only, every read SEH-guarded, only while a script has `bonediff on`.
+
+- Server pawn: engine2 `GameResourceServiceServerV001` -> its CGameEntitySystem, at the offset where
+  `GameResourceServiceClientV001` holds the client's (found by scanning the client service for
+  `client + dwEntityList`; not found: 0x58, logged). Identity chunks as on the client (+0x10, 512 x
+  0x70); the slot's handle must hold the index and the entity must point back at its identity. The
+  index is the client pawn's. A sample whose server origin is more than 64 units from the client's
+  counts as `bd_mismatch` and is left out.
+- Server fields from the server.dll schema scope: `CBaseEntity::m_CBodyComponent` ->
+  `CBodyComponent::m_pSceneNode` (the CSkeletonInstance), `CSkeletonInstance::m_modelState` /
+  `m_nHitboxSet`, `CModelState::m_hModel`, `CGameSceneNode::m_vecAbsOrigin`,
+  `CBaseEntity::m_flSimulationTime`, `CCSPlayerPawn::m_angEyeAngles`. The bone array (not a schema
+  field) is as far below `m_hModel` as on the client (0x80 vs 0xA0). The offsets are logged as
+  `[bonediff]` lines at the first `bonediff on`.
+- Bones by name (head_0, neck_0, pelvis) and the head hitbox (group 1 of the active set) from each
+  side's own CModel (`Skeleton::WithModel`), so the same model code reads both.
+- Ticks: each sample stores the server snapshot under its sim tick (`m_flSimulationTime` x 64). The
+  client bones are the ones the ragebot uses (last rendered frame, interpolated). Compared with:
+  **net** = the server snapshot of the client's latest networked sim tick; **best** = the closest
+  server snapshot within +-8 ticks (and its tick offset: how far the client's bones lag); **live** =
+  the server's newest.
+
+Metrics (per case, from `mark`; NaN = nothing measured, `expect` fails it as unavailable):
+`bd_ok` (server reader up), `bd_samples`, `bd_n` (samples at the networked tick), `bd_fail` (a side
+not readable / the bot dead on the server), `bd_mismatch`, `bd_net_miss` (no server snapshot of the
+client's tick), `bd_stale` (server sim tick and origin moved, its head bone did not: the server did
+not refresh its bones), `bd_head_avg` / `_max`, `bd_neck_avg` / `_max`, `bd_pelvis_avg` / `_max`
+(net, units), `bd_best_head_avg` / `_max`, `bd_lag_avg` (best tick - networked tick),
+`bd_live_head_avg`, `bd_head_fwd` / `_right` / `_up` (mean client - server head offset in the bot's
+frame: its server eye yaw), `bd_head_in_pct` (% of samples whose client head capsule centre lies
+inside the server's head capsule), `bd_head_out_max` (the farthest it lay outside), `bd_eye_pitch_diff_avg`
+/ `_max`, `bd_eye_yaw_diff_avg` / `_max` (client vs server `m_angEyeAngles`), `bd_sv_pitch`,
+`bd_sv_yaw_rel` (the server's eye pitch and yaw off the bot -> us line, averages), `bd_sv_head_height`
+(server head bone above its origin: a sanity check that the server bones are world-space). The case's
+`[bonediff]` line has all of them.
 
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument

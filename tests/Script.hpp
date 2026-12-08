@@ -25,6 +25,7 @@
 #include <limits>
 #include <algorithm>
 #include "ScriptParse.hpp"
+#include "BoneDiff.hpp"
 #include "Arena.hpp"
 #include "../engine/Autowall.hpp"
 #include "../features/HitFx.hpp"
@@ -668,6 +669,7 @@ namespace Tests { namespace Script {
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
         if (MetricArenaPool(S, m, v)) return true;
         if (MetricChams(S, m, v)) return true;
+        if (BoneDiff::Metric(m, v)) return true;
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
         // autowall now
@@ -1216,6 +1218,8 @@ namespace Tests { namespace Script {
         if (!t.empty()) { S.table.push_back(t); r.Out("%s", t.c_str()); }
         std::string a = AaSummary(S);
         if (!a.empty()) { S.table.push_back(a); r.Out("%s", a.c_str()); }
+        std::string bd = BoneDiff::Line(S.cur.name);
+        if (!bd.empty()) { S.table.push_back(bd); r.Out("%s", bd.c_str()); }
     }
     // A fresh case `idx` (its stats from now on). StartCase: the next case; a retry after an
     // environment problem (EnvHandle) starts the same one again.
@@ -1225,6 +1229,7 @@ namespace Tests { namespace Script {
         S.cur.name = name; S.cur.desc = desc;
         S.cur.idx = idx;
         S.cur.logStart = ShotLog::g_count;
+        BoneDiff::ResetCase();
         S.cur.tpHeld0 = Ragebot::g_tpHeld; S.cur.seedHeld0 = Ragebot::g_seedHeld;
         S.cur.groupRej0 = Ragebot::g_groupRejects;
         S.cur.ologShots0 = OnlineLog::g_shots; S.cur.ologHits0 = OnlineLog::g_hits; S.cur.ologMiss0 = OnlineLog::g_misses;
@@ -1421,6 +1426,7 @@ namespace Tests { namespace Script {
         // the bot: crouched, in the air, speed, health lost (deaths: the health it had left)
         uintptr_t pawn = 0;
         EnemySlot(r.local, pawn);
+        BoneDiff::Sample(r.local, pawn);          // "bonediff on" only
         if (c.botPawn) {
             int hp = Read<int32_t>(c.botPawn + EO::m_iHealth);
             bool dead = !IsAlive(c.botPawn) || hp <= 0;
@@ -1683,6 +1689,7 @@ namespace Tests { namespace Script {
         S.cur.logStart = ShotLog::g_count;
         S.nextCase = 0; S.table.clear();
         S.placed = S.botMoves = S.mimic = S.spotKicked = false;
+        BoneDiff::g_on = false;
         S.settleFrom = -1;
         S.lastTick = S.foundTick = -1; S.needAfter = false;
         S.lastSeq = Ragebot::g_shotSeq;
@@ -1702,7 +1709,7 @@ namespace Tests { namespace Script {
     inline void Replay(Run& r, State& S, const Instr& in) {
         size_t n = in.a.size() - 1;
         switch (in.v) {
-        case VSet: case VCmd: case VLeash: case VBotMove: case VMimic: case VCrouch: case VWalk: case VBhop:
+        case VSet: case VCmd: case VLeash: case VBotMove: case VMimic: case VCrouch: case VWalk: case VBhop: case VBoneDiff:
             Exec(r, S, in); return;
         case VJump:   if (n >= 1) Exec(r, S, in); return;                                     // not a single "jump"
         case VStrafe: case VCircle: if (in.a[1] == "on" || in.a[1] == "off") Exec(r, S, in); return;
@@ -2640,6 +2647,7 @@ namespace Tests { namespace Script {
             c.spSum = c.spMax = c.spRatioMax = 0.f;
             c.botSamples = c.botDuckTicks = c.botAirTicks = c.botDmg = c.botDeaths = 0; c.botSpMax = 0.f;
             c.botAngN = 0; c.botPitchMin = c.botYawRelMin = 1e9f; c.botPitchMax = c.botYawRelMax = -1e9f;
+            BoneDiff::ResetCase();
             c.errMax = 0.f; c.errSum = 0.0; c.errN = 0;
             for (int& t : c.penTicks) t = 0;
             c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0;
@@ -2721,6 +2729,12 @@ namespace Tests { namespace Script {
             if (!S.mimicClean) { S.mimicClean = true; r.cleanup.push_back("bot_mimic 0; bot_mimic_yaw_offset 0; bot_knives_only 0"); }
             S.mimic = true;
             RefreshCase(S);
+            return Next;
+
+        case VBoneDiff:
+            BoneDiff::g_on = OnOff(a[1]);
+            if (BoneDiff::g_on && !BoneDiff::Init()) return r.Failf("bonediff: server reader unavailable: %s", BoneDiff::g_why);
+            r.Out("bonediff %s", BoneDiff::g_on ? "on (server reader ready)" : "off");
             return Next;
 
         case VExpectAgree: {

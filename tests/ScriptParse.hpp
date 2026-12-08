@@ -19,12 +19,14 @@
 #include <cctype>
 #include <functional>
 
+namespace Tests { namespace BoneDiff { inline bool Known(const std::string& m); } }   // tests/BoneDiff.hpp (bd_* metrics)
+
 namespace Tests { namespace Script {
 
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
         VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint,
-        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VCount
+        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VBoneDiff, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -62,6 +64,7 @@ namespace Tests { namespace Script {
         { "arena",        "arena [radius 64..4000, default 600] [reach along its open direction] | arena off (an open flat floor, re-centred while moving; tests/Arena.hpp)" },
         { "mate",         "mate <dist> [side] (a team-mate bot, added if there is none, put dist units in front of the spot)" },
         { "turn",         "turn <deg per tick, -45..45> | turn off (the view yaw turns every tick: setang)" },
+        { "bonediff",     "bonediff on|off (client vs server bones of the bot, bd_* metrics: tests/BoneDiff.hpp)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -184,6 +187,7 @@ namespace Tests { namespace Script {
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>
         if (m.size() > 9 && m.compare(0, 9, "rage_gun.") == 0) return true;   // rage_gun.<def>
+        if (BoneDiff::Known(m)) return true;                                  // bd_* (tests/BoneDiff.hpp)
         // why presses did not fire / shots missed / ticks lost speed (tests/Diag.hpp)
         if (m.size() > 7 && m.compare(0, 7, "nofire.") == 0) return Diag::NameIndex(Diag::kNoFireNames, Diag::NfCount, m.substr(7)) > 0;
         if (m.size() > 9 && m.compare(0, 9, "missdiag.") == 0) return Diag::NameIndex(Diag::kMissNames, Diag::MdCount, m.substr(9)) > 0;
@@ -448,6 +452,7 @@ namespace Tests { namespace Script {
                     return true;
                 }
                 case VTruth:   return n == 1 && onoff(1) ? true : usage();
+                case VBoneDiff: return n == 1 && onoff(1) ? true : usage();
                 case VMimic:
                     if (n == 1 && a[1] == "off") return true;
                     return n == 2 && a[1] == "on" && Num(a[2], d) && d >= -180.0 && d <= 180.0 ? true : usage();
