@@ -2121,7 +2121,7 @@ namespace Tests { namespace Script {
                 else { double v[4]; for (int k = 0; k < 4; ++k) Num(a[k + 1], v[k]); sp = { (float)v[0], (float)v[1], (float)v[2], (float)v[3] }; }
                 S.haveSpot = true;
                 S.spotKicked = false;                    // bots stay unless they block the line of sight (below)
-                r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw);
+                r.Cmd("sv_cheats 1; setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw);
                 return Wait;
             }
             if (S.mapAt) {
@@ -2142,7 +2142,7 @@ namespace Tests { namespace Script {
             Vector3 o = GetAbsOrigin(r.local);
             bool at = Dist2D(o, Vector3(sp.x, sp.y, 0.f)) < 24.f;
             if (!at && r.StepMs() < 2000 && (r.tick % 16) == 0)
-                r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw);
+                r.Cmd("sv_cheats 1; setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw);
             if (a[1] != "nuke") {
                 if (at) { r.Out("spot (%.0f %.0f %.0f) yaw %.0f", o.x, o.y, o.z, sp.yaw); return Next; }
                 return r.StepMs() > 3000 ? r.Failf("not on the spot (%.0f %.0f) after 3 s", sp.x, sp.y) : Wait;
