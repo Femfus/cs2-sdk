@@ -58,6 +58,7 @@ namespace Records {
 
     constexpr int   kMax      = 16;      // records per slot (16 ticks = 250 ms at 64 tick)
     constexpr float kTeleport = 64.f;    // units between two records: a teleport
+    constexpr float kStill    = 1.f;     // a record this close to the live origin: no gain (Pick)
     constexpr float kTickDt   = 1.f / 64.f;
     constexpr float kMargin   = 1.5f;    // ticks kept off the server's unlag limit (latency jitter)
     constexpr int   kShots    = 64;      // shot ring (OnlineLog / tests)
@@ -111,7 +112,7 @@ namespace Records {
 
     // ---- counters (debug line, tests) ----
     inline volatile LONG g_captures = 0, g_teleports = 0, g_picks = 0, g_applied = 0, g_applyFail = 0,
-                         g_checkMoved = 0, g_evals = 0, g_btTraces = 0;
+                         g_checkMoved = 0, g_evals = 0, g_btTraces = 0, g_stillSkips = 0;
     inline int  g_ageMaxSeen = 0;
     inline bool g_dbgForce = false;    // tests (dbg.bt_force 1): shoot a record whenever one has a point
     inline bool g_dbgPeek  = false;    // tests (dbg.bt_peek 1): the live pose counts as hidden (only records are shot)
@@ -241,28 +242,45 @@ namespace Records {
         return true;
     }
 
+    // A record of the target where it stands now (origin within kStill of the live record):
+    // no gain. Its pose differs from the live one only by animation, and measured (T69,
+    // rage / rage_quick, a standing bot shot from behind) that is the hit reaction: for ~10
+    // ticks after each hit the head dips up to ~7 units forward / down, the line to its
+    // centre meets the neck / upper back first and the head rule (GroupOk) drops the live
+    // head, while the record from before the hit still has it upright, so every other shot
+    // went to a 9-10 tick old record. The live pose is shot as soon as the flinch is over
+    // (standing, backtrack off: 30 / 30 hits), and whether the server's rewind reproduces the
+    // client's flinch is not measured: records of a stationary target are not used.
+    inline bool Still(const Record& r, const Record& live) { return (r.origin - live.origin).Length() < kStill; }
+
     // Older records worth a look for slot (at most 2): the oldest usable one, and the
     // steadiest other one (on the ground, slowest; a jumping / running enemy's older pose
-    // is a different shape from the drawn one). Returns how many were written to out.
+    // is a different shape from the drawn one). Records where the target still stands
+    // (Still) are skipped. Returns how many were written to out.
     inline int Pick(int slot, const Record** out) {
         int n = 0;
         const Record* oldest = nullptr; const Record* steady = nullptr;
         float steadyScore = 1e9f;
         int cnt = Count(slot);
+        const Record* live = At(slot, 0);
+        if (!live) return 0;
+        bool still = false;
         for (int i = 1; i < cnt; ++i) {
             const Record* r = At(slot, i);
             float age = 0.f;
             if (!r || !Usable(*r, &age)) continue;
+            if (Still(*r, *live)) { still = true; continue; }
             int a = (int)(age + 0.5f);
             if (a > g_ageMaxSeen) g_ageMaxSeen = a;
             oldest = r;    // later i = older
         }
         for (int i = 1; i < cnt; ++i) {
             const Record* r = At(slot, i);
-            if (!r || r == oldest || !Usable(*r)) continue;
+            if (!r || r == oldest || !Usable(*r) || Still(*r, *live)) continue;
             float sp = sqrtf(r->vel.x * r->vel.x + r->vel.y * r->vel.y) + (r->Ground() ? 0.f : 1000.f);
             if (sp < steadyScore) { steadyScore = sp; steady = r; }
         }
+        if (still) InterlockedIncrement(&g_stillSkips);
         if (oldest) out[n++] = oldest;
         if (steady) out[n++] = steady;
         return n;

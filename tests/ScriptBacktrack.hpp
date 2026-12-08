@@ -21,6 +21,7 @@
 //   bt_applied / bt_apply_fail   presses whose attack history entry got / did not get the record's timing
 //   bt_check_moved   presses whose lag-comp check fields (truth on) were moved to the record
 //   bt_teleports     record histories thrown away for a jump since the case start
+//   bt_still         record looks that skipped records of a target standing where it is now (Records::Still)
 //   bt_evals / bt_traces   records looked at / traces spent on them since the case start
 //   bt_age_seen      oldest usable record seen at a decision since the case start (ticks)
 //   bt_records       records held now for the first enemy bot
@@ -34,13 +35,13 @@
 //   live_lc_head_max the same head check over the live presses (baseline)
 namespace Tests { namespace Script { namespace Bt {
 
-    struct Base { long noLive = 0, picks = 0, applied = 0, applyFail = 0, teleports = 0, checkMoved = 0, evals = 0, traces = 0; };
+    struct Base { long noLive = 0, picks = 0, applied = 0, applyFail = 0, teleports = 0, checkMoved = 0, evals = 0, traces = 0, still = 0; };
     inline Base g_base{};
 
     inline void CaseStart() {
         g_base.noLive = Records::g_noLive; g_base.picks = Records::g_picks; g_base.applied = Records::g_applied; g_base.applyFail = Records::g_applyFail;
         g_base.teleports = Records::g_teleports; g_base.checkMoved = Records::g_checkMoved;
-        g_base.evals = Records::g_evals; g_base.traces = Records::g_btTraces;
+        g_base.evals = Records::g_evals; g_base.traces = Records::g_btTraces; g_base.still = Records::g_stillSkips;
         Records::g_ageMaxSeen = 0;
     }
 
@@ -94,6 +95,7 @@ namespace Tests { namespace Script { namespace Bt {
         if (m == "bt_check_moved") { v = (double)(Records::g_checkMoved - g_base.checkMoved); return true; }
         if (m == "bt_teleports") { v = (double)(Records::g_teleports - g_base.teleports); return true; }
         if (m == "bt_evals") { v = (double)(Records::g_evals - g_base.evals); return true; }
+        if (m == "bt_still") { v = (double)(Records::g_stillSkips - g_base.still); return true; }
         if (m == "bt_traces") { v = (double)(Records::g_btTraces - g_base.traces); return true; }
         if (m == "bt_age_seen") { v = Records::g_ageMaxSeen; return true; }
         if (m == "bt_records") {

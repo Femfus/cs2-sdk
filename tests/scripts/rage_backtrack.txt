@@ -18,6 +18,9 @@
 #                        shot, and they hit.
 #   peek_off             the same with backtrack off: nothing to shoot, no press.
 #   teleport             the bot re-placed (a jump): its records are thrown away (bt_teleports).
+#   still                a standing bot, default rules: its records are never shot (Records::Still:
+#                        an older record of a target where it stands now differs only by animation,
+#                        the hit reaction; the live pose is shot once that is over).
 # Records are only taken while the ragebot runs (the tests turn it on during fire only).
 # Run: python tests/run.py scripts/rage_backtrack.txt [dist=800 shots=30 wait=25]
 param dist 800
@@ -148,3 +151,12 @@ set dbg.bt_force 0
 expect bt_apply_fail == 0
 expect bt_lc_fallback == 0
 expect hits >= 4
+
+case still a standing bot, backtrack on (default rules): no record of it is shot
+set rage_backtrack 1
+place bot $dist
+wait 1
+fire 20 $wait
+expect bt_presses == 0
+expect bt_still >= 1
+expect hits >= 18

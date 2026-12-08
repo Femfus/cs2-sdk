@@ -111,6 +111,7 @@ namespace Rage2 {
         int  lastTick = -1, ticks = 0, found = 0;
         // check 3
         long ptN = 0, ptOut = 0, ptNoCap = 0, lineN = 0, lineOut = 0, mpN = 0, mpOut = 0, surfDec = 0;
+        long recDec = 0;                // decisions at a backtrack record (checked against its capsules)
         float ptWorst = -1e9f, lineWorst = -1e9f, mpWorst = -1e9f;
         // check 5 (+ 6: team)
         LONG seqLast = 0;
@@ -152,6 +153,12 @@ namespace Rage2 {
                     ++teamTicks;
                     Note("tick %d: target slot %d is a team mate", r.ctx->tick, Ragebot::g_target);
                 }
+                // a backtrack decision (features/Records.hpp) aimed at an older record of the
+                // target: its point / line / multipoints are checked against that record's
+                // capsules (what the decision aimed at), through the same override the ragebot used
+                const Records::Sel& bt = Records::g_sel;
+                bool rec = pawn && bt.active && bt.tick == Ragebot::g_tick && bt.slot == Ragebot::g_target && bt.rec.pawn == pawn;
+                if (rec) { ++recDec; Skeleton::g_capsOverride = { pawn, bt.rec.n, bt.rec.caps }; }
                 Skeleton::Capsule caps[Skeleton::kMaxBoxes];
                 int n = pawn ? Skeleton::HitboxPointsAt(pawn, Ragebot::g_tick, caps, Skeleton::kMaxBoxes) : 0;
                 if (Ragebot::g_point >= Ragebot::kSurface) ++surfDec;
@@ -194,6 +201,7 @@ namespace Rage2 {
                         }
                     }
                 }
+                if (rec) Skeleton::g_capsOverride = {};
             }
             // ---- presses since the last tick ----
             LONG seq = Ragebot::g_shotSeq;
@@ -243,8 +251,8 @@ namespace Rage2 {
         // The checks of the case. mateOk: presses at team mates are expected (FFA).
         void Report(Run& r, const char* name, bool mateOk = false) const {
             if (!first.empty()) r.Out("%s: first violation: %s", name, first.c_str());
-            r.AddCheck(ptOut == 0 && ptNoCap == 0, "%s: every aimed point inside its hitbox capsule (%ld decisions, %ld outside, %ld without a capsule; worst %.3f u, limit %.2f)",
-                       name, ptN, ptOut, ptNoCap, ptN ? ptWorst : 0.f, kPtEps);
+            r.AddCheck(ptOut == 0 && ptNoCap == 0, "%s: every aimed point inside its hitbox capsule (%ld decisions, %ld outside, %ld without a capsule; worst %.3f u, limit %.2f; %ld at a backtrack record, its capsules)",
+                       name, ptN, ptOut, ptNoCap, ptN ? ptWorst : 0.f, kPtEps, recDec);
             if (lineN) r.AddCheck(lineOut == 0, "%s: the sent angles + punch line passes through the chosen capsule (%ld, %ld off; worst %.3f u, limit %.2f)",
                                   name, lineN, lineOut, lineWorst, kLineEps);
             if (mpN) r.AddCheck(mpOut == 0, "%s: every multipoint point inside its capsule (%ld points, %ld outside; worst %.3f u, limit %.2f)",
@@ -376,8 +384,10 @@ namespace Rage2 {
     // ignored). Health: fov_line hits L 6 times, fov_side B 3 times (head x0.05: ~5-7 a hit),
     // so L < B < H in health while B is the closest visible one: every mode picks differently
     // from another (FOV L, distance B, health L, FOV turned to B: B).
-    // The rule each tick: among live enemies inside rage_fov whose selected centres are visible
-    // (CentreVisible: what the scan can aim at, autowall off), the lowest score (Ragebot::
+    // The rule each tick: among live enemies inside rage_fov with a selected centre the scan can
+    // shoot (RuleShootable: visible, autowall off, and its line meets the aimed group first, the
+    // ragebot's head rule: a head that dips behind the neck / back in the hit reaction after
+    // each of fov_line's / fov_side's hits is no candidate), the lowest score (Ragebot::
     // Candidates' scores; ties within 1e-3 either). The chosen one must be that and visible.
     // =====================================================================================
     enum PickKind { PFovLine, PFovSide, PFovHidden, PDist, PHealth, PCycle };
@@ -422,7 +432,7 @@ namespace Rage2 {
                 case Ragebot::SelHealth:   sc = (float)Read<int32_t>(p + EO::m_iHealth); break;
                 default:                   sc = fov; break;
             }
-            bool vis = CentreVisible(r.local, p, r.ctx->eye);
+            bool vis = RuleShootable(r.local, p, r.ctx->eye, r.ctx->tick);   // visible as the ragebot's head rule judges it (T69)
             if (vis) { ++nVis; if (sc < best) best = sc; }
             if (i == chosen) { chosenScore = sc; chosenVis = vis; }
         }

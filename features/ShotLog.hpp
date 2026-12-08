@@ -127,6 +127,8 @@ namespace ShotLog {
         bool    visible;       // trace eye -> point reached the target at the press
         bool    centreEff;     // centre line (sent + punch) hits a capsule
         bool    centreAim;     // centre line along the sent angles hits a capsule
+        int     btAge;         // a backtrack press: ticks the record was behind the live one (0 = live);
+                               // centreEff / centreAim / centreLag / hc / predHit use the record's capsules
         float   punchLen;      // |punch| in degrees
         bool    fired;
         int     fireTick;
@@ -201,9 +203,15 @@ namespace ShotLog {
 
     // Does the line from eye along `ang` hit one of the pawn's hitbox capsules?
     // off: shift every capsule by this much (the target somewhere else along its path).
+    // (a backtrack press: the record's capsules, through Skeleton::g_capsOverride, see Tick)
     inline bool LineHits(uintptr_t pawn, const Vector3& eye, const Vector3& ang, float range, const Vector3& off = {}) {
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = Skeleton::HitboxPoints(pawn, caps, Skeleton::kMaxBoxes);
+        const Skeleton::CapsOverride& ov = Skeleton::g_capsOverride;
+        int n = 0;
+        if (pawn && pawn == ov.pawn && ov.caps) {
+            n = ov.n < Skeleton::kMaxBoxes ? ov.n : Skeleton::kMaxBoxes;
+            memcpy(caps, ov.caps, sizeof(Skeleton::Capsule) * (size_t)(n > 0 ? n : 0));
+        } else n = Skeleton::HitboxPoints(pawn, caps, Skeleton::kMaxBoxes);
         const float kDeg = 0.017453292f;
         float sp = sinf(ang.x * kDeg), cp = cosf(ang.x * kDeg), sy = sinf(ang.y * kDeg), cy = cosf(ang.y * kDeg);
         Vector3 end = eye + Vector3(cp * cy, cp * sy, -sp) * range;
@@ -244,6 +252,7 @@ namespace ShotLog {
         (void)client_base;
         float speed = s.tVel.Length();
         bool moved = speed > kTeleport || s.tDev > kPathDev || (speed > 10.f && s.centreEff && !s.centreLag);
+        if (s.btAge) moved = false;   // a backtrack press: the server puts the target back on the record, wherever it went since
         if (s.in.wall) {
             // fired through a wall on purpose: not occlusion
             s.wallMiss = s.in.dmg > 0.f;
@@ -372,6 +381,13 @@ namespace ShotLog {
                 s.tVel = slot ? vel[slot] : Vector3{};
                 s.tYaw = s.in.pawn ? Read<Vector3>(s.in.pawn + EO::m_angEyeAngles).y : 0.f;
                 s.visible = Visibility::PointVisible(local, s.in.eye, s.in.point, s.in.pawn);
+                // a backtrack press (features/Records.hpp) aimed at an older record: the centre
+                // line, hit chance and seed are judged against that record's capsules (the pose
+                // the server rewinds the target to), not the pawn's live ones, or a spread miss
+                // whose line misses the live pose reads as "recoil"
+                const Records::Shot* bt = Records::ShotOf(seq);
+                s.btAge = (bt && bt->age > 0 && bt->n > 0 && bt->slot == s.in.slot) ? bt->age : 0;
+                if (s.btAge) Skeleton::g_capsOverride = { s.in.pawn, bt->n, bt->caps };
                 float range = s.dist + 128.f;
                 s.centreEff = LineHits(s.in.pawn, s.in.eye, s.in.ang + s.in.punch, range);
                 s.centreAim = LineHits(s.in.pawn, s.in.eye, s.in.ang, range);
@@ -400,6 +416,7 @@ namespace ShotLog {
                                                   s.predSpread, s.predInacc, &s.seedPred);
                     s.havePred = true;
                 }
+                if (s.btAge) Skeleton::g_capsOverride = {};
             }
         }
 

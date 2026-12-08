@@ -1667,6 +1667,34 @@ namespace Tests {
         }
     }
 
+    // ---- "visible" as the ragebot judges it (T69) ----
+    // A selected hitbox centre (multipoint aside) that the eye sees AND whose centre line meets
+    // the aimed group first (Ragebot::GroupOk's head / neck rule, B5 / T64; the client capsules
+    // of this tick). A bot whose head line meets the neck / back first (facing away, or the
+    // ~10 ticks of hit reaction after each hit, when the head dips) has a visible head the
+    // ragebot does not shoot: with head-only hitboxes it is no candidate, and the target rules
+    // (rage_pick "best visible", rage_settings tgt_*) must not expect it chosen. Not a copy of
+    // GroupOk (which counts g_groupRejects): FirstCapsule + LineGroupOk directly.
+    inline bool RuleShootable(uintptr_t local, uintptr_t pawn, const Vector3& eye, int tick) {
+        Ragebot::Point pts[Ragebot::kMaxPoints];
+        int n = Ragebot::BuildPoints(pawn, eye, false, pts, Ragebot::kMaxPoints, tick);
+        Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+        int nc = Skeleton::HitboxPointsAt(pawn, tick, caps, Skeleton::kMaxBoxes);
+        for (int i = 0; i < n; ++i) {
+            if (!Visibility::PointVisible(local, eye, pts[i].pos, pawn)) continue;
+            if (Ragebot::g_dbgAnyGroup) return true;
+            Vector3 d = pts[i].pos - eye;
+            float len = d.Length();
+            int hg = pts[i].group;
+            if (nc > 0 && len > 1.f) {
+                int f = Ragebot::FirstCapsule(eye, d * (1.f / len), len + 1.f, caps, nc);
+                if (f >= 0) hg = caps[f].group;
+            }
+            if (Ragebot::LineGroupOk(Ragebot::AimGroup(pts[i].hitbox), hg)) return true;
+        }
+        return false;
+    }
+
     // ---- scenario "rage_settings": every ragebot setting does what it says ----
     // Setup as "rage" (de_nuke spot, one bot `dist` in front, test damage scales). Each case
     // sets the config from code (TestConfig, then the case's rage_* fields) and runs the
@@ -1965,6 +1993,8 @@ namespace Tests {
                         for (int i = 1; i <= 64; ++i) {
                             uintptr_t p = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
                             if (!p || p == r.local || Read<uint8_t>(p + EO::m_iTeamNum) == team || !IsAlive(p)) continue;
+                            // (T69) only a bot the ragebot can shoot now: a head the group rule drops is no candidate
+                            if (!RuleShootable(r.local, p, r.ctx->eye, r.ctx->tick)) continue;
                             Vector3 head;
                             if (!Skeleton::BonePos(p, Skeleton::Head, head)) continue;
                             float sc;
@@ -2122,8 +2152,12 @@ namespace Tests {
             // hit chance: higher = fewer presses, all of them more accurate
             const SetRes *h0 = find("hc0"), *h30 = find("hc30"), *h60 = find("hc60"), *h90 = find("hc90");
             if (h0 && h30 && h60 && h90) {
-                r.AddCheck(h90->presses >= 1 && h90->presses + 3 <= h0->presses,
-                           "hit chance: hc 90 presses less in 1.5 s than hc 0 (0/30/60/90: %d %d %d %d; 90 >= 1 and <= 0's - 3)",
+                // (T69) no ">= 1" for hc 90 any more: head-only, the hit chance counts only the rays
+                // that meet the head first (B5 / T53 head rule), and from this spot (800 u, AK standing,
+                // the bot's back to us) that stays under 90 (hc 60's presses come at 63-70): 0 presses
+                // is the rule working. Presses at hc 90 need a body case (any group counts).
+                r.AddCheck(h90->presses + 3 <= h0->presses,
+                           "hit chance: hc 90 presses less in 1.5 s than hc 0 (0/30/60/90: %d %d %d %d; 90 <= 0's - 3)",
                            h0->presses, h30->presses, h60->presses, h90->presses);
                 r.AddCheck(h90->hits * 2 >= h90->fired, "hit chance: hc 90 hits %d/%d (>= half)", h90->hits, h90->fired);
                 float r0 = h0->fired ? 100.f * h0->hits / h0->fired : 0.f, r90 = h90->fired ? 100.f * h90->hits / h90->fired : 0.f;
