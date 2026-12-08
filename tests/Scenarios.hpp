@@ -304,7 +304,7 @@ namespace Tests {
             if (!strcmp(r.Param("spot", "nuke"), "nuke") && !st->mapTried) {
                 st->mapTried = true;
                 r.Out("spot not usable here (at=%d free=%.0f low=%.0f): loading de_nuke", at, free, freeLow);
-                r.Cmd("map de_nuke");
+                r.Cmd("%s", MapCmd("de_nuke").c_str());   // T52: the pinned game type / mode
                 st->mapAt = GetTickCount64();
                 return Wait;
             }
@@ -2548,9 +2548,10 @@ namespace Tests {
 }   // namespace Tests
 #include "ScenariosRage2.hpp"   // T40: rage_pick, rage_geo, rage_lat, rage_safe, aa_server
 #include "ScenariosMoveVis.hpp"   // T41: bhop_long, strafe_theory, move_env, esp_align, vis_cost
+#include "ScenariosEnv.hpp"   // T52: env (the pinned environment read back)
 namespace Tests {
 
-    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, diag, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip, sanity, perf, legit, life_probe, rage_pick, rage_geo, rage_lat, rage_safe, aa_server, bhop_long, strafe_theory, move_env, esp_align, vis_cost"; }
+    inline const char* ScenarioList() { return "rage, rage_quick, rage_move, rage_moving, rage_settings, stop_phys, steps, diag, smoke, bhop, antiaim, probe, cmd, cfg_roundtrip, sanity, perf, legit, life_probe, rage_pick, rage_geo, rage_lat, rage_safe, aa_server, bhop_long, strafe_theory, move_env, esp_align, vis_cost, env"; }
 
     inline bool BuildScenario(Run& r) {
         if (r.scenario == "rage")       { BuildRage(r, false); return true; }
@@ -2581,6 +2582,7 @@ namespace Tests {
         if (r.scenario == "move_env")      { MoveVis::BuildMoveEnv(r); return true; }
         if (r.scenario == "esp_align")     { MoveVis::BuildEspAlign(r); return true; }
         if (r.scenario == "vis_cost")      { MoveVis::BuildVisCost(r); return true; }
+        if (r.scenario == "env")           { Env::BuildEnv(r); return true; }   // T52 (tests/ScenariosEnv.hpp)
         return false;
     }
 }

@@ -454,19 +454,9 @@ namespace Tests {
     // player happens to hold slot 0 and server.dll stayed loaded from an earlier local game
     // passes 2-4; signal 1 already keeps every VAC server out. The net channel's loopback flag
     // would be exact but its engine slot is not verified on this build.
-    // Opt-out for signal 1 only (user decision 2026-12-08: the test account is already
-    // VAC banned, so it cannot join VAC servers anyway): the file
-    // %APPDATA%\MollySDK\tests\allow_secure.txt. Signals 2-4 still apply.
-    inline bool AllowSecure() {
-        char base[MAX_PATH];
-        DWORD n = GetEnvironmentVariableA("APPDATA", base, MAX_PATH);
-        if (!n || n >= MAX_PATH - 64) return false;
-        std::string f = std::string(base) + "\\MollySDK\\tests\\allow_secure.txt";
-        return GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES;
-    }
     inline bool InsecureCmdLine() {
         const char* c = GetCommandLineA();
-        return (c && strstr(c, "-insecure") != nullptr) || AllowSecure();
+        return c && strstr(c, "-insecure") != nullptr;
     }
     struct ServerKind { bool rulesOk = false, valveDS = false, queuedMM = false; };
     inline ServerKind ReadServerKind(uintptr_t client);   // below ReadRound (same proxy entity)
@@ -550,6 +540,45 @@ namespace Tests {
     // Lines Finish sends after the run's own cleanup, whatever the scenario did to r.cleanup
     // (T44 A1/A2): the focus-sleep default back, and the network simulation off if any
     // net_fakelag / net_fakeloss went out.
+    // ---- the pinned environment (T52) ----
+    // Every run (Start) sends these before its scenario's own setup, so a result does not depend
+    // on what an earlier run, the lifecycle loop or the main menu left on the server (2026-12-07:
+    // bots stopped walking / joining for the rest of a session after main-menu map loads).
+    // Scenarios override what they need after it (their setup steps run later). Names and
+    // defaults from the CS2 convar list (s2docs, build data); "suite" = not the game's default
+    // but the value the suite was written for. pin=0 in the request skips it.
+    //   game_type 0 / game_mode 1        classic competitive (the convars' own defaults); applies
+    //                                    at the next map load, so every "map" we send has it in
+    //                                    front too (MapCmd)
+    //   host_timescale 1, physics / movement at the game's defaults
+    //   mp_free_armor 0                  default (an armored bot takes less per hit: 2026-12-05)
+    //   mp_respawn_immunitytime -1       suite: negative = off (0 is NOT off, tests/Script.hpp setup)
+    //   sv_infinite_ammo 1, mp_freezetime 0   suite (every setup sets them)
+    //   mp_teammates_are_enemies 0, damage scales 1, weapon_accuracy_nospread 0: defaults
+    //   bot behaviour cvars at their defaults; bot_all_weapons undoes bot_knives_only (a command
+    //   with no convar to reset). bot_quota is left alone (scenarios kick / add their own bots).
+    inline constexpr const char* kPinMode = "game_type 0; game_mode 1";
+    inline const char* const kPinned[] = {
+        kPinMode,
+        "sv_cheats 1; host_timescale 1",
+        "sv_gravity 800; sv_jump_impulse 301.99338; sv_accelerate 5.5; sv_airaccelerate 12; sv_air_max_wishspeed 30; "
+        "sv_friction 5.2; sv_stopspeed 80; sv_maxspeed 320; sv_maxvelocity 3500; sv_wateraccelerate 10; sv_waterfriction 1; "
+        "sv_staminamax 80; sv_autobunnyhopping 0; sv_enablebunnyhopping 0",
+        "mp_free_armor 0; mp_respawn_immunitytime -1; sv_infinite_ammo 1; mp_freezetime 0; mp_teammates_are_enemies 0; "
+        "weapon_accuracy_nospread 0; mp_damage_scale_ct_head 1; mp_damage_scale_t_head 1; mp_damage_scale_ct_body 1; mp_damage_scale_t_body 1",
+        "bot_stop 0; bot_freeze 0; bot_zombie 0; bot_dont_shoot 0; bot_ignore_players 0; bot_ignore_enemies 0; bot_crouch 0; "
+        "bot_strafe 0; bot_walk 0; bot_flipout 0; bot_mimic 0; bot_mimic_yaw_offset 180; bot_join_after_player 1; bot_join_team any; bot_all_weapons",
+    };
+    // A "map" console line with the pinned game type / mode in front (they apply at the load).
+    inline std::string MapCmd(const std::string& map) { return std::string(kPinMode) + "; map " + map; }
+    inline void ApplyPinned(Run& r) {
+        if (!r.ParamI("pin", 1)) { r.Out("pinned environment: skipped (pin=0)"); return; }
+        int sent = 0;
+        for (const char* l : kPinned) sent += r.Cmd("%s", l) ? 1 : 0;
+        r.Out("pinned environment: %d/%zu line(s) sent (game_type 0, game_mode 1, defaults; tests/README.md \"Pinned environment\")",
+              sent, sizeof(kPinned) / sizeof(kPinned[0]));
+    }
+
     inline std::vector<std::string> HarnessCleanup(const Run& r) {
         std::vector<std::string> v;
         if (r.focusSleepOff) v.push_back("engine_no_focus_sleep 50");
@@ -717,6 +746,7 @@ namespace Tests {
         // Finish needs >= 25 frames/s), back to the game's default (50 ms) at the end
         // (the restore is HarnessCleanup's, not a `cleanup` line: scenarios assign that list)
         run.focusSleepOff = run.Cmd("engine_no_focus_sleep 0");
+        ApplyPinned(run);                        // T52: the same server every run, before the scenario's own setup
         bool isScript = run.scenario.size() > 4 && !_stricmp(run.scenario.c_str() + run.scenario.size() - 4, ".txt");
         if (isScript || !BuildScenario(run)) {
             run.steps.clear();
@@ -779,6 +809,14 @@ namespace Tests {
     inline volatile LONG g_simAfterRespawnAttack = 0;           // ticks after a respawn (first 64) with attack held, no press of ours
     inline int       g_simRespawnTick = -1;
     inline bool      g_simPrevHeldAlive = false;
+    // T52 (move_env "aa_water"): the last finished tick's sent angles against that tick's camera,
+    // with the pawn's water level read before the features ran (what AntiAim::LocalCanAA reads)
+    // and whether anti-aim was on in the config then. Filled by FixChecks at the next tick.
+    inline Vector3   g_simView{};
+    inline float     g_simWater = -1.f;           // -1: unknown (no pawn / m_flWaterLevel unresolved)
+    inline bool      g_simAaOn = false;
+    struct SentTick { int tick = -1; bool ok = false, aaOn = false; float water = -1.f; Vector3 sent{}, view{}; };
+    inline SentTick  g_lastSent;                  // game thread only
 
     inline bool SpareStepEmpty(const CSubtickMoveStep* st) {
         return !st || (st->has_bits == 0 && st->button == 0 && !st->pressed && st->when == 0.f &&
@@ -853,6 +891,12 @@ namespace Tests {
         // a new tick: the last tick's command is final now
         uint64_t v = 0, ch = 0;
         if (g_simCmd && g_simTick >= 0) KsCount(g_simCmd);
+        if (g_simCmd && g_simTick >= 0) {
+            UserCmd::Cmd prev; prev.cmd = reinterpret_cast<void*>(g_simCmd);
+            g_lastSent.tick = g_simTick;
+            g_lastSent.ok = prev.ViewAngles(g_lastSent.sent);
+            g_lastSent.view = g_simView; g_lastSent.water = g_simWater; g_lastSent.aaOn = g_simAaOn;
+        }
         if (g_simCmd && g_simTick >= 0 && ReadButtons(g_simCmd, v, ch)) {
             constexpr uint64_t kMask = UserCmd::IN_ATTACK | (1ull << 16);   // IN_SPEED
             g_simHeld = (g_simHeld & ~ch) | (v & ch);
@@ -873,6 +917,9 @@ namespace Tests {
         if (g_simTick >= 0 && g_simAlive && !alive) { InterlockedIncrement(&g_simDeaths); if (g_simPrevHeldAlive) InterlockedIncrement(&g_simDeathsHeld); }
         if (g_simTick >= 0 && !g_simAlive && alive) g_simRespawnTick = ctx.tick;
         g_simCmd = c; g_simTick = ctx.tick; g_simAlive = alive;
+        g_simView = ctx.view;
+        g_simWater = ctx.pawn && AntiAim::m_flWaterLevel ? Read<float>(ctx.pawn + AntiAim::m_flWaterLevel) : -1.f;
+        g_simAaOn = g_cfg.aa_enabled;
     }
 
     // dbg.no_spares: the command's first spare object becomes a live mouse step (angle deltas
@@ -1238,9 +1285,9 @@ namespace Tests {
     inline void SendMap(ULONGLONG now) {
         ++g_wait.sends;
         g_wait.sentAt = now;
-        Log::Info("[test] > map %s (main menu: sent through the window thread)", g_wait.map.c_str());
-        char c[96]; snprintf(c, sizeof(c), "map %s", g_wait.map.c_str());
-        Console::Queue(c);
+        std::string c = MapCmd(g_wait.map);      // T52: the pinned game type / mode, not the main menu's last
+        Log::Info("[test] > %s (main menu: sent through the window thread)", c.c_str());
+        Console::Queue(c.c_str());
     }
     inline void MapWaitFrame(ULONGLONG now) {
         std::string pending;

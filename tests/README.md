@@ -72,9 +72,6 @@ What keeps the harness from touching a real game or the player's own setup:
   `run.py`). All four client-side signals are required, else the run ends at once with
   `[FAIL] <scenario>: refused: <why>` and `DONE <scenario> pass=0 fail=1 env=0 result=refused`:
   1. `GetCommandLineA()` contains `-insecure` (an insecure client can't join a VAC-secured server);
-     opt-out: the file `%APPDATA%\MollySDK\tests\allow_secure.txt` (run.py and the DLL both
-     check it). Only for a test account that is already VAC banned, which can't join VAC servers
-     anyway; signals 2-4 still apply.
   2. `server.dll` is loaded in cs2.exe (a listen server runs its server in the client process);
   3. `C_CSGameRules::m_bIsValveDS` and `m_bIsQueuedMatchmaking` are both false (missing schema offsets
      count as "Valve": fail closed);
@@ -99,6 +96,28 @@ What keeps the harness from touching a real game or the player's own setup:
   are queued through `Console::Queue`. `Finish` also clears the legit test key
   (`Aimbot::g_testKeyUntil = 0`), releases a diag probe still pressed, and `Start` / a map change
   clear the StepAlloc "ours" set.
+- **Pinned environment** (T52, `tests/Tests.hpp` `kPinned` / `ApplyPinned`): every run (`Start`, F6,
+  run.txt, run.py, the lifecycle loop) first sends the same server state, then its scenario's own setup
+  goes on top (a scenario overrides what it needs: `bot_stop 1`, damage scales, ...). Results no longer
+  depend on what an earlier run, the lifecycle loop or a main-menu game left behind (2026-12-07: bots
+  stopped walking / joining for the rest of a session after main-menu map loads). `pin=0` in a request
+  skips it. Names and defaults are CS2's own convar list (s2docs); "suite" marks a value that is not the
+  game's default but what the suite was written for:
+
+  | Pinned | Value |
+  |---|---|
+  | `game_type` / `game_mode` | `0` / `1`: classic competitive (the convars' defaults). They apply at the next map load, so every `map` the SDK sends (main-menu load `SendMap`, the script verb `map`, the rage spot's `de_nuke`, `move_env` and its way back) is `game_type 0; game_mode 1; map <name>` (`MapCmd`) |
+  | `sv_cheats`, `host_timescale` | `1`, `1` |
+  | movement | `sv_gravity 800`, `sv_jump_impulse 301.99338`, `sv_accelerate 5.5`, `sv_airaccelerate 12`, `sv_air_max_wishspeed 30`, `sv_friction 5.2`, `sv_stopspeed 80`, `sv_maxspeed 320`, `sv_maxvelocity 3500`, `sv_wateraccelerate 10`, `sv_waterfriction 1`, `sv_staminamax 80`, `sv_autobunnyhopping 0`, `sv_enablebunnyhopping 0` (defaults) |
+  | armor | `mp_free_armor 0` (default; an armored bot takes less per hit) |
+  | spawn immunity | `mp_respawn_immunitytime -1` (suite: negative = off; 0 is not off) |
+  | ammo, freeze time | `sv_infinite_ammo 1`, `mp_freezetime 0` (suite: every setup sets them) |
+  | rules | `mp_teammates_are_enemies 0`, `weapon_accuracy_nospread 0`, `mp_damage_scale_{ct,t}_{head,body} 1` (defaults) |
+  | bots | `bot_stop 0`, `bot_freeze 0`, `bot_zombie 0`, `bot_dont_shoot 0`, `bot_ignore_players 0`, `bot_ignore_enemies 0`, `bot_crouch 0`, `bot_strafe 0`, `bot_walk 0`, `bot_flipout 0`, `bot_mimic 0`, `bot_mimic_yaw_offset 180`, `bot_join_after_player 1`, `bot_join_team any` (defaults), and the command `bot_all_weapons` (undoes `bot_knives_only`). `bot_quota` is left alone: scenarios kick / add their own bots |
+
+  Not pinned: warmup (`mp_warmup_pausetimer` / `mp_warmup_start` would restart a round mid-run; the
+  setups that need endless warmup set it), `mp_respawn_on_death_*`, team balance. The `env` scenario
+  reads the pin back (below).
 - **Server cvars left on purpose** (T44 C4): `PushRageSetup` (the rage scenarios and the script
   `setup` verb) sets `sv_cheats 1`, endless warmup (`mp_warmup_pausetimer 1`), `sv_infinite_ammo`,
   `bot_stop`, `bot_dont_shoot`, `mp_respawn_on_death_*`, spawn immunity off. The damage scales and
@@ -116,6 +135,7 @@ python tests/run.py diag                                   # 3 probes a case, de
 python tests/run.py rage_pick rage_safe aa_server          # raw-trace hidden checks, scan counts, lag ENV / +2
 python tests/run.py scripts/rage_aa_lag.txt scripts/aw_acc.txt scripts/cond.txt
 python tests/run.py bhop_long move_env esp_align vis_cost perf legit life_probe
+python tests/run.py env                                    # T52: the pinned environment read back (tick rate, gravity, bots join / walk)
 python tests/run.py --reinject scripts/chams_leak.txt      # load: fresh injection; cap: exactly 64
 python tests/run.py scripts/chams_leak.txt                 # again WITHOUT reinject: load must FAIL (not fresh)
 python tests/lifecycle.py loops=2
@@ -245,6 +265,7 @@ step); other scenarios get the step / progress / checks part only. Drawing is in
 | `steps` | < 1 s | Six key steps put into 8 live commands with the game's spare step objects hidden: all added (new objects from `engine/StepAlloc.hpp`), the server's step check passes, no object lost or doubled; then taken out again (below) |
 | `diag` | ~30 s | The failure diagnostics label known causes right: a probe press (attack for one tick) right after a weapon switch -> `deploy`, at an empty clip -> `reload`, in a freeze time -> `freeze`, with no step objects -> labelled (below, "Why a check failed") |
 | `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot); checks the origin is read (finite, not 0) and all 32 traces came back (0-4000 units) |
+| `env` | ~15 s | The pinned environment read back (T52, `tests/ScenariosEnv.hpp`; below) |
 | `cmd` | < 1 s | Sends one console line: `cmd c=sv_cheats+1` (`+` = space); checks it went out. With no `c=` (a full-suite run) it sends a harmless `echo` line, so it passes instead of failing on usage |
 
 ### `rage`
@@ -985,6 +1006,25 @@ plan ran to the tick's end (`g_sEnd` 1) at >= 50 u/s, with the plan's own `g_sW`
 `g_strafeSegs`. Above 1.03 means the server used other inputs than the strafer read. Knife, W + jump, bhop,
 bursts as `bhop_long`; `modes=dir,sub`, `steps=8`, `ticks=300` per mode, `avg` / `p10` / `max` limits.
 
+### `env` (the pinned environment, T52)
+
+A self-check to run first in a session (`python tests/run.py env`; `lifecycle.py` runs it at its end).
+The pin (above, "Pinned environment") is sent by `Start` like for every run; the SDK has no convar
+reader, so the values are read back through what they do. A mismatch is `[ENV]` with what looks wrong,
+never a PASS and never a project FAIL (run.py exit code 5):
+
+| Check | Reads | Range (provisional) |
+|---|---|---|
+| `timescale` | game ticks per wall-clock second over 2 s (`host_timescale 1`, the game not starved) | 54..74 |
+| `gravity` | one jump in place: the median vertical-speed change per air tick x 64 (`sv_gravity 800`) | 760..840 u/s^2 |
+| `jump` | the first air tick's vertical speed (`sv_jump_impulse 301.99`, less up to a tick of gravity) | 270..310 |
+| `bot_join` | an enemy bot is there, or joins within 10 s of `bot_add_ct` / `bot_add_t` (every 2 s) | |
+| `bot_move` | told to walk (`bot_ignore_players 1; bot_stop 0`, as `botmove on`) the bot reaches 80 u/s within 8 s; else `[ENV] ... BOTS FROZEN` | >= 80 u/s |
+
+`game_type` / `game_mode` themselves are not read back (no reader; they show through `bot_join` /
+`bot_move`). The run's cleanup sets `bot_ignore_players 0` (it is set at the start so a bot does not
+shoot the player during the jump).
+
 ### `move_env`
 
 On `sdk_testmap_draft` (`tools/testmap/v2`, MovementStrip; loaded when another map is on, `map=` for
@@ -1005,6 +1045,13 @@ reaching a goal is the station's problem: `[ENV]`, that station's checks skipped
 10 s after `map` (still ticking on the old one: not built / installed) ends the run as ENV, not a FAIL
 after 90 s (T44 D2). At the end the map the run started on (or `de_nuke`) is loaded again, which puts the
 bots and the freeze time back as the game mode has them (T44 C2).
+
+`aa_water` (T52, its own check per set `aa` / `all`, reported with the `pool` station): a direct check
+that anti-aim is OFF in water (`AntiAim::LocalCanAA`, `m_flWaterLevel > 0`). For every finished tick
+(`FixChecks` keeps the last command and that tick's camera, water level and `aa_enabled`:
+`Tests::g_lastSent`) in water with anti-aim on, the command's sent pitch / yaw must equal the camera's
+within 0.5 deg (anti-aim here sends pitch 89 / yaw +180). Fewer than 16 such ticks (the pool not reached)
+is `[ENV]`; `m_flWaterLevel` unresolved is a FAIL (anti-aim would have no water check at all).
 
 ### `esp_align`
 
@@ -1294,6 +1341,12 @@ reinject stops the loop at once with exit code 3 and the summary so far (T44 D4:
 not test a fresh injection). "The game left the map" fails when `state.txt` has no state for this pid
 (T44 B10: unknown is not proof). Loop 0 (a probe before the
 first eject) is printed only. Exit code: 0 pass, 1 a check failed, 2 no CS2 / bad usage, 3 crash.
+
+Game mode (T52): every map the loop loads goes through the DLL (`life_map.txt`'s `map`, the reconnect's
+main-menu load), which sends `game_type 0; game_mode 1` in front of `map`, and every probe run applies
+the pinned environment first. After the loops `run.py env` puts the pinned values back and reads them back;
+its exit code must be 0: an `[ENV]` there (exit 5, e.g. bots frozen) fails the lifecycle, since that is
+the state the loop left (2026-12-07: bots stopped walking / joining after this loop).
 
 | Check | Limit | Why |
 |---|---|---|

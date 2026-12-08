@@ -1920,7 +1920,7 @@ namespace Tests { namespace Script {
                     S.mapAt = now - 8000; S.joinAt = 0;
                     return (r.local && IsAlive(r.local)) ? (S.mapAt = 0, Next) : Wait;
                 }
-                r.Cmd("map %s", a[1].c_str()); S.mapAt = now; S.joinAt = 0; return Wait;
+                r.Cmd("%s", MapCmd(a[1]).c_str()); S.mapAt = now; S.joinAt = 0; return Wait;
             }
             if (now - S.mapAt < 8000) return Wait;
             if (!r.local || !IsAlive(r.local)) {
@@ -1998,7 +1998,7 @@ namespace Tests { namespace Script {
             if (!S.mapTried) {
                 S.mapTried = true;
                 r.Out("spot not usable here (at=%d free=%.0f low=%.0f): loading de_nuke", at, free, freeLow);
-                r.Cmd("map de_nuke");
+                r.Cmd("%s", MapCmd("de_nuke").c_str());
                 S.mapAt = now;
                 return Wait;
             }

@@ -14,6 +14,14 @@ Each loop, every step through tests/run.py (this script never injects or ejects 
                                                                    the probe checks the hooks are live)
   6. memory        cs2.exe private bytes + working set, read from here (survives the eject)
 
+After the loops: run.py env (T52). Every run sends the pinned environment first (tests/Tests.hpp
+kPinned: game_type 0 / game_mode 1, physics and bot cvars at their defaults, ...) and every map
+the DLL loads (the reconnect from the main menu, life_map.txt) has "game_type 0; game_mode 1" in
+front, so the loop cannot leave the game in another mode. The env run puts the pinned values back
+and reads them back (tick rate, gravity, a bot that joins and walks): exit 0 passes; anything
+else, ENV included (the environment after the loops is not the pinned one, e.g. bots frozen),
+fails the lifecycle (2026-12-07: bots stopped walking / joining after this loop).
+
 After every step: the same cs2.exe process is still alive (a new pid or none = a crash) and
 run.py's exit code is 0 (its DONE line came: the SDK answered; life_probe's checks passed).
 At the end: private bytes / working set growth from the first loop's sample to the last one,
@@ -294,6 +302,14 @@ def main():
         priv, ws = memory(pid)
         samples.append((i, priv, ws, life))
         print("%s: private %.1f MB, working set %.1f MB  %s" % (tag, priv or -1, ws or -1, life or ""))
+
+    # ---- the pinned environment back, and read back (T52) ----
+    code, secs, _ = run_py(["env"], timeout)
+    checks.add(code == 0, "after the loops: run.py env exit %d (%.1f s)%s" % (code, secs,
+               "" if code == 0 else " -- the environment is not the pinned one after the loops (see the [ENV] lines: bots frozen?)"
+               if code == 5 else ""))
+    if not still_alive("after the loops"):
+        return stop(3)
 
     # ---- memory ----
     print("\n==== memory (cs2.exe, after each reinject) ====")
