@@ -724,10 +724,46 @@ namespace Ragebot {
     // the line to it meets the head first (GroupOk), and its hit chance / exact seed count only
     // the rays that do (HitChanceWith / SeedHits, aimGroup). Body points: any group is a hit;
     // their damage is the group the line meets first.
+    // The neck (group 8, T64) is aimed the same way: its capsule is small and sits between the
+    // head and the chest, so on a backward / pitch-down target the line to a neck point enters
+    // the back first (the user's HvH log: 26/26 neck shots "first chest MISMATCH", 0 head
+    // shots). Such a point is no neck shot and is dropped (LineGroupOk): the chest's own points
+    // (when that hitbox is on) come next in the scan and are better centred chest shots. The
+    // neck capsule is nearly enclosed: from the front at pitch 0 the line to its centre meets
+    // the head first (rage_aa_neck.txt ctl: 10/10), so a neck point whose line meets the head
+    // first is kept, as a head shot (head damage, more than the neck's). For the hit chance /
+    // seed of a kept neck point a ray counts when the first capsule it meets is the neck, the
+    // head, or of a hitbox that is on (rage_hitboxes): neck damage is body damage
+    // (Autowall::Scale), so a spread ray into an enabled chest is worth what the neck is (FirstOk).
+    // Chest / stomach / pelvis / arms / legs stay "any group": a neighbouring body part does
+    // the same or more damage (legs x0.75 behind a chest x1 only gains), and their damage is
+    // already the group met first (VisibleDamageOk).
     inline bool g_dbgAnyGroup = false;          // tests (dbg.rage_anygroup 1): the old rule, any capsule counts
-    inline int  g_hcGroup     = 0;              // the decided point's group to meet first (1 head, 0 any)
-    inline volatile LONG g_groupRejects = 0;    // head points dropped: their line meets another group first
-    inline int AimGroup(int hitbox) { return hitbox == HbHead ? 1 : 0; }
+    inline int  g_hcGroup     = 0;              // the decided point's group to meet first (1 head, 8 neck, 0 any)
+    inline volatile LONG g_groupRejects = 0;    // head / neck points dropped: their line meets another group first
+    inline int AimGroup(int hitbox) { return hitbox == HbHead ? 1 : (hitbox == HbNeck ? 8 : 0); }
+    // Does the centre line of a point aimed with aimGroup (GroupOk / WallDamageOk) meeting
+    // `first` first keep the point? Head: the head only. Neck: the neck or the head.
+    inline bool LineGroupOk(int aimGroup, int first) {
+        return aimGroup <= 0 || first == aimGroup || (aimGroup == 8 && first == 1);
+    }
+    // Is a spread ray whose first capsule has group `first` a hit for a point aimed with
+    // aimGroup (HitChanceWith / SeedHits)? Head: the head only. Neck: the neck, the head, or a
+    // group whose hitbox is on in rage_hitboxes.
+    inline bool FirstOk(int aimGroup, int first) {
+        if (LineGroupOk(aimGroup, first)) return true;
+        if (aimGroup != 8 || first <= 0) return false;
+        int m = g_cfg.rage_hitboxes, hb;
+        switch (first) {
+            case 1: hb = 1 << HbHead; break;
+            case 2: hb = 1 << HbChest; break;
+            case 3: hb = (1 << HbStomach) | (1 << HbPelvis); break;
+            case 4: case 5: hb = 1 << HbArms; break;
+            case 6: case 7: hb = 1 << HbLegs; break;
+            default: hb = 0; break;
+        }
+        return (m & hb) != 0;
+    }
 
     // Spread shaping of one random radius (revolver / Negev, see above).
     inline float ShapeR(float r, int def, int mode, float recoil) {
@@ -769,8 +805,8 @@ namespace Ragebot {
 
     // The simulation of HitChanceOk for a given spread and inaccuracy (0..1): true when at
     // least `want` % of the samples hit the target's capsules; sets g_hc.
-    // aimGroup > 0 (the head, 1): a sample counts only when the first capsule it meets is of
-    // that group: a bullet stops on the first hitbox, so one that meets the back before the
+    // aimGroup > 0 (the head 1, the neck 8): a sample counts only when the first capsule it meets
+    // is of that group (FirstOk: for the neck also an enabled hitbox's): a bullet stops on the first hitbox, so one that meets the back before the
     // head is not a head hit (T53: backward / pitch-down targets hide the head behind the
     // back). 0: any capsule (a body point: any hit is one). g_dbgAnyGroup: always any.
     inline bool HitChanceWith(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& angles,
@@ -844,7 +880,7 @@ namespace Ragebot {
         auto firstIs = [&](float x, float y) {
             Vector3 dir = (fwd + right * x + up * y).Normalized();
             int f = FirstCapsule(eye, dir, range, kc, nk);
-            return f >= 0 && kc[f].group == aimGroup;
+            return f >= 0 && FirstOk(aimGroup, kc[f].group);
         };
         InterlockedIncrement(flat ? &g_hc2d : &g_hc3d);
         bool verify = g_hcVerify && flat;
@@ -903,7 +939,7 @@ namespace Ragebot {
     // Does the bullet of a press on `tick` with sent angles `sent` (the seed's input), which
     // leaves along sent + punch, hit one of the target's hitbox capsules? Spread and
     // inaccuracy as the shot will have them (0 / 0 = no spread). seedOut: the seed.
-    // aimGroup > 0: only when the first capsule it meets is of that group (HitChanceWith).
+    // aimGroup > 0: only when the first capsule it meets is of that group (FirstOk, HitChanceWith).
     inline bool SeedHits(uintptr_t weapon, uintptr_t target, const Vector3& eye, const Vector3& sent, const Vector3& punch,
                          int tick, float spread, float inacc, int32_t* seedOut = nullptr, int aimGroup = 0) {
         int32_t seed = Seed::Compute(sent.x, sent.y, tick);
@@ -917,7 +953,7 @@ namespace Ragebot {
         Vector3 dir = Seed::Direction(sent + punch, Seed::Draw(seed), inacc, spread, def, mode, recoil);
         if (aimGroup > 0 && !g_dbgAnyGroup) {
             int f = FirstCapsule(eye, dir.Normalized(), 8192.f, caps, n);
-            return f >= 0 && caps[f].group == aimGroup;
+            return f >= 0 && FirstOk(aimGroup, caps[f].group);
         }
         Vector3 end = eye + dir * 8192.f;
         for (int i = 0; i < n; ++i)
@@ -1958,8 +1994,10 @@ namespace Ragebot {
     // A point the line reaches (visible, or a wall shot's target record): does the line meet
     // the right hit group first? The visibility trace only says it stops on the target pawn,
     // anywhere on it. hitGroup: the group a bullet along it registers (the client capsules of
-    // this tick, as the hit chance; the point's own when the line meets none). A head point
-    // whose line meets another group first is no head shot: false (counted in g_groupRejects).
+    // this tick, as the hit chance; the point's own when the line meets none). A head / neck
+    // point whose line meets another group first is no head / neck shot (a neck point that
+    // meets the head first is kept, see LineGroupOk): false (counted in g_groupRejects); the scan
+    // goes on with the next point.
     inline bool GroupOk(uintptr_t pawn, const Vector3& eye, const Point& p, int& hitGroup) {
         hitGroup = p.group;
         if (g_dbgAnyGroup) return true;
@@ -1970,7 +2008,7 @@ namespace Ragebot {
         if (n <= 0 || !(len > 1.f)) return true;
         int f = FirstCapsule(eye, d * (1.f / len), len + 1.f, caps, n);
         if (f >= 0) hitGroup = caps[f].group;
-        if (AimGroup(p.hitbox) > 0 && hitGroup != p.group) {
+        if (!LineGroupOk(AimGroup(p.hitbox), hitGroup)) {
             InterlockedIncrement(&g_groupRejects);
             return false;
         }
@@ -2133,8 +2171,8 @@ namespace Ragebot {
         ++g_awCalls;
         dmg = Autowall::Damage(eye, p.pos, pawn, hg, walls);
         if (!Autowall::Ok()) g_awTick = false;   // faulted and switched itself off: visible-only from here
-        // a head point whose bullet registers another group (the engine's hitgroup): no head shot
-        if (dmg > 0.f && AimGroup(p.hitbox) > 0 && hg != p.group && hg != 0 && !g_dbgAnyGroup) {
+        // a head / neck point whose bullet registers another group (the engine's hitgroup): no head / neck shot
+        if (dmg > 0.f && hg != 0 && !LineGroupOk(AimGroup(p.hitbox), hg) && !g_dbgAnyGroup) {
             InterlockedIncrement(&g_groupRejects);
             return false;
         }
@@ -2466,7 +2504,7 @@ namespace Ragebot {
                 if (traces > g_maxTraces) g_maxTraces = traces;
                 bool found = false, rcs = false;
                 Vector3 ang{}, punch{};
-                g_hcGroup = AimGroup(r.hitbox);   // the hit chance of a head point counts head-first samples only
+                g_hcGroup = AimGroup(r.hitbox);   // the hit chance of a head / neck point counts its group-first samples only
                 if (r.found) {
                     ang = Aimbot::CalcAngle(eye, r.point);
                     // recoil: the bullet goes along the sent angles + the punch at the shot's time

@@ -1,0 +1,147 @@
+# Ragebot neck points vs a backward + pitch-down bot (T64): a neck point whose eye -> point line
+# enters another hit group first (the chest / back) is no neck shot. The user's HvH log: 26/26
+# neck-aimed SSG shots had "first chest MISMATCH", 0 head shots.
+# Pose as rage_aa_target.txt case b: the bot copies our commands (bot_mimic, yaw offset 180)
+# while our anti-aim (backward + down) is on, bot_freeze 1, then the mimic and our anti-aim off
+# before any shot.
+#   n  = neck only (rage_hitboxes 2), hn = head + neck (3); multipoint 0 / 1; 800 / 1500 units.
+#   ctl = control: neck only, the bot facing us at pitch 0: the line to the neck centre meets
+#         the head first (the neck is nearly enclosed by head + chest), kept as a head shot.
+# Metrics per case (the AA line): neck_presses, body_first (head- / neck-aimed presses whose line
+# enters a body group first, not the head, client capsules of the press tick; must be 0), aw_body_first (the
+# engine's trace), group_rejects (head / neck points dropped). Neck damage is body damage, so a
+# neck hit and a chest hit drop the same health: with body_first 0 the bullet's centre line
+# enters the neck first (and with ns=1 every bullet flies along it).
+# bot_quota 1 after "bots 1": here one bot_add_ct gave 2 enemy bots (2026-12-08); the second one
+# walked around between cases (bot_freeze 0) and was shot at instead (pose at the presses yaw_rel 94).
+# Baseline (old rule, any group): python tests/run.py cfg.dbg.rage_anygroup=1 scripts/rage_aa_neck.txt
+# Params: wpn (ssg08), ns (0 spread with hit chance $hc, 1 nospread), half (shots per half, 2
+# halves a case), wait (timeout of a half, s).
+# Run:  python tests/run.py scripts/rage_aa_neck.txt [ns=1] [half=5] --timeout=600
+param wpn ssg08
+param ns 0
+param hc 60
+param half 5
+param wait 15
+spot nuke
+setup
+cmd weapon_accuracy_nospread $ns
+cleanup weapon_accuracy_nospread 0; bot_freeze 0
+bots 1
+cmd bot_quota 1
+wait 2
+weapon $wpn
+set rage_hitchance $hc
+
+# control: neck only, facing us, pitch 0
+for dist 800 1500
+  case ctl_${dist} control: neck only, facing us, pitch 0, $wpn at $dist, nospread $ns
+  set rage_hitboxes 2
+  set rage_multipoint 0
+  cmd bot_freeze 0
+  place bot $dist
+  cmd ent_fire player SetHealth 100
+  set aa_pitch 3
+  set aa_yaw 0
+  set aa_enabled 1
+  mimic on 180
+  wait 1
+  cmd bot_freeze 1
+  mimic off
+  set aa_enabled 0
+  wait 0.5
+  mark
+  fire $half $wait
+  cmd ent_fire player SetHealth 100
+  fire $half $wait
+  expect press_yaw_rel_max <= 30
+  expect shots >= 1
+  expect neck_presses >= 1
+  expect body_first == 0
+end
+
+# backward + pitch down, neck only: the neck is behind the back (every neck line meets the chest
+# first, old rule: body_first 10/10): no neck shot through the back = hold fire
+for dist 800 1500
+  for mp 0 1
+    case n_${dist}_mp${mp} backward + pitch down, neck only, $wpn at $dist, multipoint $mp, nospread $ns
+    set rage_hitboxes 2
+    set rage_multipoint $mp
+    cmd bot_freeze 0
+    place bot $dist
+    cmd ent_fire player SetHealth 100
+    set aa_pitch 1
+    set aa_yaw 1
+    set aa_enabled 1
+    mimic on 180
+    wait 1
+    cmd bot_freeze 1
+    mimic off
+    set aa_enabled 0
+    wait 0.5
+    mark
+    fire $half $wait
+    cmd ent_fire player SetHealth 100
+    fire $half $wait
+    # the pose held over the shooting (from mark)
+    expect bot_yaw_rel_min >= 150
+    expect bot_pitch_min >= 80
+    # nothing into the body first (a clean neck multipoint may still be shot)
+    expect body_first_n == 0
+  end
+end
+
+# backward + pitch down, head + neck: multipoint off: no clean head / neck line (hold fire, as
+# rage_aa_target.txt b_mp0), nothing into the body first;
+# multipoint on: head surface points (rage_aa_target.txt b_mp1), nothing into the body first
+for dist 800 1500
+  case hn_${dist}_mp0 backward + pitch down, head + neck, $wpn at $dist, multipoint 0, nospread $ns
+  set rage_hitboxes 3
+  set rage_multipoint 0
+  cmd bot_freeze 0
+  place bot $dist
+  cmd ent_fire player SetHealth 100
+  set aa_pitch 1
+  set aa_yaw 1
+  set aa_enabled 1
+  mimic on 180
+  wait 1
+  cmd bot_freeze 1
+  mimic off
+  set aa_enabled 0
+  wait 0.5
+  mark
+  fire $half $wait
+  cmd ent_fire player SetHealth 100
+  fire $half $wait
+  # the pose held over the shooting (from mark)
+  expect bot_yaw_rel_min >= 150
+  expect bot_pitch_min >= 80
+  expect body_first_n == 0
+  case hn_${dist}_mp1 backward + pitch down, head + neck, $wpn at $dist, multipoint 1, nospread $ns
+  set rage_hitboxes 3
+  set rage_multipoint 1
+  cmd bot_freeze 0
+  place bot $dist
+  cmd ent_fire player SetHealth 100
+  set aa_pitch 1
+  set aa_yaw 1
+  set aa_enabled 1
+  mimic on 180
+  wait 1
+  cmd bot_freeze 1
+  mimic off
+  set aa_enabled 0
+  wait 0.5
+  mark
+  fire $half $wait
+  cmd ent_fire player SetHealth 100
+  fire $half $wait
+  # the pose held over the shooting (from mark)
+  expect bot_yaw_rel_min >= 150
+  expect bot_pitch_min >= 80
+  expect press_yaw_rel_min >= 150
+  expect press_pitch_min >= 80
+  expect shots >= 1
+  expect body_first == 0
+end

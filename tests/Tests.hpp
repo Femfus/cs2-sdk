@@ -230,7 +230,7 @@ namespace Tests {
     //                        (only the ones the SDK makes, engine/StepAlloc.hpp)
     //   dbg.no_alloc 0|1     UserCmd::g_dbgNoAlloc: no new step objects (with no_spares: a key
     //                        change gets no step, the state before the allocator)
-    //   dbg.rage_anygroup 0|1  Ragebot::g_dbgAnyGroup: the ragebot's old rule, a head point counts
+    //   dbg.rage_anygroup 0|1  Ragebot::g_dbgAnyGroup: the ragebot's old rule, a head / neck point counts
     //                        visible / hit when its line meets any capsule first (T53 baseline)
     // Only g_cfg itself sets them (a validating copy doesn't), and only while a run is active
     // (refused otherwise); Start and Finish put them back.

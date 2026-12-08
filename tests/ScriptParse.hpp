@@ -123,7 +123,7 @@ namespace Tests { namespace Script {
         // presses, head-aimed presses whose line meets another hit group first, hits not on the head
         "bot_pitch", "bot_yaw_rel", "bot_pitch_min", "bot_pitch_max", "bot_yaw_rel_min", "bot_yaw_rel_max",
         "press_pitch_min", "press_pitch_max", "press_yaw_rel_min", "press_yaw_rel_max",
-        "head_presses", "body_first", "aw_first_n", "aw_body_first", "body_hits", "group_rejects",
+        "head_presses", "neck_presses", "body_first", "body_first_n", "aw_first_n", "aw_body_first", "body_hits", "group_rejects",
         // online log (features/OnlineLog.hpp; tests/scripts/shotlog.txt)
         "olog_on", "olog_shots", "olog_hits", "olog_misses", "olog_nofire", "olog_unknown", "olog_headers",
         "olog_shot_err", "olog_hit_err", "olog_miss_err", "olog_nofire_err",

@@ -970,6 +970,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `rage_runshoot.txt` | running / strafing / walking AK (Quick, Full) and Deagle: every press judged and every shot under 0.34 x max, binomial floors | |
 | `rage_targets.txt` | standing / crouching / walking bot (bots can't jump from the console) | |
 | `rage_aa_target.txt` | the ragebot vs anti-aim poses (T53), head only, multipoint off / on, 800 / 1500: (a) facing us pitch 0, (b) backward + pitch down, (c) backward, (d) facing us pitch down, (e) jitter around backward + down. Pose: the bot mimics us with our anti-aim on, then `mimic off` and our anti-aim off before any shot (a mimicking bot faces us on our press ticks); each case checks the pose at the presses (`press_pitch_*`, `press_yaw_rel_*`). Per case an AA line: head / body hits, `body_first` (by group), `aw_body_first`, `group_rejects`. Params `wpn` (deagle / ssg08), `ns` (1 nospread, 0 spread + hit chance `hc`), `shots`; `cfg.dbg.rage_anygroup=1` runs the old rule | not yet measured (see below) |
+| `rage_aa_neck.txt` | the ragebot's neck points (T64), SSG 08 scoped, 800 / 1500: control (neck only, facing us: the neck line meets the head first, kept as a head shot), backward + pitch down with neck only (hold fire) and head + neck, multipoint off / on. Per case the AA line with `neck_presses` and `body_first` (must be 0). Params `wpn`, `ns`, `hc`, `half`, `wait`; `cfg.dbg.rage_anygroup=1` runs the old rule | see below |
 | `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (no fewer than 8 segments on a tick the step pool did not cap, >= 1.5 on average, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
 | `chams.txt` | chams: hook verified and materials made; an enemy bot in front drawn with our material (no team / XQZ draws); a team mate in view not drawn with `chams_team` 0, drawn with 1; flat / shaded / glow each draw; the bot behind the thin wall (`bot_visible` 0) drawn by the XQZ pass; still drawn after `bot_kill` + respawn; nothing drawn when off | ~30 entries a frame per bot (9,400-9,600 in 1 s), the same through the wall |
 | `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
@@ -997,8 +998,10 @@ Anti-aim target metrics (`rage_aa_target.txt`, T53): `bot_pitch` / `bot_yaw_rel`
 eye pitch, + = down, and how far its eye yaw is off the bot -> us line, 0 facing us, 180 its back to
 us), `bot_pitch_min` / `_max`, `bot_yaw_rel_min` / `_max` (over the case's sampled ticks, from `mark`),
 `press_pitch_min` / `_max`, `press_yaw_rel_min` / `_max` (at the presses), `head_presses` (presses
-aimed at the head), `body_first` (of those, the ones whose eye -> point line enters another hit group
-first on the client capsules of the press tick: the bullet registers that group), `aw_first_n` /
+aimed at the head), `neck_presses` (aimed at the neck), `body_first` (of the head / neck presses, the
+ones whose eye -> point line enters a body group other than the aimed one first on the client
+capsules of the press tick: the bullet registers that group; the head and "none" don't count), `body_first_n`
+(the same count, 0 instead of "unavailable" when there was no head / neck press: hold-fire cases), `aw_first_n` /
 `aw_body_first` (the same by the engine's own trace: `Autowall::Damage`'s hitgroup of the first
 target record, open-air head presses), `body_hits` (hits - head - killed), `group_rejects`
 (`Ragebot::g_groupRejects`: head points the ragebot dropped because their line meets another group
@@ -1009,7 +1012,10 @@ Ragebot rule behind it (`features/Ragebot.hpp`, "the aimed hit group"): a head p
 the line to it meets the head capsule first (`GroupOk`; a wallbang head point only when the engine's
 hitgroup is the head), and the hit chance / exact seed of a head point count only the spread rays
 whose first capsule is the head (`HitChanceWith` / `SeedHits`, `aimGroup`). Body points take any
-group, with the damage of the group met first. `dbg.rage_anygroup 1` (test switch) restores the old
+group, with the damage of the group met first. Neck points (T64) follow the same rule, except that a
+neck line meeting the head first is kept (a head shot; the neck capsule is nearly enclosed by the
+head and the chest), and a spread ray of a neck point also counts when it meets the head or a hitbox
+that is on first (`LineGroupOk` / `FirstOk`). `dbg.rage_anygroup 1` (test switch) restores the old
 rule (any capsule) for a baseline in the same build.
 
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its

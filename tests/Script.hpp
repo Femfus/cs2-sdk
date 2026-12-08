@@ -286,11 +286,11 @@ namespace Tests { namespace Script {
         float inaccErrMax = 0.f, spreadErrMax = 0.f;
         float lcHeadMax = 0.f, lcHeadP95 = 0.f, lcPosMax = 0.f, lcPosP95 = 0.f, lcAngMax = 0.f, lcAngP95 = 0.f;
         Diag::Counts why;                   // no-fire / miss reasons (tests/Diag.hpp)
-        // anti-aim targets: head-aimed presses, those whose line meets another group first
-        // (client capsules / the engine's autowall trace), the target's pose at the presses
-        int headP = 0, bodyFirst = 0, awFirstN = 0, awBodyFirst = 0, poseN = 0;
+        // anti-aim targets: head- / neck-aimed presses, those whose line meets another group
+        // first (client capsules / the engine's autowall trace), the target's pose at the presses
+        int headP = 0, neckP = 0, bodyFirst = 0, awFirstN = 0, awBodyFirst = 0, poseN = 0;
         float pPitchMin = 1e9f, pPitchMax = -1e9f, pYawRelMin = 1e9f, pYawRelMax = -1e9f;
-        int firstGroups[11] = {};           // head-aimed presses by the group met first (0: none)
+        int firstGroups[11] = {};           // head- / neck-aimed presses by the group met first (0: none)
     };
     // value at the 95th percentile (nearest rank) of v (sorted here), 0 for none
     inline float P95(std::vector<float>& v) {
@@ -495,11 +495,13 @@ namespace Tests { namespace Script {
             x.spMax = fmaxf(x.spMax, p.speed); x.spSum += p.speed; ++x.spN;
             x.afterMax = fmaxf(x.afterMax, p.after);
             if (p.toPress >= 0) ttp.push_back(p.toPress);
-            if (p.aimHb == Ragebot::HbHead) {
-                ++x.headP;
-                if (p.firstGroup != 1) ++x.bodyFirst;
+            if (p.aimHb == Ragebot::HbHead || p.aimHb == Ragebot::HbNeck) {
+                int aimed = Ragebot::AimGroup(p.aimHb);
+                ++(p.aimHb == Ragebot::HbHead ? x.headP : x.neckP);
+                // another group first, not the head (a neck point may meet it first) nor none
+                if (p.firstGroup > 1 && p.firstGroup != aimed) ++x.bodyFirst;
                 ++x.firstGroups[p.firstGroup >= 1 && p.firstGroup <= 10 ? p.firstGroup : 0];
-                if (p.awGroup >= 0) { ++x.awFirstN; if (p.awGroup != 1) ++x.awBodyFirst; }
+                if (p.awGroup >= 0) { ++x.awFirstN; if (p.awGroup != aimed && p.awGroup != 1) ++x.awBodyFirst; }
             }
             if (std::isfinite(p.bPitch)) {
                 ++x.poseN;
@@ -765,7 +767,9 @@ namespace Tests { namespace Script {
             else if (m == "press_yaw_rel_min") v = x.poseN ? x.pYawRelMin : kNoSamples;
             else if (m == "press_yaw_rel_max") v = x.poseN ? x.pYawRelMax : kNoSamples;
             else if (m == "head_presses") v = x.headP;
-            else if (m == "body_first") v = x.headP ? x.bodyFirst : kNoSamples;
+            else if (m == "neck_presses") v = x.neckP;
+            else if (m == "body_first") v = x.headP + x.neckP ? x.bodyFirst : kNoSamples;
+            else if (m == "body_first_n") v = x.bodyFirst;   // the same, 0 without a head / neck press (hold-fire cases)
             else if (m == "aw_first_n") v = x.awFirstN;
             else if (m == "aw_body_first") v = x.awFirstN ? x.awBodyFirst : kNoSamples;
             else if (m == "body_hits") v = x.hits - x.head - x.killed;
@@ -1069,15 +1073,15 @@ namespace Tests { namespace Script {
         return o;
     }
 
-    // The case's anti-aim target line ("" without a head-aimed press): head hits / hits that
-    // did not kill, body hits, the head-aimed presses whose line met another group first
+    // The case's anti-aim target line ("" without a head- / neck-aimed press): head hits / hits
+    // that did not kill, body hits, the head- / neck-aimed presses whose line met another group first
     // (client capsules, by group; the engine's autowall trace), the bot's pose at the presses.
     inline std::string AaSummary(const State& S) {
         Stats x = Compute(S);
-        if (!x.headP) return {};
+        if (!x.headP && !x.neckP) return {};
         char b[400];
-        int o = snprintf(b, sizeof(b), "  %-13s head %d/%d  body %d  killed %d  body_first %d/%d (",
-                         "", x.head, x.hits - x.killed, x.hits - x.head - x.killed, x.killed, x.bodyFirst, x.headP);
+        int o = snprintf(b, sizeof(b), "  %-13s head %d/%d  body %d  killed %d  neck_presses %d  body_first %d/%d (",
+                         "", x.head, x.hits - x.killed, x.hits - x.head - x.killed, x.killed, x.neckP, x.bodyFirst, x.headP + x.neckP);
         static const char* kG[11] = { "none", "head", "chest", "stomach", "arm_l", "arm_r", "leg_l", "leg_r", "neck", "g9", "g10" };
         bool first = true;
         for (int g = 0; g <= 10 && o > 0 && o < (int)sizeof(b) - 32; ++g)
@@ -1642,7 +1646,7 @@ namespace Tests { namespace Script {
                 pr.firstGroup = FirstGroup(si.pawn, si.tick, si.eye, si.point);
                 float bp = 0.f, by = 0.f;
                 if (BotPose(r.local, si.pawn, bp, by)) { pr.bPitch = bp; pr.bYawRel = by; }
-                if (si.hitbox == Ragebot::HbHead && !si.wall && r.ctx && Autowall::Begin(r.local, r.ctx->weapon)) {
+                if ((si.hitbox == Ragebot::HbHead || si.hitbox == Ragebot::HbNeck) && !si.wall && r.ctx && Autowall::Begin(r.local, r.ctx->weapon)) {
                     int hg = 0, walls = 0;
                     float d = Autowall::Damage(si.eye, si.point, si.pawn, hg, walls);
                     if (d > 0.f && walls == 0) pr.awGroup = hg;

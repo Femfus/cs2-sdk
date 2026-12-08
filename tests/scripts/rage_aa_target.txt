@@ -37,6 +37,9 @@ setup
 cmd weapon_accuracy_nospread $ns
 cleanup weapon_accuracy_nospread 0; bot_freeze 0
 bots 1
+# one bot_add_ct gave 2 enemy bots here (2026-12-08, T64): the second, unposed one got shot
+cmd bot_quota 1
+wait 2
 weapon $wpn
 set rage_hitboxes 1
 set rage_hitchance $hc
