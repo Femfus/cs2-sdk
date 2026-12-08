@@ -213,7 +213,9 @@ namespace UserCmd {
         //
         // The game only makes objects for the steps it writes itself, so a command often had
         // one spare or none for ours (and later calls of the game on the same command take a
-        // spare back for their own mouse step); the allocator now makes the missing ones.
+        // spare back for their own mouse step); the allocator now makes the missing ones, also
+        // when the command has no object at all (a CS2 that has had no keyboard / mouse input:
+        // the class is then checked by RTTI, engine/StepAlloc.hpp; f.rep may be null before).
         // StepOntoFree, when no object can be had at all (allocator off, or at its cap): the
         // button goes onto a step that has no button yet (a mouse step), at that step's time;
         // its view deltas stay (the aimed path strips them anyway). StepRetime: at `when`

@@ -248,7 +248,7 @@ namespace Tests {
     // The diag scenario's gate case (tests/Scenarios.hpp BuildDiag): dbg.no_spares without the
     // mouse step DbgMouseStep makes, so a press has no step object at all (T44 R1-1).
     inline bool g_dbgSkipMouseStep = false;
-    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false; }
+    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false; StepAlloc::g_dbgNoRef = false; }
 
     inline bool Active();
     inline bool CfgSet(Config& c, const char* name, const char* value, std::string& err) {
@@ -416,6 +416,20 @@ namespace Tests {
     inline int          g_releaseTick = -1;
     inline bool         g_holdMove = false;
     inline float        g_holdForward = 0.f, g_holdLeft = 0.f;
+    // Held keys that got no step for want of the command's first step object (the field had
+    // none and the class can't be checked: engine/StepAlloc.hpp, no RTTI vtable) on more than
+    // kNoStepTicks ticks in a row: the run can't move the player, an environment problem until
+    // someone presses a key in CS2 (the game then makes step objects). Logged once; Finish
+    // reports the run's failures as ENV then. Reset at Start.
+    constexpr int kNoStepTicks = 32;
+    inline int  g_noStepTicks = 0;
+    inline bool g_noStepEnv = false;
+    inline void NoStepObjectsTick(bool dropped) {
+        g_noStepTicks = dropped ? g_noStepTicks + 1 : 0;
+        if (g_noStepTicks <= kNoStepTicks || g_noStepEnv) return;
+        g_noStepEnv = true;
+        Log::Warn("[test] [ENV] no subtick step objects yet: focus CS2 and press a key once (held keys got no step on %d ticks in a row)", g_noStepTicks);
+    }
 
     inline bool Active() { return g_active; }
 
@@ -615,9 +629,13 @@ namespace Tests {
         }
         int pass = 0, fail = 0;
         for (auto& c : r.checks) (c.pass ? pass : fail)++;
+        if (g_noStepEnv) {                       // held keys moved nothing (NoStepObjectsTick): not the project's failures
+            r.Env("no subtick step objects yet: focus CS2 and press a key once (%d failed check(s) of this run counted as ENV)", fail);
+            r.env += fail; fail = 0;
+        }
         char buf[600] = "";
         if (aborted || !r.failMsg.empty()) {
-            bool env = !aborted && r.envFail;   // an environment problem: visible, but not a project failure
+            bool env = !aborted && (r.envFail || g_noStepEnv);   // an environment problem: visible, but not a project failure
             if (env) ++r.env; else ++fail;
             snprintf(buf, sizeof(buf), "%s at step %zu/%zu \"%s\": %s", aborted ? "ABORTED" : env ? "ENV" : "FAILED",
                      r.i + 1, r.steps.size(), r.i < r.steps.size() ? r.steps[r.i].name : "-",
@@ -687,6 +705,7 @@ namespace Tests {
         r->client = client; r->local = local;
         DbgReset();                              // no dbg.* switch from an earlier session carries in (T44 #6)
         StepAlloc::ClearOurs();                  // dbg.no_spares: only objects made from here on (T44 #12)
+        g_noStepTicks = 0; g_noStepEnv = false;  // NoStepObjectsTick: this run's own
         Diag::Stop();                            // a probe press of an earlier run, if one was left (T44 #11)
         // The player's config is saved whole and the run starts from the SDK defaults
         // (Config{}), never from what the player set in the menu / with "set" / a profile:
@@ -907,11 +926,13 @@ namespace Tests {
         }
         if (!(g_holdButtons | g_releaseButtons) && !g_holdMove) return;
         if (!ctx.cmd.Ok()) return;
+        LONG nc0 = StepAlloc::g_noClass;
         for (int b = 0; b < 64; ++b) {
             uint64_t bit = 1ull << b;
             if (g_holdButtons & bit)         HoldKey(ctx.cmd, bit, true);
             else if (g_releaseButtons & bit) HoldKey(ctx.cmd, bit, false);
         }
+        NoStepObjectsTick(StepAlloc::g_noClass != nc0 && !StepAlloc::g_dbgNoRef);   // not the "steps" fresh case's forced state
         if (g_holdMove) ctx.cmd.SetMove(g_holdForward, g_holdLeft);
         if (g_releaseButtons) {
             if (g_releaseTick < 0) g_releaseTick = ctx.tick;

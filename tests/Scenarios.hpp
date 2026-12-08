@@ -2280,6 +2280,20 @@ namespace Tests {
         g_dbgNoSpares = hid;
         return t;
     }
+    // The vtable of a step object of the game's (not one the SDK made) in the command, if any.
+    inline bool GameStepVtable(uintptr_t c, void*& vt) {
+        __try {
+            CBaseUserCmdPB* base = UserCmd::Raw::Base(c);
+            if (!base) return false;
+            auto& f = base->subtick_moves;
+            int alloc = f.rep ? f.rep->allocated_size : 0;
+            for (int i = 0; i < alloc && i < UserCmd::kMaxSteps; ++i) {
+                CSubtickMoveStep* s = f.rep->elements[i];
+                if (s && !StepAlloc::Ours(s)) { vt = *reinterpret_cast<void**>(s); return true; }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        return false;
+    }
     inline void BuildSteps(Run& r) {
         struct St { int done = 0, ok = 0, last = -1; LONG made0 = 0; std::string fails; };
         auto st = std::make_shared<St>();
@@ -2321,6 +2335,52 @@ namespace Tests {
                        (long)StepAlloc::g_made, (long)(StepAlloc::g_made - st->made0));
             r.AddCheck(st->ok == st->done, "%d of %d commands took six key steps with the game's spares hidden, list intact%s",
                        st->ok, st->done, st->fails.c_str());
+            return Next;
+        }, 4000 });
+        // fresh: a CS2 that has had no keyboard / mouse input sends commands with no step object
+        // at all, so the first one must be made with its class checked by RTTI (no game object
+        // to compare). Forced here: the learned vtable forgotten, the command's own objects not
+        // used for the check (StepAlloc::g_dbgNoRef) nor as spares (dbg.no_spares, without the
+        // dbg mouse step a key could fall back onto). W held 64 ticks must walk, every key step
+        // on a new object, and the RTTI vtable must be the one of the game's own step objects.
+        struct Fr { void* vt0 = nullptr; LONG made0 = 0, drop0 = 0, rtti0 = 0, nc0 = 0; int t0 = -1; Vector3 o0; bool game = false; void* gameVt = nullptr; };
+        auto fr = std::make_shared<Fr>();
+        r.steps.push_back({ "fresh", [fr](Run& r) -> Res {
+            if (r.First()) {
+                fr->vt0 = StepAlloc::g_vtable;
+                StepAlloc::g_vtable = nullptr;                 // learned again (RTTI) on the next new object
+                StepAlloc::g_dbgNoRef = true;
+                UserCmd::g_dbgNoSpares = true; g_dbgSkipMouseStep = true;
+                StepAlloc::ClearOurs();                        // no object of the step above counts as a spare
+                fr->made0 = StepAlloc::g_made; fr->drop0 = UserCmd::g_stepsDropped;
+                fr->rtti0 = StepAlloc::g_byRtti; fr->nc0 = StepAlloc::g_noClass;
+                fr->o0 = GetAbsOrigin(r.local);
+                Hold(UserCmd::IN_FORWARD, true, 1.f, 0.f);
+                return Wait;
+            }
+            if (!r.ctx || !r.ctx->cmd.Ok()) return Wait;
+            if (fr->t0 < 0) fr->t0 = r.tick;
+            if (!fr->game) fr->game = GameStepVtable(r.ctx->cmd.C(), fr->gameVt);   // the ground truth, if the command has one
+            if (r.tick - fr->t0 < 64) return Wait;
+            Hold(0);
+            StepAlloc::g_dbgNoRef = false;
+            UserCmd::g_dbgNoSpares = false; g_dbgSkipMouseStep = false;
+            float dist = Speed2D(GetAbsOrigin(r.local) - fr->o0);
+            long made = (long)(StepAlloc::g_made - fr->made0), drop = (long)(UserCmd::g_stepsDropped - fr->drop0);
+            long byRtti = (long)(StepAlloc::g_byRtti - fr->rtti0), noClass = (long)(StepAlloc::g_noClass - fr->nc0);
+            r.Out("fresh: walked %.1f units in 64 ticks; objects made %ld, key steps dropped %ld (%ld for want of a class), vtable by RTTI %ld time(s): %p (RTTI %p, before %p, a game object's %p)",
+                  dist, made, drop, noClass, byRtti, StepAlloc::g_vtable, StepAlloc::g_rttiVt, fr->vt0, fr->gameVt);
+            r.AddCheck(StepAlloc::Ok() && StepAlloc::g_rttiVt && byRtti >= 1 && StepAlloc::g_vtable == StepAlloc::g_rttiVt,
+                       "fresh: CSubtickMoveStep vtable found by RTTI (%p) and the first object checked against it (%ld time(s); allocator %s)",
+                       StepAlloc::g_rttiVt, byRtti, StepAlloc::Ok() ? "on" : "OFF");
+            if (fr->game || fr->vt0)
+                r.AddCheck(StepAlloc::g_rttiVt && StepAlloc::g_rttiVt == (fr->game ? fr->gameVt : fr->vt0),
+                           "fresh: the RTTI vtable %p is the game's step objects' %p", StepAlloc::g_rttiVt, fr->game ? fr->gameVt : fr->vt0);
+            else r.Env("fresh: no game step object seen to compare the RTTI vtable with (CS2 never had input: expected then)");
+            r.AddCheck(made > 0 && drop == 0, "fresh: every held key step got a new object (made %ld, dropped %ld)", made, drop);
+            RoundState rs = ReadRound(r.client);              // the freeze time moves nobody (T37)
+            if (dist <= 50.f && rs.ok && rs.freeze) r.Env("fresh: freeze time on, walked %.1f units: no walk check", dist);
+            else r.AddCheck(dist > 50.f, "fresh: W held 64 ticks with no step object of the game's walked %.1f units (> 50)", dist);
             return Next;
         }, 4000 });
     }

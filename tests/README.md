@@ -242,7 +242,7 @@ step); other scenarios get the step / progress / checks part only. Drawing is in
 | `rage_move` | ~77 s | Shooting while strafing: auto-stop off / Quick / Full, a Deagle, Quick with anti-aim, the same with hit chance 0, an SSG's early stop after its bolt (below) |
 | `rage_moving` | ~12 s | The ragebot against a walking bot (AK, Deagle): hit rate and miss reasons (below) |
 | `stop_phys` | ~5 s | Auto-stop physics without a bot: speed per tick for off / Quick / Full (below) |
-| `steps` | < 1 s | Six key steps put into 8 live commands with the game's spare step objects hidden: all added (new objects from `engine/StepAlloc.hpp`), the server's step check passes, no object lost or doubled; then taken out again (below) |
+| `steps` | ~2 s | Six key steps put into 8 live commands with the game's spare step objects hidden: all added (new objects from `engine/StepAlloc.hpp`), the server's step check passes, no object lost or doubled; then taken out again. `fresh`: W held with no step object of the game's usable, the vtable checked by RTTI: walks (below) |
 | `diag` | ~30 s | The failure diagnostics label known causes right: a probe press (attack for one tick) right after a weapon switch -> `deploy`, at an empty clip -> `reload`, in a freeze time -> `freeze`, with no step objects -> labelled (below, "Why a check failed") |
 | `probe` | < 1 s | Prints where you stand and the clear distance in 16 directions (to pick a spot); checks the origin is read (finite, not 0) and all 32 traces came back (0-4000 units) |
 | `cmd` | < 1 s | Sends one console line: `cmd c=sv_cheats+1` (`+` = space); checks it went out. With no `c=` (a full-suite run) it sends a harmless `echo` line, so it passes instead of failing on usage |
@@ -458,6 +458,20 @@ step needs one from the allocator or an earlier run), then `RemoveSteps` takes t
 never touched). Checks: the allocator resolved, and per command all six added, the server's step check (`GateOk`)
 passes with them, the list is intact before and after (every object up to `allocated_size` there once) and keeps
 every object it had.
+
+Then `fresh`: the state of a CS2 that has had no keyboard / mouse input since it started, whose commands carry no
+step object at all (before T56 held keys then got no step and walked 0.0 units, "step objects made 0", until someone
+pressed a key in CS2). Forced: the learned vtable is forgotten, the command's own objects are used neither to check a
+new object's class (`StepAlloc::g_dbgNoRef`) nor as spares (`dbg.no_spares`, no dbg mouse step), and W is held 64
+ticks. Checks: the CSubtickMoveStep vtable was found by RTTI (`.?AVCSubtickMoveStep@@` -> complete object locator ->
+vtable, unique, at `Resolve`) and the first new object checked against it; that vtable is the game's step objects'
+(an `[ENV]` line instead when the command has none to compare with); every key step got a new object, none dropped;
+the player walked > 50 units (ENV in a freeze time). To see the real state: start CS2, touch neither keyboard nor
+mouse in it, `python tests/run.py steps` (or any walking test, e.g. `antiaim`): it must walk.
+
+If the vtable can't be found by RTTI (a later build), the first object still waits for one of the game's: held keys
+then get no step. The runner logs once `[ENV] no subtick step objects yet: focus CS2 and press a key once` after
+32 ticks in a row of that, and the run's failed checks count as ENV (`tests/Tests.hpp` NoStepObjectsTick).
 
 ### `bhop`
 

@@ -1,6 +1,7 @@
 #pragma once
 #include <Windows.h>
 #include <cstdint>
+#include <cstring>
 #include "../debug/Log.hpp"
 #include "../memory/Memory.hpp"
 #include "../memory/Pattern.hpp"
@@ -33,10 +34,23 @@
 // allocated_size for the helper's call and put back after, so the objects in between keep
 // their slots and the new one lands at index allocated_size.
 //
+// The class check. Every new object's vtable must be the CSubtickMoveStep one, learned once:
+//   - from the command's own step objects (the game's), when the field has any; or
+//   - from the RTTI, when it has none (a CS2 that has had no keyboard / mouse input since it
+//     started sends commands with no step object at all: before this, held keys of the tests
+//     got no step and walked 0.0 units until someone pressed a key in CS2). Resolve looks up
+//     the type descriptor ".?AVCSubtickMoveStep@@" in client.dll's data sections, the one
+//     complete object locator naming it (signature 1, offset 0, its own RVA right) and the
+//     one vtable whose slot -1 points at that locator, its first slots in client.dll's code.
+//     Not found / not unique: no RTTI vtable, and the first object waits for a game one (the
+//     old behaviour; tests/Tests.hpp reports that as ENV). A new object made with no game
+//     object to compare must have exactly that vtable. When the field does have game objects,
+//     they decide as before, and an RTTI vtable that differs from theirs is dropped (logged).
+//
 // Fails closed: no match for the signature, a prologue that is not the expected one, or a
-// new object whose vtable is not the one of the command's other step objects turns the
-// allocator off (one log line) and the callers keep reusing spare objects only, as before.
-// Game thread only (CreateMove), like every other edit of the command.
+// new object whose vtable is not the one of the command's other step objects (or, with none,
+// the RTTI one) turns the allocator off (one log line) and the callers keep reusing spare
+// objects only, as before. Game thread only (CreateMove), like every other edit of the command.
 namespace StepAlloc {
 
     using tCreate = void*(__fastcall*)(void* arena);
@@ -50,8 +64,14 @@ namespace StepAlloc {
     inline bool    g_tried  = false;          // Resolve ran (once, at the first need)
     inline bool    g_off    = false;          // failed closed
     inline void*   g_vtable = nullptr;        // CSubtickMoveStep vtable, from the first check
+    inline void*   g_rttiVt = nullptr;        // the same, found by RTTI at Resolve (null: not found)
     inline volatile LONG g_made  = 0;         // objects made (tests: KsLine, scenario "steps")
     inline volatile LONG g_short = 0;         // a new object was wanted and none could be made
+    inline volatile LONG g_noClass = 0;       // ... because the field had none and there is no RTTI vtable (tests: ENV)
+    inline volatile LONG g_byRtti = 0;        // g_vtable learned from the RTTI one (no game object to compare)
+    // Test-only (scenario "steps", case fresh): the command's own objects are not used to learn
+    // the vtable, as in a CS2 that has never had input (tests/Tests.hpp DbgReset clears it).
+    inline bool    g_dbgNoRef = false;
 
     // the add site: the spare check, then CreateMaybeMessage + AddOutOfLineHelper
     inline const char* kSiteSigs[] = {
@@ -72,6 +92,73 @@ namespace StepAlloc {
         Log::Warn("[usercmd] step allocator off (%s): commands only reuse their spare step objects", why);
     }
 
+    constexpr const char* kRttiName = ".?AVCSubtickMoveStep@@";
+
+    namespace detail {
+        struct Sec { uintptr_t b, e; bool x; };
+        // client.dll's sections (x: executable), into a fixed array (no C++ objects: SEH below)
+        inline int Sections(uintptr_t mod, Sec* out, int max) {
+            auto* nt  = Pattern::Nt(mod);
+            auto* sec = IMAGE_FIRST_SECTION(nt);
+            int k = 0;
+            for (WORD i = 0; i < nt->FileHeader.NumberOfSections && k < max; ++i, ++sec) {
+                if (!(sec->Characteristics & IMAGE_SCN_MEM_READ) || !sec->Misc.VirtualSize) continue;
+                out[k++] = { mod + sec->VirtualAddress, mod + sec->VirtualAddress + sec->Misc.VirtualSize,
+                             (sec->Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0 };
+            }
+            return k;
+        }
+        inline bool InSec(const Sec* s, int n, uintptr_t p, bool exec) {
+            for (int i = 0; i < n; ++i) if (s[i].x == exec && p >= s[i].b && p < s[i].e) return true;
+            return false;
+        }
+        // The vtable of the class with this RTTI name (MSVC x64 layout), or null when there is
+        // not exactly one: type descriptor (name at +0x10) in a data section; complete object
+        // locator {1, 0, cd, td RVA, hierarchy RVA, own RVA} in a data section; vtable = the slot
+        // after a pointer to that locator, its first four slots in a code section.
+        inline void* RttiVtableRaw(uintptr_t mod, const char* name, int& cands) {
+            cands = 0;
+            Sec s[32];
+            int ns = Sections(mod, s, 32);
+            size_t nl = strlen(name);
+            uintptr_t td = 0;
+            for (int i = 0; i < ns && !td; ++i) {
+                if (s[i].x) continue;
+                for (uintptr_t p = s[i].b; p + nl + 1 <= s[i].e; ++p) {
+                    p = (uintptr_t)memchr((const void*)p, name[0], s[i].e - p);
+                    if (!p || p + nl + 1 > s[i].e) break;
+                    if (!memcmp((const void*)p, name, nl + 1) && p - 0x10 >= s[i].b) { td = p - 0x10; break; }
+                }
+            }
+            if (!td) return nullptr;
+            uint32_t tdRva = (uint32_t)(td - mod);
+            void* vt = nullptr;
+            for (int i = 0; i < ns; ++i) {
+                if (s[i].x) continue;
+                for (uintptr_t p = (s[i].b + 3) & ~(uintptr_t)3; p + 24 <= s[i].e; p += 4) {
+                    const uint32_t* c = (const uint32_t*)p;
+                    if (c[3] != tdRva || c[0] != 1 || c[1] != 0 || c[5] != (uint32_t)(p - mod)) continue;
+                    for (int j = 0; j < ns; ++j) {
+                        if (s[j].x) continue;
+                        for (uintptr_t q = (s[j].b + 7) & ~(uintptr_t)7; q + 8 + 32 <= s[j].e; q += 8) {
+                            if (*(const uintptr_t*)q != p) continue;
+                            const uintptr_t* v = (const uintptr_t*)(q + 8);
+                            bool code = true;
+                            for (int k = 0; k < 4 && code; ++k) code = InSec(s, ns, v[k], true);
+                            if (!code) continue;
+                            if (++cands == 1) vt = (void*)v;
+                        }
+                    }
+                }
+            }
+            return cands == 1 ? vt : nullptr;
+        }
+        inline void* RttiVtable(uintptr_t mod, const char* name, int& cands) {
+            __try { return RttiVtableRaw(mod, name, cands); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { cands = -1; return nullptr; }
+        }
+    }
+
     inline bool Resolve() {
         if (g_tried) return Ok();
         g_tried = true;
@@ -89,6 +176,11 @@ namespace StepAlloc {
         }
         g_create = reinterpret_cast<tCreate>(create);
         g_add    = reinterpret_cast<tAdd>(add);
+        int cands = 0;
+        g_rttiVt = detail::RttiVtable(mod, kRttiName, cands);
+        if (g_rttiVt) Log::Ok("[usercmd] step allocator: CSubtickMoveStep vtable client+0x%llX by RTTI",
+                              (unsigned long long)((uintptr_t)g_rttiVt - mod));
+        else Log::Warn("[usercmd] step allocator: CSubtickMoveStep vtable not found by RTTI (%d candidates): a command's first step object waits for one of the game's", cands);
         Log::Ok("[usercmd] step allocator: CreateMaybeMessage<CSubtickMoveStep> client+0x%llX, AddOutOfLineHelper client+0x%llX (%llu ms)",
                 (unsigned long long)(create - mod), (unsigned long long)(add - mod), (unsigned long long)(GetTickCount64() - t0));
         return true;
@@ -150,11 +242,22 @@ namespace StepAlloc {
                 obj = g_create(f->arena);
                 if (!obj) return nullptr;
                 // the same class as the objects the command has (vtable of the first one)
+                // (or, with none, the RTTI one: NewSpare only gets here then if there is one)
                 void* vt = *reinterpret_cast<void**>(obj);
                 if (!g_vtable) {
                     void* ref = nullptr;
-                    for (int i = 0; i < alloc && !ref; ++i) if (f->rep->elements[i]) ref = *reinterpret_cast<void**>(f->rep->elements[i]);
-                    if (vt != ref) { Off(ref ? "new object's vtable differs from the command's steps" : "no step object to check against"); return nullptr; }
+                    if (!g_dbgNoRef)
+                        for (int i = 0; i < alloc && !ref; ++i) if (f->rep->elements[i]) ref = *reinterpret_cast<void**>(f->rep->elements[i]);
+                    if (ref) {
+                        if (vt != ref) { Off("new object's vtable differs from the command's steps"); return nullptr; }
+                        if (g_rttiVt && g_rttiVt != ref) {
+                            Log::Warn("[usercmd] step allocator: RTTI vtable %p differs from the game's step objects' %p: not used", g_rttiVt, ref);
+                            g_rttiVt = nullptr;
+                        }
+                    } else {
+                        if (!g_rttiVt || vt != g_rttiVt) { Off(g_rttiVt ? "new object's vtable is not CSubtickMoveStep's (RTTI)" : "no step object to check against"); return nullptr; }
+                        InterlockedIncrement(&g_byRtti);
+                    }
                     g_vtable = vt;
                 } else if (vt != g_vtable) {
                     Off("new object's vtable changed");
@@ -187,8 +290,11 @@ namespace StepAlloc {
         int n = f.current_size;
         int alloc = f.rep ? f.rep->allocated_size : 0;
         if (n < 0 || alloc < n || alloc >= kCap || (f.rep && f.total_size < alloc)) { InterlockedIncrement(&g_short); return nullptr; }
-        // the first object is only made once its class can be checked against an existing one
-        if (!g_vtable && !alloc) { InterlockedIncrement(&g_short); return nullptr; }
+        // the first object is only made once its class can be checked: against an existing one,
+        // or the RTTI vtable when the field has none (or dbg: its own are not to be used)
+        if (!g_vtable && (!alloc || g_dbgNoRef) && !g_rttiVt) {
+            InterlockedIncrement(&g_short); InterlockedIncrement(&g_noClass); return nullptr;
+        }
         bool faulted = false;
         void* obj = detail::MakeSeh(&f, alloc, n, faulted);
         if (faulted) { Off("fault in the game's allocator"); }
