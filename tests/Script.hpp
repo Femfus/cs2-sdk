@@ -28,6 +28,7 @@
 #include "Arena.hpp"
 #include "../engine/Autowall.hpp"
 #include "../features/HitFx.hpp"
+#include "../features/OnlineLog.hpp"
 #include "../features/PenCrosshair.hpp"
 #include "../features/ThirdPerson.hpp"
 #include "../features/VelocityGraph.hpp"
@@ -65,6 +66,7 @@ namespace Tests { namespace Script {
         float botSpMax = 0.f;
         // its eye pitch and yaw off the bot -> us line (0 facing us, 180 its back to us), per tick
         long groupRej0 = 0;                 // Ragebot::g_groupRejects at the case start
+        long ologShots0 = 0, ologHits0 = 0, ologMiss0 = 0, ologNoFire0 = 0, ologUnk0 = 0;   // OnlineLog counters at the case start
         int botAngN = 0; float botPitchMin = 1e9f, botPitchMax = -1e9f, botYawRelMin = 1e9f, botYawRelMax = -1e9f;
         uintptr_t botPawn = 0;
         Vector3 botPrev{};
@@ -723,6 +725,28 @@ namespace Tests { namespace Script {
             else hit = false;
             if (hit) return true;
         }
+        // online log (features/OnlineLog.hpp): its shot / outcome lines this case, and how far they
+        // are from the shot log's own count (presses, hits, misses): their own chain (C1061)
+        {
+            bool hit = true;
+            long ls = OnlineLog::g_shots - c.ologShots0, lh = OnlineLog::g_hits - c.ologHits0;
+            long lm = OnlineLog::g_misses - c.ologMiss0, ln = OnlineLog::g_nofire - c.ologNoFire0;
+            if (m == "olog_on") v = g_cfg.online_log ? 1.0 : 0.0;
+            else if (m == "olog_shots") v = ls;
+            else if (m == "olog_hits") v = lh;
+            else if (m == "olog_misses") v = lm;
+            else if (m == "olog_nofire") v = ln;
+            else if (m == "olog_unknown") v = OnlineLog::g_unknown - c.ologUnk0;
+            else if (m == "olog_headers") v = OnlineLog::g_headers;
+            else if (m == "olog_shot_err" || m == "olog_hit_err" || m == "olog_miss_err" || m == "olog_nofire_err") {
+                Stats x = Compute(S);
+                long a = m == "olog_shot_err" ? ls : m == "olog_hit_err" ? lh : m == "olog_miss_err" ? lm : ln;
+                long b = m == "olog_shot_err" ? x.presses : m == "olog_hit_err" ? x.hits : m == "olog_miss_err" ? x.misses : x.nofire;
+                v = (double)(a > b ? a - b : b - a);
+            }
+            else hit = false;
+            if (hit) return true;
+        }
         // anti-aim target metrics: their own chain too (C1061)
         {
             bool hit = true;
@@ -1203,6 +1227,8 @@ namespace Tests { namespace Script {
         S.cur.logStart = ShotLog::g_count;
         S.cur.tpHeld0 = Ragebot::g_tpHeld; S.cur.seedHeld0 = Ragebot::g_seedHeld;
         S.cur.groupRej0 = Ragebot::g_groupRejects;
+        S.cur.ologShots0 = OnlineLog::g_shots; S.cur.ologHits0 = OnlineLog::g_hits; S.cur.ologMiss0 = OnlineLog::g_misses;
+        S.cur.ologNoFire0 = OnlineLog::g_nofire; S.cur.ologUnk0 = OnlineLog::g_unknown;
         S.foundTick = -1; S.needAfter = false;
         S.stuckTicks = S.hiddenChecks = 0;
         ShotLog::g_tag = S.cur.idx;

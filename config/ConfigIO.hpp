@@ -44,7 +44,7 @@ namespace ConfigIO {
     X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
     X(rage_hitchance) X(rage_rcs) X(rage_autostop) X(rage_autowall) X(rage_mindmg) X(rage_slowwalk) \
     X(rage_seedhc) X(rage_seedwait)                                                             \
-    X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
+    X(online_log)                                                                                   X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
 
     constexpr int kVersion = 1;
     constexpr size_t kMaxName = 32;

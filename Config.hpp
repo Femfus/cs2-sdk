@@ -120,6 +120,9 @@ struct Config {
     bool  rage_seedhc       = false;  // hit chance from the shot's exact spread seed (engine/Seed.hpp) instead of 128 samples
     int   rage_seedwait     = 0;      // with rage_seedhc: wait up to this many ticks (0-2) for a tick whose seed hits
 
+    // ---- Online log (features/OnlineLog.hpp) ----
+    bool  online_log        = true;   // [olog] lines in log.txt: every ragebot shot + outcome, summaries, camera under anti-aim, bhop
+
     // ---- Clan tag ----
     bool  clantag_enabled   = false;
     char  clantag_text[16]  = "molly";

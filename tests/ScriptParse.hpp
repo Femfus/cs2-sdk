@@ -124,6 +124,9 @@ namespace Tests { namespace Script {
         "bot_pitch", "bot_yaw_rel", "bot_pitch_min", "bot_pitch_max", "bot_yaw_rel_min", "bot_yaw_rel_max",
         "press_pitch_min", "press_pitch_max", "press_yaw_rel_min", "press_yaw_rel_max",
         "head_presses", "body_first", "aw_first_n", "aw_body_first", "body_hits", "group_rejects",
+        // online log (features/OnlineLog.hpp; tests/scripts/shotlog.txt)
+        "olog_on", "olog_shots", "olog_hits", "olog_misses", "olog_nofire", "olog_unknown", "olog_headers",
+        "olog_shot_err", "olog_hit_err", "olog_miss_err", "olog_nofire_err",
         // auto-strafe (features/Movement.hpp Strafe; tests/scripts/strafe.txt)
         "strafe_ticks", "strafe_segs_avg", "strafe_segs_min", "steps_max", "strafe_pool_capped", "strafe_free_ticks", "strafe_segs_min_free", "strafe_uncapped_short", "strafe_pool_unused",
         "strafe_pool_min", "strafe_pool_max", "strafe_pool_avg", "strafe_pool_gap", "dv2_air_avg", "dv2_air_min", "dv2_air_n",

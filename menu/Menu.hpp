@@ -597,6 +597,14 @@ namespace Menu {
         ImGui::Separator();
         ImGui::Spacing();
 
+        SectionLabel("Debug");
+        ImGui::Checkbox("Online log", &g_cfg.online_log);
+        ImGui::TextDisabled("log.txt: every ragebot shot + hit / miss, 30 s summaries,");
+        ImGui::TextDisabled("camera under anti-aim, bhop per 10 hops ([olog] lines).");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
         SectionLabel("Clan tag");
         ImGui::Checkbox("Enable clan tag", &g_cfg.clantag_enabled);
         ImGui::BeginDisabled(!g_cfg.clantag_enabled);

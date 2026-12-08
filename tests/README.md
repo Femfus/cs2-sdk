@@ -172,6 +172,39 @@ Load greyed), eject from the main menu during an `aa_server` run (`net_fakelag 0
   is read from the player's config during a run; a new config field is covered without
   any change here.
 
+### Online log (`[olog]` lines in `log.txt`, `features/OnlineLog.hpp`)
+
+For real (remote) HvH servers, where the tests can't run: with **Misc > Debug > Online log** on
+(config key `online_log`, default on, saved in profiles) `%APPDATA%\MollySDK\log.txt` gets, at
+a few reads per tick (game thread, through the non-blocking log):
+
+| Line | When | Example |
+|---|---|---|
+| header | every map entry | `[olog] header: map de_mirage \| server remote \| -insecure yes \| sv_subtick_movement_view_angles 1 \| sv_maxunlag n/a \| tickrate 64 \| sv_airaccelerate 12.0 \| mp_teammates_are_enemies 1 \| ping 48 ms \| choke n/a \| build Dec  8 2026 14:02:11` |
+| shot | every ragebot press | `[olog] shot#12 -> enemy (3) ssg08 \| aim Head (head) multipoint \| first chest MISMATCH \| dmg n/a hc 71% \| visible \| enemy pitch 89 down, yaw 178 back, 0 u/s ground \| me 2 u/s ping 48 \| tick 51230` |
+| outcome | hit / miss / no fire | `[olog] shot#12 -> hit ~head 98 (5 ticks)`, `[olog] shot#13 -> miss (resolver) exact seed said hit \| enemy yaw moved 3 deg since the press \| spread+inacc 0.0031` |
+| summary | every 30 s with shots | `[olog] summary 30s: shots 14 hits 6 (head 4 = 67% of hits) misses 8 nofire 0 unknown 0 \| misses: spread 2 resolver 6 \| pose shots/hits: facing 3/2 hs 2, side 1/1 hs 0, back 10/3 hs 2 \| pitch: level 4/3 hs 2, down 10/3 hs 2, up 0/0 hs 0` |
+| cam | anti-aim on: the camera was put back from sent angles, a frame was drawn with a fake, or the camera pitch sat on the anti-aim pitch for 32 ticks (at most one line per 0.5 s) | `[olog] cam: camera put back from sent angles +3 (mid-command +2, mouse-delta +1) \| frames drawn with a fake +0 \| Present saw a fake +4 \| camera 12.3 87.0, sent 89.0 -93.0` |
+| bhop | bhop held, per 10 hops | `[olog] bhop 10 hops: no ground tick 8, 1 ground tick 2, 2+ 0 \| speed in -> out avg 402 -> 399 (-0.7%), worst -4.1% \| strafer subtick, sv_subtick_movement_view_angles 1` |
+
+- `first`: the hit group the eye -> point line enters first on the client capsules
+  (`Ragebot::FirstCapsule`); `MISMATCH` = an aimed head that the line meets the body before.
+- Hit = the server's hit counter (`m_totalHitsOnServer`) went up: the server's verdict, paired with
+  the newest fired shot (as `ShotLog`). The damage is the target's health drop; the hit group is
+  **not** sent to the client, so it is inferred from that damage against the open-air prediction per
+  group at the press (`~head`; `?` without a drop, autowall off, or a kill with too little health
+  left). Counter stuck at 255: health drops of the shot's target instead.
+- Miss = no hit within 16 ticks + the ping in ticks. Reasons (client side only, first match): `wall`,
+  `target gone`, `lagcomp/moved`, `recoil` (centre line off every capsule), `spread` (centre line on
+  a capsule, weapon spread, sampled hit chance), `resolver` (centre line on a capsule and no spread,
+  or the exact seed said hit: the server's hitboxes were elsewhere), `unknown`.
+- Choke is not read (n/a); `sv_maxunlag` only when client.dll registers it.
+
+Checked by `scripts/shotlog.txt`: `olog_shots` / `olog_hits` / `olog_misses` / `olog_nofire` /
+`olog_unknown` (this case's lines), `olog_headers`, `olog_on`, and `olog_shot_err` /
+`olog_hit_err` / `olog_miss_err` / `olog_nofire_err` = |online log - shot log| (presses, hits,
+misses, nofire), expected 0.
+
 ## Overlay
 
 While a test runs, and for 10 s after it ends (the last second fades), the game shows
@@ -903,6 +936,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `chams_disc.txt` | chams on through a map change (de_nuke -> de_dust2), then `disconnect` (sent as cleanup: the run needs ticks to end) | see below |
 | `chams_mats.txt` | chams materials: all 9 styles available and each draws the enemy bot; Flat paints the set colour; Pulse / Rainbow / Rim colour changes every frame when animated, stands still at speed 0 (pulse the primary colour, rainbow grey at saturation 0 + brightness 0.5, rim = the rim colour); a new speed / scale / rim width remakes the layer materials and they still draw; a remake still loading (test hook) replaces the drawn pair only once loaded, one pending per material; Galaxy's three passes through the wall (XQZ); nothing drawn when off | ~300 colour changes a second animated |
 | `chams_overlay.txt` | chams textures and overlays: texture check verified, all 9 styles and 6 overlays available with every texture loaded; chams off + each overlay: the model's own material, then the overlay; each overlay over each style; pulse / rainbow overlay colour changes every frame, steady at speed 0, glow = colour x intensity; a new overlay speed remakes the galaxy / energy overlay materials; overlay through walls (chams off) draws the bot behind the thin wall; overlay off = no overlay draws; test hook: a missing texture found and never drawn (the style still draws), with a fallback the fallback draws; a missing `g_tMask2` takes only its own material away; Flat unavailable (test hook): the overlay still draws | 390 checks pass in ~75 s |
+| `shotlog.txt` | online log (`[olog]` lines): per case its shot / hit / miss / no-fire lines equal the shot log's presses / hits / misses / nofire (`olog_*_err == 0`), a header was written; (a) AK at a standing bot, (b) Deagle at a bot looking backward + pitch down | not yet run |
 | `vis.txt` | hit feedback events = hits, damage = health lost (kills too), stacking; pen crosshair green / yellow at the thin wall (damage within 3 % of `Autowall::Damage`), red at the floor, hidden at the sky / knife; third-person zoom out and back in | |
 
 
