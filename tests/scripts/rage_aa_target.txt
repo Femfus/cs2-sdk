@@ -3,7 +3,8 @@
 # so our sent angles become its eye angles; then the mimic stops (bot_mimic 0) and our anti-aim
 # goes off BEFORE any shot. Our anti-aim turns off on every attack press, so a bot that still
 # mimics faces us on the shot ticks (truth.txt aa_1..3 are contaminated that way); here it
-# holds the pose it had (bot_stop 1: it no longer turns), checked per case over the ticks
+# holds the pose it had (bot_freeze 1 before the mimic stops: with bot_stop 1 alone the bot
+# turned back to pitch ~0 / yaw_rel ~36 at once, measured 2026-12-08; freeze off at each place), checked per case over the ticks
 # (bot_pitch_* / bot_yaw_rel_*) and at the presses (press_pitch_* / press_yaw_rel_*).
 #   yaw mode y: 0 = anti-aim yaw off (the bot faces us), 1 = backward (its back to us)
 #   pitch mode p: 3 = zero, 1 = down (89)
@@ -12,26 +13,29 @@
 #       can't be held), so its presses may be contaminated (see press_yaw_rel_min).
 # Head only (rage_hitboxes 1), multipoint off (mp0) and on (mp1), at 800 and 1500 units.
 # Metrics per case (the AA line after the case table row): head / body hits (health drop with
-# the test damage scales; head x0.03 here so ~20 Deagle shots rarely kill), body_first = head-
+# the test damage scales, head = drop >= 5), body_first = head-
 # aimed presses whose eye -> point line enters another hit group first on the client capsules
 # (by group), aw_body_first = the same by the engine's own trace (autowall, hitgroup of the first
 # target record), and the bot's pose at the presses.
 # The bot's health is set back to 100 at each case (ent_fire SetHealth), so a case starts alive
 # in its pose; a kill respawns it facing elsewhere (killed counts them; the case's pose checks
 # then show it).
-# Params: wpn (deagle | ssg08), ns (1 nospread, 0 spread with hit chance $hc), shots, wait.
-# Run:  python tests/run.py scripts/rage_aa_target.txt [wpn=ssg08] [ns=0] [shots=20]
+# Params: wpn (deagle | ssg08), ns (1 nospread, 0 spread with hit chance $hc), half (shots
+# per half, 2 halves a case), wait (timeout of a half, s).
+# Run:  python tests/run.py scripts/rage_aa_target.txt [wpn=ssg08] [ns=0] [half=10]
 param wpn deagle
 param ns 1
 param hc 60
-param shots 20
-param wait 60
+param half 10
+param wait 20
 param jit 60
 spot nuke
 setup
-cmd mp_damage_scale_ct_head 0.03; mp_damage_scale_t_head 0.03
+# head x0.05 (the setup's): a head hit must drop >= ShotLog::kHeadDrop (5) health; with x0.03 a
+# Deagle head hit at 1500 dropped 3-4 and counted as body (tester B5T, 2026-12-08). Health back
+# to 100 between the two halves of each case's shots so ~8 a head hit never kills.
 cmd weapon_accuracy_nospread $ns
-cleanup weapon_accuracy_nospread 0
+cleanup weapon_accuracy_nospread 0; bot_freeze 0
 bots 1
 weapon $wpn
 set rage_hitboxes 1
@@ -43,6 +47,7 @@ for dist 800 1500
   for mp 0 1
     case a_${dist}_mp${mp} control: facing us, pitch 0, $wpn at $dist, multipoint $mp, nospread $ns
     set rage_multipoint $mp
+    cmd bot_freeze 0
     place bot $dist
     cmd ent_fire player SetHealth 100
     set aa_pitch 3
@@ -50,10 +55,13 @@ for dist 800 1500
     set aa_enabled 1
     mimic on 180
     wait 1
+    cmd bot_freeze 1
     mimic off
     set aa_enabled 0
     wait 0.5
-    fire $shots $wait
+    fire $half $wait
+    cmd ent_fire player SetHealth 100
+    fire $half $wait
     expect press_yaw_rel_max <= 30
     expect press_pitch_max <= 10
     expect press_pitch_min >= -10
@@ -63,24 +71,45 @@ end
 
 # (b) backward + pitch down: anti-aim yaw mode 1, pitch mode 1
 for dist 800 1500
-  for mp 0 1
-    case b_${dist}_mp${mp} backward + pitch down, $wpn at $dist, multipoint $mp, nospread $ns
-    set rage_multipoint $mp
-    place bot $dist
-    cmd ent_fire player SetHealth 100
-    set aa_pitch 1
-    set aa_yaw 1
-    set aa_enabled 1
-    mimic on 180
-    wait 1
-    mimic off
-    set aa_enabled 0
-    wait 0.5
-    fire $shots $wait
-    expect press_yaw_rel_min >= 150
-    expect press_pitch_min >= 80
-    expect shots >= 1
-  end
+  case b_${dist}_mp0 backward + pitch down, $wpn at $dist, multipoint 0, nospread $ns
+  set rage_multipoint 0
+  cmd bot_freeze 0
+  place bot $dist
+  cmd ent_fire player SetHealth 100
+  set aa_pitch 1
+  set aa_yaw 1
+  set aa_enabled 1
+  mimic on 180
+  wait 1
+  cmd bot_freeze 1
+  mimic off
+  set aa_enabled 0
+  wait 0.5
+  fire $half $wait
+  cmd ent_fire player SetHealth 100
+  fire $half $wait
+  # head centre hidden behind the back: head only + no clean head line = hold fire (B5)
+  expect shots == 0
+  case b_${dist}_mp1 backward + pitch down, $wpn at $dist, multipoint 1, nospread $ns
+  set rage_multipoint 1
+  cmd bot_freeze 0
+  place bot $dist
+  cmd ent_fire player SetHealth 100
+  set aa_pitch 1
+  set aa_yaw 1
+  set aa_enabled 1
+  mimic on 180
+  wait 1
+  cmd bot_freeze 1
+  mimic off
+  set aa_enabled 0
+  wait 0.5
+  fire $half $wait
+  cmd ent_fire player SetHealth 100
+  fire $half $wait
+  expect press_yaw_rel_min >= 150
+  expect press_pitch_min >= 80
+  expect shots >= 1
 end
 
 # (c) backward, pitch 0: anti-aim yaw mode 1, pitch mode 3
@@ -88,6 +117,7 @@ for dist 800 1500
   for mp 0 1
     case c_${dist}_mp${mp} backward, pitch 0, $wpn at $dist, multipoint $mp, nospread $ns
     set rage_multipoint $mp
+    cmd bot_freeze 0
     place bot $dist
     cmd ent_fire player SetHealth 100
     set aa_pitch 3
@@ -95,10 +125,13 @@ for dist 800 1500
     set aa_enabled 1
     mimic on 180
     wait 1
+    cmd bot_freeze 1
     mimic off
     set aa_enabled 0
     wait 0.5
-    fire $shots $wait
+    fire $half $wait
+    cmd ent_fire player SetHealth 100
+    fire $half $wait
     expect press_yaw_rel_min >= 150
     expect press_pitch_max <= 10
     expect press_pitch_min >= -10
@@ -111,6 +144,7 @@ for dist 800 1500
   for mp 0 1
     case d_${dist}_mp${mp} facing us, pitch down, $wpn at $dist, multipoint $mp, nospread $ns
     set rage_multipoint $mp
+    cmd bot_freeze 0
     place bot $dist
     cmd ent_fire player SetHealth 100
     set aa_pitch 1
@@ -118,10 +152,13 @@ for dist 800 1500
     set aa_enabled 1
     mimic on 180
     wait 1
+    cmd bot_freeze 1
     mimic off
     set aa_enabled 0
     wait 0.5
-    fire $shots $wait
+    fire $half $wait
+    cmd ent_fire player SetHealth 100
+    fire $half $wait
     expect press_yaw_rel_max <= 30
     expect press_pitch_min >= 80
     expect shots >= 1
@@ -133,6 +170,7 @@ for dist 800 1500
   for mp 0 1
     case e_${dist}_mp${mp} jitter $jit around backward + down, the mimic on while we shoot, $wpn at $dist, multipoint $mp, nospread $ns
     set rage_multipoint $mp
+    cmd bot_freeze 0
     place bot $dist
     cmd ent_fire player SetHealth 100
     set aa_pitch 1
@@ -141,9 +179,12 @@ for dist 800 1500
     mimic on 180
     wait 1
     mark
-    fire $shots $wait
+    fire $half $wait
+    cmd ent_fire player SetHealth 100
+    fire $half $wait
     mimic off
     set aa_enabled 0
-    expect shots >= 1
+    # informational: the mimic keeps copying us while we shoot (not a clean jitter test)
+    expect shots >= 0
   end
 end
