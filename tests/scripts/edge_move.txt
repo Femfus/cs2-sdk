@@ -1,0 +1,104 @@
+# Edge states, movement part, on sdk_testmap_draft (tools/testmap/v2; the move_env stations of
+# tests/maps/sdk_testmap_draft.stations.txt). Metrics: tests/EdgeChecks.hpp, tests/README.md "Edge states".
+#   swim_strafe   swimming with bhop + Directional strafe + W: the strafer never edits a swimming tick
+#                 (it made swimming ~25 % slower) and the held jump is never released
+#   swim_up       bhop held on the pool floor: the jump stays held, the player swims up (z rises)
+#   ladder_jump   on the ladder, bhop held (no W): the jump goes through and the player jumps off it
+#                 (before: the bhop released the jump on every non-ground tick, so it stuck)
+#   ladder_aa     anti-aim on while climbing: the climb still reaches the top (anti-aim skips ladders)
+#   noclip        noclip with bhop + strafe + W: neither touches the command
+#   water_rage    the ragebot with auto-stop Full in water: no ground stop / air stop / slow walk plan
+#                 there (ENV when no target can be seen from the pool)
+# Run: python tests/run.py scripts/edge_move.txt [secs=2]
+param secs 2
+map sdk_testmap_draft
+setup
+cleanup noclip 0
+leash 0
+weapon knife
+
+case swim_strafe swimming: no strafe, the jump kept
+spot -64 -6144 -72 0
+set strafe_mode 1
+move w
+bhop on
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect swim_ticks >= 32
+expect env_strafe_ticks == 0
+expect env_jump_cut == 0
+
+case swim_up bhop held on the pool floor: swims up
+spot -64 -6144 -72 0
+wait 0.5
+mark
+bhop on
+wait 3
+bhop off
+expect swim_ticks >= 32
+expect env_jump_cut == 0
+expect z_rise >= 40
+
+case ladder_jump bhop held on the ladder: jumps off it
+spot -704 -6160 0 270
+cmd setang -30 270 0
+move w
+need ladder_ticks > 8 3
+move off
+wait 0.3
+mark
+bhop on
+wait 1.5
+bhop off
+expect env_jump_cut == 0
+expect ladder_leaves >= 1
+
+case ladder_aa anti-aim on the ladder: still climbs
+spot -704 -6160 0 270
+cmd setang -30 270 0
+set aa_enabled 1
+set aa_pitch 1
+set aa_yaw 1
+mark
+move w
+wait 4
+move off
+set aa_enabled 0
+expect ladder_ticks > 0
+expect z_rise >= 150
+
+case noclip noclip: no bhop / strafe edits
+spot -1920 -5632 0 0
+cmd noclip 1
+need noclip_ticks > 4 3
+mark
+set strafe_mode 1
+move w
+bhop on
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+cmd noclip 0
+expect noclip_ticks > 32
+expect env_strafe_ticks == 0
+expect env_jump_cut == 0
+
+case water_rage ragebot in water: no stop plan
+spot -64 -5872 0 270
+bots 1
+weapon ak47
+place bot 600
+set rage_enabled 1
+set rage_autostop 2
+move w
+need water_ticks > 0 4
+need target_ticks > 0 4
+mark
+wait $secs
+move off
+set rage_enabled 0
+expect water_ticks > 32
+expect water_stop_ticks == 0

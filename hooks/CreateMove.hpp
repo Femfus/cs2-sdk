@@ -64,6 +64,9 @@ namespace CreateMove {
         TickContext ctx;
         ctx.Build(input, cmd, (Movement::g_active && Input::Focused()) || Tests::Active(), s_lastTick);
         GameState::OnTick(ctx.controller != 0);   // ticks running + local controller (engine/GameState.hpp)
+        // chat / console / a game menu has the input: ragebot + bhop pause (a test run: only when its
+        // script turned the gate on, GameState::g_uiGateInRuns)
+        ctx.gameUi = GameState::GameUiInput() && (!Tests::Active() || GameState::g_uiGateInRuns.load(std::memory_order_relaxed));
         Console::Pump();                          // console lines queued by other threads
         AntiAim::FixStaleCmd(ctx);   // command started from the last fake angles
         Tests::PreCmd(ctx);          // keys a test run holds, before any feature reads the command

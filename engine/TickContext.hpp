@@ -28,6 +28,8 @@ struct TickContext {
     int          tick       = -1;     // the command's client_tick, -1 unreadable
     bool         newTick    = false;  // first call of this client_tick (CreateMove runs per frame too)
     bool         active     = false;  // features may act: focused and menu closed, or a test run
+    bool         gameUi     = false;  // a game UI has the input (chat, console, buy / pause menu): the
+                                      // ragebot and the bhop pause (engine/GameState.hpp GameUiInput; set by CreateMove)
     UserCmd::Cmd cmd;                 // the command being built (edits + the one CRC refresh)
 
     TickContext() = default;

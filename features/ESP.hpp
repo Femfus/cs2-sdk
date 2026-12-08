@@ -24,6 +24,7 @@ namespace ESPTest {
         int       slot; uintptr_t pawn;
         float     x, y, w, h;          // the box as drawn (after smoothing)
         bool      box, bar, name, headOk;
+        bool      enemy;               // drawn in the enemy colour (CachedPlayer::enemy)
         int       hp;                  // what the health bar was drawn with
         float     nameX, nameY, nameW, nameH;
         Vector3   origin, head;        // the cache's origin and the head bone of this frame
@@ -65,6 +66,8 @@ namespace ESP {
         for (const CachedPlayer& pl : EntityCache::Alive()) {
             const uintptr_t ent = pl.pawn;
             const int       i   = pl.slot;
+            // the player we spectate: its box would frame the screen (first person) or our own view
+            if (pl.observed) continue;
             // no local pawn: everyone counts as enemy (colour only)
             const float* col = pl.enemy ? g_cfg.esp_col_enemy : g_cfg.esp_col_team;
             if (pl.enemy && g_cfg.esp_vis_check &&
@@ -174,7 +177,7 @@ namespace ESP {
                 bool nm = g_cfg.esp_name && pl.name[0];
                 ImVec2 ts = nm ? ImGui::CalcTextSize(pl.name) : ImVec2(0.f, 0.f);
                 bool hk = bok[Skeleton::Head];   // read and projected this frame (pose is unset otherwise)
-                *t = { i, ent, bx, by, width, height, g_cfg.esp_boxes, g_cfg.esp_health_bar, nm, hk,
+                *t = { i, ent, bx, by, width, height, g_cfg.esp_boxes, g_cfg.esp_health_bar, nm, hk, pl.enemy,
                        pl.health, bx + width * 0.5f - ts.x * 0.5f, by - 15.f, ts.x, ts.y, origin,
                        hk ? pose.pos[Skeleton::Head] : Vector3{} };
             }

@@ -197,6 +197,10 @@ namespace Ragebot {
     // inaccuracy - move - air; m_bIsWalking missing = never walking, the steeper curve)
     inline uintptr_t m_fAccuracyPenalty       = 0;   // C_CSWeaponBase, float
     inline uintptr_t m_bIsWalking             = 0;   // C_CSPlayerPawn, bool
+    // defusing (C_CSPlayerPawn, bool; 0 = not in the schema: no check): the ragebot neither aims
+    // nor shoots while the local player defuses (user decision 2026-12-07: a shot would not end the
+    // defuse, but the aim would turn the view / the sent angles off the bomb)
+    inline uintptr_t m_bIsDefusing            = 0;
     // air / ground acceleration scale (missing: 1 on the ground, kAirFriction in the air)
     inline uintptr_t m_pMovementServices      = 0;   // C_BasePlayerPawn, pointer
     inline uintptr_t m_flSurfaceFriction      = 0;   // CPlayer_MovementServices_Humanoid, float
@@ -302,6 +306,16 @@ namespace Ragebot {
         m_flSurfaceFriction = FindField(msvc, 2, "m_flSurfaceFriction");
         static const char* bent[] = { "C_BaseEntity" };
         AntiAim::m_flWaterLevel = FindField(bent, 1, "m_flWaterLevel");   // anti-aim: off in water
+        m_bIsDefusing = FindField(pawn, 2, "m_bIsDefusing");               // ragebot: off while defusing
+        Aimbot::m_bGunGameImmunity = FindField(pawn, 2, "m_bGunGameImmunity");   // legit aimbot: skips spawn-protected players
+        // ESP while spectating (features/EntityCache.hpp): the observed player
+        {
+            static const char* cctrl[] = { "CCSPlayerController" };
+            static const char* obsv[]  = { "CPlayer_ObserverServices" };
+            EntityCache::m_hObserverPawn      = FindField(cctrl, 1, "m_hObserverPawn");
+            EntityCache::m_pObserverServices  = FindField(bpawn, 1, "m_pObserverServices");
+            EntityCache::m_hObserverTarget    = FindField(obsv, 1, "m_hObserverTarget");
+        }
         auto vdf = [](const char* f) -> uintptr_t {
             int32_t o = Schema::Offset("CCSWeaponBaseVData", f);
             return (o > 0 && o < 0x10000) ? (uintptr_t)o : 0;
@@ -1133,7 +1147,9 @@ namespace Ragebot {
         float sp = sqrtf(v.x * v.x + v.y * v.y);
         g_speed2D = std::isfinite(sp) ? sp : 0.f;
         uint8_t mt = Read<uint8_t>(ctx.pawn + AntiAim::m_MoveType);
-        bool moveOk = mt != AntiAim::MOVETYPE_NOCLIP && mt != AntiAim::MOVETYPE_OBSERVER && mt != AntiAim::MOVETYPE_LADDER;
+        // in water the movement is the water's (no ground friction / air acceleration model): no stop
+        bool moveOk = mt != AntiAim::MOVETYPE_NOCLIP && mt != AntiAim::MOVETYPE_OBSERVER && mt != AntiAim::MOVETYPE_LADDER &&
+                      !AntiAim::InWater(ctx.pawn);
         // a jump this command presses (bhop or the player): value + changed, or a press step
         uint64_t b = ctx.cmd.Buttons();
         bool jump = ((b & UserCmd::IN_JUMP) && (ctx.cmd.ChangedMask() & UserCmd::IN_JUMP)) ||
@@ -1411,6 +1427,7 @@ namespace Ragebot {
     // ground / air / keys of this tick, read once at the decision (MotionPre)
     struct Motion {
         bool     ok, ground, jump, moveOk, ducked, walkKey;
+        bool     inWater;      // m_flWaterLevel > 0: no stop / slow walk (moveOk false)
         Vector3  vel;
         float    speed, yaw;
         float    fric;         // surface friction (scales the air acceleration)
@@ -1476,7 +1493,10 @@ namespace Ragebot {
         m.speed  = sqrtf(m.vel.x * m.vel.x + m.vel.y * m.vel.y);
         m.ground = Movement::OnGround(ctx.pawn);
         uint8_t mt = Read<uint8_t>(ctx.pawn + AntiAim::m_MoveType);
-        m.moveOk = mt != AntiAim::MOVETYPE_NOCLIP && mt != AntiAim::MOVETYPE_OBSERVER && mt != AntiAim::MOVETYPE_LADDER;
+        // water: the ground stop / air stop / slow walk math is for walking and air movement, not
+        // swimming or wading (their friction and acceleration differ): none of them runs there
+        m.inWater = AntiAim::InWater(ctx.pawn);
+        m.moveOk = mt != AntiAim::MOVETYPE_NOCLIP && mt != AntiAim::MOVETYPE_OBSERVER && mt != AntiAim::MOVETYPE_LADDER && !m.inWater;
         uint64_t b = ctx.cmd.Buttons();
         m.jump = ((b & UserCmd::IN_JUMP) && (ctx.cmd.ChangedMask() & UserCmd::IN_JUMP)) ||
                  ctx.cmd.HasStep(UserCmd::IN_JUMP, true);
@@ -2366,6 +2386,11 @@ namespace Ragebot {
     // (tests: turned off right after the last press, ~half of those presses were "nofire").
     // The release then goes onto every call of the next tick (g_offRel). Returns true when
     // the command was aimed (a kept press keeps its aim too).
+    // Why the ragebot paused (nullptr: not paused), and the calls it paused in (debug / tests).
+    inline const char*   g_pauseWhy   = nullptr;
+    inline volatile LONG g_pauseTicks = 0;
+    inline bool Defusing(uintptr_t pawn) { return m_bIsDefusing && pawn && Read<bool>(pawn + m_bIsDefusing); }
+
     inline bool ReleaseAndReset(TickContext& ctx) {
         UserCmd::Cmd& cmd = ctx.cmd;
         int tick = ctx.tick;
@@ -2420,6 +2445,10 @@ namespace Ragebot {
         if (!g_cfg.rage_enabled || !ctx.active || AntiAim::g_stop || !cmd.Ok()) return ReleaseAndReset(ctx);
         uintptr_t local = ctx.pawn;
         if (!local || !ctx.alive) return ReleaseAndReset(ctx);
+        // paused: chat / console / a game menu has the input, or the local player is defusing
+        if (ctx.gameUi) { g_pauseWhy = "game ui"; InterlockedIncrement(&g_pauseTicks); return ReleaseAndReset(ctx); }
+        if (Defusing(local)) { g_pauseWhy = "defusing"; InterlockedIncrement(&g_pauseTicks); return ReleaseAndReset(ctx); }
+        g_pauseWhy = nullptr;
 
         int tick = ctx.tick;
         bool userAttack = false;

@@ -33,6 +33,7 @@
 #include "../features/ThirdPerson.hpp"
 #include "../features/VelocityGraph.hpp"
 #include "../features/Chams.hpp"
+#include "EdgeChecks.hpp"
 
 namespace Tests { namespace Script {
 
@@ -176,6 +177,7 @@ namespace Tests { namespace Script {
     }
     inline void Baseline(CaseRun& c) {
         StrafeBaseline(c);
+        Edge::Mark();                       // edge-state counts (tests/EdgeChecks.hpp)
         c.held0 = Ragebot::g_tickHeld; c.airHeld0 = Ragebot::g_airHeld; c.fb0 = Ragebot::g_fallbacks;
         c.airStop0 = Ragebot::g_airStopTicks; c.slow0 = Ragebot::g_slowTicks;
         c.hfx0 = HitFx::g_spawned.load(); c.hfxMerged0 = HitFx::g_merged.load(); c.hfxLast = c.hfx0;
@@ -668,6 +670,7 @@ namespace Tests { namespace Script {
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
         if (MetricArenaPool(S, m, v)) return true;
         if (MetricChams(S, m, v)) return true;
+        if (Edge::Metric(r, m, v)) return true;   // edge states: their own chain (C1061)
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
         // autowall now
@@ -1582,6 +1585,7 @@ namespace Tests { namespace Script {
         S.lastTick = r.tick;
         ++S.cur.ticks;
         ScanSpawns(S);
+        Edge::Sample(r);                    // edge states (tests/EdgeChecks.hpp): before the alive check (spectating)
         {   // respawn: the first alive tick after a dead one starts the self-teleport settle wait
             int alive = (r.local && IsAlive(r.local)) ? 1 : 0;
             if (S.cur.prevAlive == 0 && alive) {
@@ -2254,6 +2258,11 @@ namespace Tests { namespace Script {
                 r.Out("set strafe_classic = %d (test hook)", Movement::g_testClassic);
                 return Next;
             }
+            if (Edge::IsHook(a[1])) {   // test hook, not a setting (tests/EdgeChecks.hpp: aim_key, ui_gate, switch_team)
+                Edge::SetHook(r, a[1], atoi(in.tail2.c_str()));
+                r.Out("set %s = %s (test hook)", a[1].c_str(), in.tail2.c_str());
+                return Next;
+            }
             if (std::atomic<int>* hook = ChamsTestHook(a[1])) {   // test hook, not a setting (ChamsTestHook)
                 *hook = atoi(in.tail2.c_str());
                 r.Out("set %s = %d (test hook)", a[1].c_str(), hook->load());
@@ -2595,6 +2604,21 @@ namespace Tests { namespace Script {
             RefreshCase(S);
             return Next;
 
+        case VNeed: {
+            // waits until the metric holds; never within the timeout: an environment problem (the
+            // situation could not be made here), the case ENV, not FAIL
+            double v = 0.0, x = 0.0, tmo = 5.0;
+            Num(a[3], x);
+            if (n == 4) Num(a[4], tmo);
+            if (!Metric(S, r, a[1], v)) return r.Failf("metric %s unavailable", a[1].c_str());
+            if (!NoSamples(v) && Compare(v, a[2], x)) return Next;
+            if (r.StepMs() < (ULONGLONG)(tmo * 1000.0)) return Wait;
+            char b[256];
+            snprintf(b, sizeof(b), "need %s %s %g: still %g after %.1f s [line %d]", a[1].c_str(), a[2].c_str(), x, v, tmo, in.line);
+            S.envWhy = b;
+            return EnvHandle(r, S);
+        }
+
         case VExpect: {
             double v = 0.0, x = 0.0;
             Num(a[3], x);
@@ -2649,6 +2673,7 @@ namespace Tests { namespace Script {
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);
+            Edge::Mark();
             c.marked = true;
             return Next;
         }
@@ -2752,6 +2777,7 @@ namespace Tests { namespace Script {
         case VWallSpot: return 5000;
         case VArena:  return 60000;     // a search: ~1 spot per tick, up to 2,500
         case VWeapon: return 5000;
+        case VNeed:   if (n == 4) { Num(in.a[4], d); return (DWORD)(d * 1000.0) + 5000; } return 10000;
         case VHold:   Num(in.a[2], d); return (DWORD)(d * 1000.0) + 5000;
         case VMove:   if (n == 2) { Num(in.a[2], d); return (DWORD)(d * 1000.0) + 5000; } return 1000;
         case VStrafe: case VCircle: if (Num(in.a[1], d)) return (DWORD)(d * 1000.0) + 5000; return 1000;
@@ -2789,10 +2815,11 @@ namespace Tests { namespace Script {
         Chams::g_testMissing = 0; Chams::g_testNoFlat = 0; Chams::g_testSlow = 0;   // test hooks: off unless the script sets them
         Movement::g_testYawRef = 0; // test hook: this command's base yaw unless the script sets it
         Movement::g_testClassic = 0;
+        Edge::Reset();              // test hooks aim_key / ui_gate off, edge counts reset
         std::string err;
         SetCheck check = [](const std::string& field, const std::string& value, std::string& e) {
             Config c = g_cfg;
-            if (field == "strafe_yaw_ref" || field == "strafe_classic") {   // test hooks (VSet)
+            if (field == "strafe_yaw_ref" || field == "strafe_classic" || Edge::IsHook(field)) {   // test hooks (VSet)
                 if (value == "0" || value == "1") return true;
                 e = field + " takes 0 or 1"; return false;
             }

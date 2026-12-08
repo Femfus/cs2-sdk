@@ -91,7 +91,7 @@ namespace Hooks {
 
     bool __cdecl hkSetRelMouse(void* window, bool enabled) {
         InFlight::Guard inflight(InFlight::SetRelMouse);   // R7: unload waits for this hook to return
-        if (window) g_sdlWindow = window;        // guaranteed-correct window handle
+        if (window) { g_sdlWindow = window; GameState::NoteSdlWindow(window); }   // guaranteed-correct window handle
         if (!Menu::g_open) g_savedRel = enabled;  // track what the game actually wants
         GameState::SetGameRelMouse(enabled);      // off in a map = a game UI with a cursor is up
         if (Menu::g_open) enabled = false;        // keep the cursor free while the menu is up
@@ -547,6 +547,9 @@ namespace Hooks {
             pGetRel     = (tGetFlag)GetProcAddress(sdl, "SDL_GetWindowRelativeMouseMode");
             pGetGrab    = (tGetFlag)GetProcAddress(sdl, "SDL_GetWindowMouseGrab");
             pCursorVis  = (tCursorFn)GetProcAddress(sdl, "SDL_CursorVisible");
+            // game UI input signal (engine/GameState.hpp GameUiInput): text input on the game's window
+            GameState::SetSdl((GameState::tTextInputActive)GetProcAddress(sdl, "SDL_TextInputActive"),
+                              (GameState::tKeyboardFocus)pGetFocus);
             void* fRel = (void*)GetProcAddress(sdl, "SDL_SetWindowRelativeMouseMode");
             void* fHide = (void*)GetProcAddress(sdl, "SDL_HideCursor");
             Log::Info("SDL3.dll=%p  focus=%p grab=%p show=%p rel=%p hide=%p",

@@ -1,0 +1,187 @@
+# Edge states, de_nuke part (tests/EdgeChecks.hpp metrics, tests/README.md "Edge states"):
+#   ui_off      control: the game-UI signal reads off unfocused (else ENV: the gate can't be tested
+#               here), the ragebot presses and the bhop jumps with the gate on
+#   ui_console  console open (toggleconsole): ui_input 1, the ragebot neither aims nor presses, the bhop
+#               leaves the jump alone (engine/GameState.hpp GameUiInput; features/Ragebot.hpp,
+#               features/Movement.hpp MoveSkip)
+#   ui_menu     the pause menu (gameui_activate): the same
+#   (chat: CS2 has no console command that opens it, so it can't be made here; it is covered by the
+#   same two signals: the cursor shows with chat and its text field starts SDL text input)
+#   legit_gun   control: the legit aimbot aims with the AK (aim key held: test hook aim_key)
+#   legit_knife / legit_c4: it does nothing with a knife / the C4
+#   legit_immune  a spawn-protected bot (m_bGunGameImmunity; mp_respawn_immunitytime 0 keeps it on a
+#               still bot) is never its target
+#   glow_switch the enemy glow is cleared when the bot becomes a team mate (we switch team)
+#   spectate    on the spectator team, observing a player: no ESP box on the observed player, nobody
+#               coloured as enemy against the observed player's team
+#   defuse      the ragebot stops while we defuse (plant anywhere as T, defuse as CT; ENV when the
+#               plant or the defuse can't be made here)
+# Run: python tests/run.py scripts/edge.txt [secs=2]
+param secs 2
+spot nuke
+setup
+cleanup mp_respawn_immunitytime -1; mp_plant_c4_anywhere 0; mp_c4timer 40; gameui_hide
+bots 1
+weapon ak47
+place bot 400
+set ui_gate 1
+
+case ui_off game UI closed: the ragebot presses, the bhop jumps (gate on)
+need ui_input == 0 3
+set rage_enabled 1
+bhop on
+wait $secs
+bhop off
+set rage_enabled 0
+expect ui_ticks == 0
+expect presses > 0
+expect jumps >= 1
+
+case ui_console console open: ragebot and bhop pause
+cmd toggleconsole
+need ui_input == 1 3
+mark
+set rage_enabled 1
+bhop on
+wait $secs
+bhop off
+set rage_enabled 0
+expect ui_ticks >= 64
+expect ui_rage_ticks == 0
+expect presses == 0
+expect ui_bhop_ticks == 0
+expect env_jump_cut == 0
+expect rage_paused_ticks > 0
+
+case ui_console_close console closed again
+cmd toggleconsole
+need ui_input == 0 3
+expect ui_input == 0
+
+case ui_menu pause menu open: ragebot and bhop pause
+cmd gameui_activate
+need ui_input == 1 3
+mark
+set rage_enabled 1
+bhop on
+wait $secs
+bhop off
+set rage_enabled 0
+cmd gameui_hide
+expect ui_ticks >= 64
+expect ui_rage_ticks == 0
+expect ui_bhop_ticks == 0
+expect env_jump_cut == 0
+need ui_input == 0 3
+
+case legit_gun legit aimbot with the AK (control)
+set ui_gate 0
+set aimbot_enabled 1
+set aimbot_fov 20
+set aimbot_smooth 1
+set aimbot_vis_only 0
+weapon ak47
+place bot 400
+aim bot head
+set aim_key 1
+wait 1
+set aim_key 0
+expect legit_aim_ticks > 0
+
+case legit_knife legit aimbot with a knife: nothing
+weapon knife
+aim bot head
+mark
+set aim_key 1
+wait 1
+set aim_key 0
+expect weapon_def != 7
+expect legit_aim_ticks == 0
+
+case legit_c4 legit aimbot with the C4: nothing
+weapon c4
+need weapon_def == 49 3
+aim bot head
+mark
+set aim_key 1
+wait 1
+set aim_key 0
+expect legit_aim_ticks == 0
+
+case legit_immune legit aimbot skips a spawn-protected bot
+weapon ak47
+cmd mp_respawn_immunitytime 0
+cmd bot_kill
+wait 1
+need bot_immune == 1 10
+place bot 400
+aim bot head
+mark
+set aim_key 1
+wait 1
+set aim_key 0
+expect immune_ticks > 0
+expect immune_aim_ticks == 0
+expect legit_aim_ticks == 0
+cmd mp_respawn_immunitytime -1
+cmd bot_kill
+wait 1
+need bot_immune == 0 10
+set aimbot_enabled 0
+
+case glow_switch enemy glow cleared when the bot becomes a team mate
+set glow_enabled 1
+set glow_team 0
+place bot 400
+wait 1
+expect glow_enemy_on >= 1
+set switch_team 1
+wait 1
+need alive == 1 10
+wait 1
+mark
+wait $secs
+expect glow_mate_stale == 0
+set glow_enabled 0
+
+case spectate ESP on the spectator team: no box on the observed player, no all-enemy colours
+cmd bot_add_t; bot_add_ct
+wait 3
+set esp_enabled 1
+cmd jointeam 1
+need spectator == 1 6
+cmd spec_mode 2
+need observed == 1 8
+mark
+wait $secs
+expect esp_frames > 0
+expect esp_observed_boxes == 0
+expect esp_enemy_wrong == 0
+set esp_enabled 0
+
+case defuse the ragebot stops while defusing
+cmd mp_plant_c4_anywhere 1; mp_c4timer 120
+cmd jointeam 2 1
+need alive == 1 10
+need local_team == 2 3
+spot here                       # plant where we spawned: "place bot" below puts us back on this spot (the bomb)
+weapon c4
+need weapon_def == 49 3
+hold attack 5
+cmd jointeam 3 1
+need local_team == 3 6
+need alive == 1 10
+bots 1
+weapon ak47
+place bot 400
+aim down
+set rage_enabled 1
+move use
+need defusing == 1 4
+mark
+wait 1.5
+move off
+set rage_enabled 0
+expect defuse_ticks > 0
+expect defuse_rage_ticks == 0
+expect rage_paused_ticks > 0

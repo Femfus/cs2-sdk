@@ -237,6 +237,20 @@ namespace Movement {
         }
     }
 
+    // Why the bhop / auto-strafe leave this tick alone (nullptr: they may act): a game UI has the
+    // input, or the movement is not walking / air (ladder, noclip, observer) or is swimming.
+    inline const char* g_skipWhy = nullptr;   // the bhop's last reason (debug / tests)
+    inline const char* MoveSkip(const TickContext& ctx) {
+        if (ctx.gameUi) return "game ui";
+        uint8_t mt = Read<uint8_t>(ctx.pawn + AntiAim::m_MoveType);
+        if (mt == AntiAim::MOVETYPE_LADDER) return "ladder";
+        if (mt == AntiAim::MOVETYPE_NOCLIP || mt == AntiAim::MOVETYPE_OBSERVER) return "noclip";
+        // swimming: in water (m_flWaterLevel > 0) and off the ground. Wading on the floor of shallow
+        // water still hops (its ground press is a normal one).
+        if (AntiAim::InWater(ctx.pawn) && !OnGround(ctx.pawn)) return "water";
+        return nullptr;
+    }
+
     // Called from hkCreateMove after the original, before aimbot / anti-aim (the CRC is
     // refreshed once at the end of hkCreateMove).
     inline void OnCreateMove(TickContext& ctx) {
@@ -254,6 +268,17 @@ namespace Movement {
             g_tick = -1; g_press = false; g_airPressed = false; g_groundPresses = 0;   // nothing carries over to the respawn
             return;
         }
+        // The game's own jump goes out untouched (as with the key up; the first tick after starts
+        // with Apply's held-key release, as after a menu close):
+        //   - a game UI has the keys (chat / console / menu: space typed into chat jumped);
+        //   - on a ladder (in the air there: the release stripped the jump off the ladder), in
+        //     water (held jump swims up, a release every air tick stopped it), noclip / observer.
+        if (const char* why = MoveSkip(ctx)) {
+            g_skipWhy = why;
+            g_tick = -1; g_press = false; g_airPressed = false; g_groundPresses = 0;
+            return;
+        }
+        g_skipWhy = nullptr;
         Apply(ctx);
     }
 
@@ -561,8 +586,9 @@ namespace Movement {
         g_sClassic = cv == 0 || g_testClassic == 1;
         if (!ctx.active || !ctx.pawn || !ctx.alive || !ctx.cmd.Ok()) { g_strafeWhy = "inactive"; return; }
         if (!g_bhopOn && !g_rawJump) { g_strafeWhy = "no jump"; return; }
-        uint8_t mt = Read<uint8_t>(ctx.pawn + AntiAim::m_MoveType);
-        if (mt == AntiAim::MOVETYPE_NOCLIP || mt == AntiAim::MOVETYPE_OBSERVER || mt == AntiAim::MOVETYPE_LADDER) { g_strafeWhy = "movetype"; return; }
+        // a game UI has the keys, ladder / noclip / observer movement, or swimming (water moves with
+        // its own physics: the air plan made swimming ~25 % slower): the command as the others left it
+        if (const char* why = MoveSkip(ctx)) { g_strafeWhy = why; return; }
         if (OnGround(ctx.pawn)) {
             g_strafeWhy = "ground";
             // classic: the bhop's grounded tick right after a strafed one keeps the held key, along the velocity

@@ -658,6 +658,7 @@ player's own settings.
 | `circle on\|off\|<seconds>` | strafing left around the bot, facing it |
 | `leash <units>` | while a movement condition is on, the player is put back on the spot when farther (default 300, 0 = off; the arena's own leash replaces it while the arena is on) |
 | `turn <deg per tick>\|off` | the view yaw turns that much every tick (`setang`, a mouse turn) until `turn off` |
+| `need <metric> <op> <value> [timeout s]` | waits until the metric holds (default 5 s); never: the situation could not be made here, so the case is `[ENV]` (retried as any ENV case), not FAIL |
 | `mate <dist> [side]` | a team-mate bot (added with `bot_add_t` / `bot_add_ct` when there is none), put `dist` units in front of the spot (`side` to the right); next once it is within 32 units of its place |
 | `arena [radius] [reach]` / `arena off` | the player on an open, flat, wall-free floor with `radius` units clear all around (default 600) and `reach` along its most open direction (default: the farthest `place bot` + 64); the view turned along that direction, `place bot` puts the bot along it. On until `arena off` (back to the script's spot) or `spot`. See "Open arena" |
 | `wait <seconds>` / `wait <N>t` / `wait still [max s]` | time / ticks / until standing still 0.3 s |
@@ -977,6 +978,34 @@ The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and chec
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument
 check in `Expander::Check`, its action in `Script::Exec`, its timeout in `TimeoutOf`. ShotLog
 keeps 1,024 presses after a `setup`.
+
+## Edge states (`edge.txt`, `edge_move.txt`, `tests/EdgeChecks.hpp`)
+
+User decisions 2026-12-07: the ragebot and the bhop pause while chat, the console or a game menu has
+the input; the legit aimbot does nothing with a knife or the C4. Per fix:
+
+| Fix | Code | Signal | Case (script) | Local |
+|---|---|---|---|---|
+| game UI: ragebot + bhop pause (and the auto-strafe) | `engine/GameState.hpp` `GameUiInput`, `hooks/CreateMove.hpp` (`ctx.gameUi`), `features/Ragebot.hpp`, `features/Movement.hpp` `MoveSkip` | the game freed the mouse (`SDL_SetWindowRelativeMouseMode(false)`, hooked) or SDL text input is active on its window (`SDL_TextInputActive`; tier0.dll starts it for text fields) | `ui_off` (control), `ui_console` (`toggleconsole`), `ui_menu` (`gameui_activate`) | yes; chat: no (CS2 has no console command that opens it; same signals) |
+| legit aimbot: knife / C4 off; spawn-protected players skipped | `features/Aimbot.hpp`, `features/EntityList.hpp` `IsKnifeDef` / `IsC4Def` | weapon def; `C_CSPlayerPawn::m_bGunGameImmunity` | `legit_gun` (control), `legit_knife`, `legit_c4`, `legit_immune` (`mp_respawn_immunitytime 0` + `bot_kill`: a still bot stays immune) | yes |
+| water: no auto-strafe while swimming, bhop keeps the jump | `features/Movement.hpp` `MoveSkip` | `m_flWaterLevel > 0` and off the ground | `swim_strafe`, `swim_up` (edge_move) | yes (sdk_testmap_draft pool) |
+| ladder: jump off with bhop held; anti-aim still climbs | `features/Movement.hpp` (anti-aim already skips ladders) | movetype 9 | `ladder_jump`, `ladder_aa` (edge_move) | yes (the ladder tower) |
+| noclip: bhop / strafe idle | `features/Movement.hpp` | movetype 7 / 8 | `noclip` (edge_move) | yes |
+| glow cleared on a player who joins our team | `features/Glow.hpp` | a slot glowed last frame and not this one, same pawn | `glow_switch` (we `jointeam` the other side: test hook `switch_team`) | yes |
+| ESP spectating: no box on the observed player, no all-enemy colours | `features/EntityCache.hpp`, `features/ESP.hpp` | controller team; `m_hObserverPawn` -> `m_pObserverServices` -> `m_hObserverTarget` | `spectate` (`jointeam 1`, `spec_mode 2`) | yes (ENV without an observed player) |
+| ragebot: off while defusing; no stop math in water | `features/Ragebot.hpp` | `C_CSPlayerPawn::m_bIsDefusing`; water level (moveOk false: no ground stop, air stop or slow walk) | `defuse` (plant anywhere as T, defuse as CT; ENV when it can't be made), `water_rage` (edge_move; ENV without a target) | maybe (ENV) |
+
+Metrics (counts since the case / `mark`; "now" = read when asked): `ui_input` / `ui_text` (now),
+`ui_ticks`, `ui_rage_ticks` (aimed or pressed with a UI up), `ui_bhop_ticks` (the bhop edited the jump),
+`rage_paused_ticks`; `water_ticks`, `swim_ticks`, `ladder_ticks`, `noclip_ticks`, `env_strafe_ticks` (the
+strafer edited a ladder / noclip / swimming / UI tick), `env_jump_cut` (such a tick's held jump went out
+released), `ladder_leaves`, `z_rise`; `water_stop_ticks`; `legit_aim_ticks`, `weapon_def` / `alive` /
+`bot_immune` (now), `immune_ticks`, `immune_aim_ticks`; `defusing` (now), `defuse_ticks`,
+`defuse_rage_ticks`; `local_team` / `glow_enemy_on` (now), `glow_mate_stale`, `glow_cleared`;
+`spectator` / `observed` (now), `esp_frames`, `esp_recs`, `esp_observed_boxes`, `esp_enemy_wrong`.
+Test hooks (`set <name> 0|1`): `aim_key` (the legit key held), `ui_gate` (the UI pause counts in this
+run: unfocused runs never measured what the game does with the mouse mode, so it is off in every other
+run; outside runs it always counts), `switch_team` (`jointeam` to the other of T / CT).
 
 ## Movement / visuals checks (T41)
 

@@ -39,6 +39,7 @@ namespace Glow {
     // (then glow must be applied elsewhere, see ROADMAP R4). Read by the debug self-test.
     inline long g_kept  = 0;
     inline long g_reset = 0;
+    inline long g_cleared = 0;   // glows cleared on a player no longer glowed (team switch)
     namespace detail {
         inline uintptr_t g_lastPawn[65]  = {};
         inline uint32_t  g_lastColor[65] = {};
@@ -67,6 +68,18 @@ namespace Glow {
                 detail::g_lastColor[s] = color;
             }
             SetGlow(pl.pawn, true, color, g_cfg.glow_range);
+        }
+        // A player glowed last frame and not this one (switched to our team with team glow off, or
+        // we switched team): its glow is ours and stays on until cleared, so clear it while its
+        // pawn is still that slot's (a dead / dormant pawn of the cache counts; a freed one is
+        // never written). Before, a player who joined our team kept the enemy glow.
+        for (int k = 0; k < EntityCache::g_count; ++k) {
+            const CachedPlayer& pl = EntityCache::g_players[k];
+            int s = pl.slot;
+            if (s > 0 && s <= 64 && !seen[s] && detail::g_lastPawn[s] == pl.pawn) {
+                SetGlow(pl.pawn, false, 0, 0);
+                ++g_cleared;
+            }
         }
         for (int s = 1; s <= 64; ++s) if (!seen[s]) detail::g_lastPawn[s] = 0;
     }

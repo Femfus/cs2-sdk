@@ -24,7 +24,7 @@ namespace Tests { namespace Script {
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
         VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint,
-        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VCount
+        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VNeed, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -62,6 +62,7 @@ namespace Tests { namespace Script {
         { "arena",        "arena [radius 64..4000, default 600] [reach along its open direction] | arena off (an open flat floor, re-centred while moving; tests/Arena.hpp)" },
         { "mate",         "mate <dist> [side] (a team-mate bot, added if there is none, put dist units in front of the spot)" },
         { "turn",         "turn <deg per tick, -45..45> | turn off (the view yaw turns every tick: setang)" },
+        { "need",         "need <metric> <op> <value> [timeout s, default 5] (waits until it holds; never: the case is ENV)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -98,6 +99,7 @@ namespace Tests { namespace Script {
         { "hkp2000", 32 }, { "mp7", 33 }, { "mp9", 34 }, { "nova", 35 }, { "p250", 36 }, { "scar20", 38 }, { "sg556", 39 },
         { "ssg08", 40 }, { "m4a1_silencer", 60 }, { "usp_silencer", 61 }, { "cz75a", 63 }, { "revolver", 64 },
         { "knife", 42 },   // any knife we carry (42 / 59 / skins), selected only
+        { "c4", 49 },      // the C4 (given and selected like a gun)
     };
     inline const Gun* FindGun(std::string n) {
         if (n.compare(0, 7, "weapon_") == 0) n = n.substr(7);
@@ -180,6 +182,14 @@ namespace Tests { namespace Script {
         // failure diagnostics (tests/Diag.hpp): speed-loss ticks and the worst loss; nofire.<reason>,
         // missdiag.<reason>, loss.<reason> are checked in KnownMetric
         "loss_n", "loss_worst",
+        // edge states (tests/EdgeChecks.hpp; tests/scripts/edge.txt, edge_move.txt): game UI input, water /
+        // ladder / noclip movement, legit aimbot weapon / immunity, defusing, glow after a team switch,
+        // ESP while spectating
+        "ui_input", "ui_text", "ui_ticks", "ui_rage_ticks", "ui_bhop_ticks", "rage_paused_ticks",
+        "water_ticks", "swim_ticks", "ladder_ticks", "noclip_ticks", "env_strafe_ticks", "env_jump_cut", "ladder_leaves", "z_rise",
+        "water_stop_ticks", "legit_aim_ticks", "weapon_def", "alive", "bot_immune", "immune_ticks", "immune_aim_ticks",
+        "defusing", "defuse_ticks", "defuse_rage_ticks", "local_team", "glow_enemy_on", "glow_mate_stale", "glow_cleared",
+        "spectator", "observed", "esp_frames", "esp_recs", "esp_observed_boxes", "esp_enemy_wrong",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>
@@ -428,6 +438,12 @@ namespace Tests { namespace Script {
                     }
                     if (!KnownOp(a[2])) return Fail(in.line, "unknown operator \"" + a[2] + "\" (< <= > >= == !=)");
                     return Num(a[3], d) ? true : usage();
+                case VNeed:
+                    if (n < 3 || n > 4) return usage();
+                    if (!KnownMetric(a[1])) return Fail(in.line, "unknown metric \"" + a[1] + "\" (see expect)");
+                    if (!KnownOp(a[2])) return Fail(in.line, "unknown operator \"" + a[2] + "\" (< <= > >= == !=)");
+                    if (!Num(a[3], d)) return usage();
+                    return n == 3 || (Num(a[4], d) && d > 0.0 && d <= 120.0) ? true : usage();
                 case VExpectBinom:
                     if (n < 2 || n > 3 || a[1] != "hits") return usage();
                     if (!Rate(a[2], d)) return Fail(in.line, "expect_binom: bad rate \"" + a[2] + "\": a fraction 0 < p <= 1 (0.62) or a percentage with % (62%)");

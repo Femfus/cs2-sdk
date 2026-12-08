@@ -101,7 +101,7 @@ namespace Aimbot {
 
     // cmdAttack: the command being built presses attack. With the default key (left mouse)
     // that is the key too: a tap released before this CreateMove call still fires.
-    // weaponDef: the active weapon's definition index (read only when needed if < -1).
+    // weaponDef: the active weapon's definition index (read here if < -1).
     inline bool AllowedFor(uintptr_t client_base, uintptr_t local_pawn, bool alive, int weaponDef, bool cmdAttack) {
         if (!g_cfg.aimbot_enabled || !local_pawn || !alive) return false;
         if (g_cfg.rage_enabled) return false;   // the ragebot replaces it while on
@@ -111,17 +111,22 @@ namespace Aimbot {
         if (g_testKeyUntil && GetTickCount64() < g_testKeyUntil) keyDown = true;
 #endif
         if (!keyDown) return false;
+        if (weaponDef < -1) weaponDef = GetWeaponDefIndex(GetActiveWeapon(client_base, local_pawn));
         // don't fight the throw when a grenade is out
-        if (g_cfg.aimbot_no_nade) {
-            if (weaponDef < -1) weaponDef = GetWeaponDefIndex(GetActiveWeapon(client_base, local_pawn));
-            if (IsGrenadeDef(weaponDef)) return false;
-        }
+        if (g_cfg.aimbot_no_nade && IsGrenadeDef(weaponDef)) return false;
+        // nothing to aim with a knife or the C4 (user decision 2026-12-07: always, no setting)
+        if (IsKnifeDef(weaponDef) || IsC4Def(weaponDef)) return false;
         return true;
     }
     // Present fallback (no TickContext there).
     inline bool Allowed(uintptr_t client_base, uintptr_t local_pawn, bool cmdAttack = false) {
         return AllowedFor(client_base, local_pawn, local_pawn && IsAlive(local_pawn), -2, cmdAttack);
     }
+
+    // C_CSPlayerPawn::m_bGunGameImmunity (bool, resolved by Ragebot::Resolve; 0 = not in the
+    // schema: no check). Spawn protection: the player takes no damage, so it is never a target.
+    inline uintptr_t m_bGunGameImmunity = 0;
+    inline bool Immune(uintptr_t pawn) { return m_bGunGameImmunity && pawn && Read<bool>(pawn + m_bGunGameImmunity); }
 
     // ---- debug (read by Debug::Tick) ----
     inline volatile LONG g_aimTicks = 0;   // ticks where the command was aimed
@@ -138,6 +143,7 @@ namespace Aimbot {
             if (!pawn || pawn == local_pawn || !IsAlive(pawn)) continue;
             // team check: off by itself on a deathmatch / FFA server (mp_teammates_are_enemies 1)
             if (g_cfg.aimbot_team_check && !GameState::IsEnemyTeam(Read<uint8_t>(pawn + EO::m_iTeamNum), localTeam)) continue;
+            if (Immune(pawn)) continue;   // spawn protection: no damage
             // behind a wall: skip. Unknown (no trace / stale) still aims, like before.
             if (g_cfg.aimbot_vis_only &&
                 Visibility::Get(i, pawn) == Visibility::State::Hidden) continue;

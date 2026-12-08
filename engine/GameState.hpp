@@ -312,6 +312,46 @@ namespace GameState {
         return t ? GetTickCount64() - t : ~0ull;
     }
     inline bool  MenuUiOpen() { return Get() != InMap || !g_gameRel.load(std::memory_order_relaxed); }
+
+    // ---- game UI with input focus (chat, console, buy / pause menu) ----
+    // While one is open the keys are text or menu input: the ragebot and the bhop pause (user
+    // decision 2026-12-07; features/Ragebot.hpp, features/Movement.hpp). Two signals, either one:
+    //   1. the game freed the mouse (relative mouse mode off, hkSetRelMouse): pause / buy menu,
+    //      console, chat (input/Input.hpp: the cursor shows with the console, chat and esc menu);
+    //   2. SDL text input is active on the game's window (SDL3 SDL_TextInputActive): the engine
+    //      starts it while a text field has the keyboard (tier0.dll imports SDL_StartTextInput /
+    //      SDL_StopTextInput / SDL_TextInputActive), i.e. chat and console typing. This one alone
+    //      covers a text field with the mouse still relative.
+    // SDL_TextInputActive only reads the window's flag (no lock, no event pump): safe on the game
+    // thread. The window comes from the game's own SDL calls (hooks/Hooks.hpp), else
+    // SDL_GetKeyboardFocus; unknown (no SDL / no window): signal 2 reads false.
+    using tTextInputActive = bool(__cdecl*)(void* window);
+    using tKeyboardFocus   = void*(__cdecl*)();
+    inline tTextInputActive    g_sdlTextActive = nullptr;
+    inline tKeyboardFocus      g_sdlFocus      = nullptr;
+    inline std::atomic<void*>  g_sdlWindow{ nullptr };
+    // Test runs (tests/): CS2 is unfocused, and what the game does with the mouse mode then was
+    // never measured, so the gate only counts during a run whose script turned it on
+    // (tests/scripts/edge.txt "set ui_gate 1"); outside runs it always counts.
+    inline std::atomic<bool>   g_uiGateInRuns{ false };
+    inline void SetSdl(tTextInputActive textActive, tKeyboardFocus focus) { g_sdlTextActive = textActive; g_sdlFocus = focus; }
+    inline void NoteSdlWindow(void* w) { if (w) g_sdlWindow.store(w, std::memory_order_relaxed); }
+    inline bool TextInputActive() {
+        if (!g_sdlTextActive) return false;
+        void* w = g_sdlWindow.load(std::memory_order_relaxed);
+        if (!w && g_sdlFocus) {
+            __try { w = g_sdlFocus(); } __except (EXCEPTION_EXECUTE_HANDLER) { w = nullptr; }
+        }
+        if (!w) return false;
+        bool on = false;
+        __try { on = g_sdlTextActive(w); } __except (EXCEPTION_EXECUTE_HANDLER) { on = false; }
+        return on;
+    }
+    // In a map, a game UI has the keyboard / mouse (signal 1 or 2 above).
+    inline bool GameUiInput() {
+        if (Get() != InMap) return false;
+        return !g_gameRel.load(std::memory_order_relaxed) || TextInputActive();
+    }
     // Counts the entries into InMap (a map load, a reconnect, a map change): features that
     // switch themselves off after a fault in the game's code (engine/Trace.hpp,
     // engine/Autowall.hpp) try again on the next one.

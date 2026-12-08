@@ -556,6 +556,7 @@ namespace Tests {
         ConfigIO::g_testRunActive = false;       // the menu's profile Save / Load back on
         ReleaseSRWLockExclusive(&ConfigIO::g_cfgLock);
         Aimbot::g_testKeyUntil = 0;              // the test aimbot key ends with the run (T44 A3)
+        GameState::g_uiGateInRuns = false;       // the game-UI pause gate of a run (tests/EdgeChecks.hpp ui_gate)
         DbgReset();                              // test-only switches (DbgSet) back
         g_weaponSelect = 0;
         Hold(0);

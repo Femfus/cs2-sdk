@@ -124,6 +124,11 @@ inline int GetWeaponDefIndex(uintptr_t weapon) {
 
 // def indices 43..48 = flash, he, smoke, molotov, decoy, incendiary
 inline bool IsGrenadeDef(int def) { return def >= 43 && def <= 48; }
+// knives: 41 golden (arms race), 42 CT default, 59 T default, 74 / 80 (spectral / ghost),
+// 500.. the knife skins (bayonet 500 to kukri 526; the range is kept open for new ones)
+inline bool IsKnifeDef(int def) { return def == 41 || def == 42 || def == 59 || def == 74 || def == 80 || (def >= 500 && def < 600); }
+// 49 = the C4
+inline bool IsC4Def(int def) { return def == 49; }
 
 // ---- per-entity helpers ----
 inline bool IsAlive(uintptr_t ent) {
