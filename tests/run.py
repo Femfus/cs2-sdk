@@ -456,8 +456,9 @@ def main():
     if not pid:
         print("CS2 is not running (start it yourself with -insecure; this script never launches it)")
         return 2
-    if "-insecure" not in (cmd or ""):
+    if "-insecure" not in (cmd or "") and not os.path.exists(os.path.join(TESTS, "allow_secure.txt")):
         print("CS2 is running WITHOUT -insecure: refusing to inject. Command line:", cmd)
+        print("(opt-out for an already VAC-banned test account: create %s)" % os.path.join(TESTS, "allow_secure.txt"))
         return 2
 
     if "status" in opts:

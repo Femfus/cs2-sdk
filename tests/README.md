@@ -72,6 +72,9 @@ What keeps the harness from touching a real game or the player's own setup:
   `run.py`). All four client-side signals are required, else the run ends at once with
   `[FAIL] <scenario>: refused: <why>` and `DONE <scenario> pass=0 fail=1 env=0 result=refused`:
   1. `GetCommandLineA()` contains `-insecure` (an insecure client can't join a VAC-secured server);
+     opt-out: the file `%APPDATA%\MollySDK\tests\allow_secure.txt` (run.py and the DLL both
+     check it). Only for a test account that is already VAC banned, which can't join VAC servers
+     anyway; signals 2-4 still apply.
   2. `server.dll` is loaded in cs2.exe (a listen server runs its server in the client process);
   3. `C_CSGameRules::m_bIsValveDS` and `m_bIsQueuedMatchmaking` are both false (missing schema offsets
      count as "Valve": fail closed);
