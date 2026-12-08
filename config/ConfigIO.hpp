@@ -44,7 +44,7 @@ namespace ConfigIO {
     X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
     X(rage_hitchance) X(rage_rcs) X(rage_autostop) X(rage_autowall) X(rage_mindmg) X(rage_slowwalk) \
     X(rage_seedhc) X(rage_seedwait)                                                             \
-    X(online_log)                                                                                   X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
+    X(online_log) X(session_log) X(session_mark_key)                                                X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
 
     constexpr int kVersion = 1;
     constexpr size_t kMaxName = 32;
@@ -58,6 +58,22 @@ namespace ConfigIO {
     // are disabled meanwhile, so the run's config never lands in a profile (autoload included)
     // and a loaded profile is never thrown away at the run's end.
     inline volatile bool g_testRunActive = false;
+
+    // The profile last loaded or saved from the menu / autoload (not by a test run), for the
+    // session log's [cfg] line. Written on the render / main thread, read on the game thread.
+    inline SRWLOCK g_nameLock = SRWLOCK_INIT;
+    inline char    g_loadedName[kMaxName + 1] = "";
+    inline void SetLoadedName(const char* name) {
+        if (g_testRunActive) return;
+        AcquireSRWLockExclusive(&g_nameLock);
+        strncpy_s(g_loadedName, name ? name : "", _TRUNCATE);
+        ReleaseSRWLockExclusive(&g_nameLock);
+    }
+    inline void LoadedName(char* out, size_t n) {
+        AcquireSRWLockShared(&g_nameLock);
+        strncpy_s(out, n, g_loadedName, _TRUNCATE);
+        ReleaseSRWLockShared(&g_nameLock);
+    }
 
     // ---------------------------------------------------------------- JSON value
     struct Value {
@@ -337,6 +353,8 @@ namespace ConfigIO {
         clampI(c.rage_autostop, 0, 2);            // Ragebot::StopCount - 1
         clampI(c.rage_mindmg, 1, 120);
         clampI(c.rage_seedwait, 0, 2);
+        if (c.session_mark_key != 0 && (c.session_mark_key < VK_F9 || c.session_mark_key > VK_F12))
+            c.session_mark_key = def.session_mark_key;   // SessionLog::kMarkKeyCodes: off, F9-F12 (F6-F8 are the tests')
         clampI(c.clantag_anim, 0, 4);             // ClanTag::Count - 1
         clampF(c.clantag_speed, 0.5f, 10.f);
     }
@@ -391,6 +409,7 @@ namespace ConfigIO {
             return false;
         }
         Log::Ok("[config] saved \"%s\" (%s)", name, path.c_str());
+        SetLoadedName(name);
         return true;
     }
 
@@ -402,6 +421,7 @@ namespace ConfigIO {
         Config tmp;
         if (!Deserialize(text, tmp, err)) { Log::Warn("[config] \"%s\": %s", name, err.c_str()); return false; }
         g_cfg = tmp;
+        SetLoadedName(name);
         Log::Ok("[config] loaded \"%s\"", name);
         return true;
     }

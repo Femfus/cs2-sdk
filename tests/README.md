@@ -229,6 +229,47 @@ Checked by `scripts/shotlog.txt`: `olog_shots` / `olog_hits` / `olog_misses` / `
 `olog_hit_err` / `olog_miss_err` / `olog_nofire_err` = |online log - shot log| (presses, hits,
 misses, nofire), expected 0.
 
+### Session log (`sessions\<date_time>.txt`, `features/SessionLog.hpp`)
+
+So a play session survives re-injecting (`log.txt` is recreated on every injection), every
+injection with **Misc > Debug > Session log** on (config key `session_log`, default on) writes its own
+file `%APPDATA%\MollySDK\sessions\<yyyy-mm-dd_hh-mm-ss>.txt` (a second injection in the same second:
+`_2`). Files are never overwritten; the newest 50 are kept (older ones of that name pattern are
+deleted when a new one is created). The file is created on its first line (in a map), by the log's
+writer thread: no file I/O on the game thread. The menu shows the file name and has an **Open
+sessions folder** button. The files stay on this PC: nothing is sent anywhere, and no account /
+Steam ID / VAC data is read.
+
+It gets every `[olog]` line above (they stay in `log.txt` too; with the online log off there are
+no shot lines and the round shot counts are 0) plus these, which also go to `log.txt`:
+
+| Line | When | Example |
+|---|---|---|
+| cfg | at the start, at every map entry, and when a logged setting changes (checked once per second against a hash of the line) | `[cfg] profile autoload \| rage on key Always target FOV fov 180 hitboxes Head,Chest,Stomach,Pelvis multipoint on head 70% body 60% mindmg 20 hitchance 60% seedhc off wait 0 autowall on autostop Quick autoscope on autofire on rcs on slowwalk off team on \| aa on pitch Down yaw Jitter offset 0 jitter 40 spin 20 \| move bhop on strafe Subtick steps 8 follow view+wasd \| olog on` |
+| round | round end (`C_CSGameRules::m_nRoundEndCount` changed; a round start without a seen end too), map change, and every 2 minutes without a round change (deathmatch, rules unreadable); only with something to report | `[round] end \| rounds played 7 \| 1m42s \| shots 14 hits 6 head 4 misses 8 (spread 2, resolver 6) nofire 0 unknown 0 \| kills 2 deaths 1 \| dmg dealt 312 taken 100 \| hurt 3 \| enemies (slot name shots/hits/hs): 3 Bert 6/3/2, 5 Ned 8/3/2` |
+| hurt | our health dropped (and `killed:` when it reached 0) | `[hurt] -27 hp (73 left) \| by Ned (5) ak47 \| aim error 1.4 deg \| 812 u \| hitgroup ~chest (from the damage) \| me sent pitch 89 yaw -93, yaw vs attacker 171 back to them, 3 u/s ground (3 ticks ago, ping 48) \| aa active pitch Down yaw Jitter offset 0 jitter 40 spin 20 \| tick 51290` |
+| mark | the marker key (default **F9**) | `[mark] 51302 user marked this moment \| key F9 \| map de_mirage \| hp 73 alive` |
+
+- Marker key: **Misc > Debug > Marker key** (config key `session_mark_key`: off, F9, F10, F11, F12;
+  F6 / F7 / F8 are the test keys). Press it when something felt wrong, then look for `[mark]`.
+- `[round]` kills / damage dealt come from our controller's round stats
+  (`CCSPlayerController_ActionTrackingServices` `m_iNumRoundKills` / `m_flTotalRoundDamageDealt`);
+  unreadable: kills by ragebot shots (the online log's hit + kill), damage `n/a`. Damage taken = our
+  health drops; deaths = alive -> dead. Per enemy: the online log's shots / hits / headshots by slot.
+- `[hurt]`: the client is not told who hit us or where. The attacker is a guess: the enemy whose view
+  points closest at us (within 12 degrees), else `by ? (no enemy aiming at us ...)` (world, fall,
+  grenade, out of view, `hurtme`). The hit group is inferred from the damage against the open-air
+  damage of the attacker's weapon per group (as the online log does for our hits; `?` when it can't
+  be told, e.g. a kill with little health left). Our pose (sent angles with anti-aim on, else the view;
+  yaw vs the attacker: 0 facing them, 180 back to them; speed, ground / air, duck) is the one we had
+  a ping ago (the angles the server most likely used).
+
+Checked by `scripts/sessionlog.txt` (reads the file back from disk): `slog_on`, `slog_file` (the file
+exists), `slog_cfg_lines`, `slog_cfg_ok` (the last `[cfg]` line = the settings now),
+`slog_shot_lines` / `slog_shot_err` (this case's `[olog]` press lines in the file, |file - online log|
+expected 0), `slog_hurts` / `slog_hurts_by` (`[hurt]` lines, those naming an attacker),
+`slog_rounds`, `slog_marks`.
+
 ## Overlay
 
 While a test runs, and for 10 s after it ends (the last second fades), the game shows

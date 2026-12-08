@@ -122,6 +122,9 @@ struct Config {
 
     // ---- Online log (features/OnlineLog.hpp) ----
     bool  online_log        = true;   // [olog] lines in log.txt: every ragebot shot + outcome, summaries, camera under anti-aim, bhop
+    // ---- Session log (features/SessionLog.hpp) ----
+    bool  session_log       = true;   // %APPDATA%\MollySDK\sessions\<date_time>.txt per injection: [olog] + [cfg] [round] [hurt] [mark]
+    int   session_mark_key  = 0x78;   // VK_F9: writes a [mark] line (SessionLog::kMarkKeyCodes; 0 = off)
 
     // ---- Clan tag ----
     bool  clantag_enabled   = false;

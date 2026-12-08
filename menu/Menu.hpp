@@ -10,6 +10,7 @@
 #include "../features/Movement.hpp"
 #include "../features/Ragebot.hpp"
 #include "../features/Chams.hpp"
+#include "../features/SessionLog.hpp"
 #include "../config/ConfigIO.hpp"
 #include "../engine/Trace.hpp"
 #include "../input/Input.hpp"
@@ -601,6 +602,28 @@ namespace Menu {
         ImGui::Checkbox("Online log", &g_cfg.online_log);
         ImGui::TextDisabled("log.txt: every ragebot shot + hit / miss, 30 s summaries,");
         ImGui::TextDisabled("camera under anti-aim, bhop per 10 hops ([olog] lines).");
+        ImGui::Checkbox("Session log", &g_cfg.session_log);
+        ImGui::TextDisabled("A file per injection in MollySDK/sessions (newest 50 kept):");
+        ImGui::TextDisabled("[olog] lines + settings, per-round summary, hits on you.");
+        ImGui::BeginDisabled(!g_cfg.session_log);
+        {
+            LONG st = Log::g_sessionState;
+            const char* name = Log::g_sessionName[0] ? Log::g_sessionName : "(no APPDATA)";
+            ImGui::TextDisabled("File: %s%s", name, st < 0 ? " (cannot write)" : (st == 0 ? " (created in game)" : ""));
+            int mk = SessionLog::MarkKeyIndex(g_cfg.session_mark_key);
+            ImGui::SetNextItemWidth(120.f);
+            if (ImGui::Combo("Marker key", &mk, SessionLog::kMarkKeyNames)) g_cfg.session_mark_key = SessionLog::kMarkKeyCodes[mk];
+            ImGui::TextDisabled("Press it in game when something felt wrong:");
+            ImGui::TextDisabled("it writes a [mark] line with the tick.");
+        }
+        ImGui::EndDisabled();
+        if (ImGui::Button("Open sessions folder") && Log::g_sessionDir[0]) {
+            char parent[MAX_PATH];
+            strcpy_s(parent, Log::g_sessionDir);
+            if (char* sl = strrchr(parent, '\\')) { *sl = 0; CreateDirectoryA(parent, nullptr); }
+            CreateDirectoryA(Log::g_sessionDir, nullptr);
+            ShellExecuteA(nullptr, "open", Log::g_sessionDir, nullptr, nullptr, SW_SHOWNORMAL);
+        }
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();

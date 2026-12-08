@@ -127,6 +127,9 @@ namespace Tests { namespace Script {
         // online log (features/OnlineLog.hpp; tests/scripts/shotlog.txt)
         "olog_on", "olog_shots", "olog_hits", "olog_misses", "olog_nofire", "olog_unknown", "olog_headers",
         "olog_shot_err", "olog_hit_err", "olog_miss_err", "olog_nofire_err",
+        // session log (features/SessionLog.hpp; tests/scripts/sessionlog.txt)
+        "slog_on", "slog_file", "slog_cfg_lines", "slog_cfg_ok", "slog_shot_lines", "slog_shot_err", "slog_rounds",
+        "slog_hurts", "slog_hurts_by", "slog_marks",
         // auto-strafe (features/Movement.hpp Strafe; tests/scripts/strafe.txt)
         "strafe_ticks", "strafe_segs_avg", "strafe_segs_min", "steps_max", "strafe_pool_capped", "strafe_free_ticks", "strafe_segs_min_free", "strafe_uncapped_short", "strafe_pool_unused",
         "strafe_pool_min", "strafe_pool_max", "strafe_pool_avg", "strafe_pool_gap", "dv2_air_avg", "dv2_air_min", "dv2_air_n",

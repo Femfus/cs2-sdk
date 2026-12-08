@@ -103,6 +103,7 @@ namespace OnlineLog {
         int       state;         // 0 pending, 1 hit (waiting for the drop), 2 done, 3 missed (may still turn late)
         int       credit;        // tick of the hit credit
         int       resolve;       // tick it resolved as a miss
+        int       reason;        // the miss reason (Reason) once missed
         bool      used;
     };
     inline OShot g_ring[kRing] = {};
@@ -132,6 +133,12 @@ namespace OnlineLog {
                  int cShots[PitchCount], cHits[PitchCount], cHead[PitchCount]; };
     inline Sum       g_sum = {};
     inline ULONGLONG g_sumMs = 0;
+
+    // ---- per round (features/SessionLog.hpp reads and clears it at each [round] line) ----
+    // The same counts as the summary, plus kills by our shots and a per-enemy split by slot.
+    struct RoundAcc { int shots, hits, head, misses, nofire, unknown, kills; int reason[RCount];
+                      int sShots[65], sHits[65], sHead[65]; char name[65][32]; };
+    inline RoundAcc  g_round = {};
 
     // ---- camera ----
     inline LONG      g_camRest = -1, g_camLeak = 0, g_camTol = 0, g_camDrawn = 0, g_camFrames = 0;
@@ -303,6 +310,8 @@ namespace OnlineLog {
         }
         InterlockedIncrement(&g_shots);
         ++g_sum.shots; ++g_sum.pShots[s.pose]; ++g_sum.cShots[s.pitchCls];
+        ++g_round.shots;
+        if (s.slot) { ++g_round.sShots[s.slot]; memcpy(g_round.name[s.slot], name, sizeof(name)); }
         Log::Info("[olog] shot#%d -> %s (%d) %s | aim %s (%s) %s | first %s | dmg %s hc %s%s | %s%s | enemy pitch %.0f %s, yaw %.0f %s, %.0f u/s%s%s | me %.0f u/s ping %d | tick %d",
                   s.id, name, s.slot, wn,
                   in.hitbox >= 0 && in.hitbox < Ragebot::HbCount ? Ragebot::kHitboxNames[in.hitbox] : "?", GroupName(aimed),
@@ -341,6 +350,14 @@ namespace OnlineLog {
         ++g_sum.hits; ++g_sum.pHits[s.pose]; ++g_sum.cHits[s.pitchCls];
         if (head) { ++g_sum.head; ++g_sum.pHead[s.pose]; ++g_sum.cHead[s.pitchCls]; }
         if (late) { --g_sum.misses; InterlockedDecrement(&g_misses); }
+        ++g_round.hits;
+        if (head) ++g_round.head;
+        if (killed) ++g_round.kills;
+        if (s.slot) { ++g_round.sHits[s.slot]; if (head) ++g_round.sHead[s.slot]; }
+        if (late) {   // the miss may already be in an earlier [round] line: never below 0
+            if (g_round.misses > 0) --g_round.misses;
+            if (s.reason >= 0 && s.reason < RCount && g_round.reason[s.reason] > 0) --g_round.reason[s.reason];
+        }
         char dmgS[64];
         if (dmg > 0) snprintf(dmgS, sizeof(dmgS), "%d", dmg); else snprintf(dmgS, sizeof(dmgS), "%s", "(damage not seen: outcome hit, group unknown)");
         Log::Info("[olog] shot#%d -> hit %s%s %s%s%s (%d ticks)", s.id, g >= 0 ? "~" : "", g >= 0 ? GroupName(g) : "?", dmgS,
@@ -362,6 +379,7 @@ namespace OnlineLog {
         else                                              r = RResolver;
         InterlockedIncrement(&g_misses);
         ++g_sum.misses; ++g_sum.reason[r];
+        s.reason = r; ++g_round.misses; ++g_round.reason[r];
         Log::Info("[olog] shot#%d -> miss (%s)%s%s | enemy yaw moved %.0f deg since the press | spread+inacc %.4f", s.id, kReasonNames[r],
                   s.seedHc && r == RResolver ? " exact seed said hit" : "", s.centreHit ? "" : " centre line off the capsules",
                   std::isfinite(dyaw) ? dyaw : 0.f, s.spread + s.inacc);
@@ -555,13 +573,13 @@ namespace OnlineLog {
                 bool killed = i && g_hp[i] <= 0;
                 if (i && g_drop[i]) { int d = g_drop[i]; g_drop[i] = 0; Hit(s, d, killed, tick, late); }
                 else if (tick - s.credit > kDropWait) {
-                    InterlockedIncrement(&g_unknown); ++g_sum.unknown;
+                    InterlockedIncrement(&g_unknown); ++g_sum.unknown; ++g_round.unknown;
                     Hit(s, 0, false, tick, late);
                 }
             } else if (s.state == 0) {
                 if (!s.fired && tick - s.tick > kFireTicks) {
                     s.state = 2;
-                    InterlockedIncrement(&g_nofire); ++g_sum.nofire;
+                    InterlockedIncrement(&g_nofire); ++g_sum.nofire; ++g_round.nofire;
                     Log::Info("[olog] shot#%d -> no fire (the weapon's next attack tick did not move within %d ticks)", s.id, kFireTicks);
                 } else if (s.fired && tick - s.tick > window) {
                     Miss(s, tick);

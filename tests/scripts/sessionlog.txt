@@ -1,0 +1,59 @@
+# Session log (features/SessionLog.hpp, %APPDATA%\MollySDK\sessions\<date_time>.txt): the slog_*
+# metrics read the session file back from disk.
+#   a: settings changed -> a [cfg] line equal to the settings now (checked once per second)
+#   b: ragebot shots: one [olog] shot line per press in the session file (= the online log's count,
+#      which shotlog.txt checks against the shot log)
+#   c: hurtme 10 -> a [hurt] line (no attacker: "by ?")
+#   d: the bot may shoot (bot_stop 0, bot_dont_shoot 0) for a few seconds -> [hurt] lines with
+#      the bot as the attacker (a guess from its aim; it may miss us: then this case says so)
+#   e: endround -> a [round] line (round end count changed; the shots / hurts above are in it)
+# Run: python tests/run.py scripts/sessionlog.txt [shots=10]
+param shots 10
+param dist 800
+spot nuke
+setup
+cmd weapon_accuracy_nospread 0; host_timescale 1
+bots 1
+
+case a_cfg slog: a [cfg] line with the settings now
+set rage_hitboxes 5
+set rage_mindmg 37
+set rage_hitchance 55
+set aa_pitch 2
+set strafe_mode 2
+wait 2
+expect slog_on == 1
+expect slog_file == 1
+expect slog_cfg_lines >= 1
+expect slog_cfg_ok == 1
+
+case b_shots slog: AK @ $dist u, $shots shots: [olog] shot lines in the session file
+weapon ak47
+place bot $dist
+fire $shots
+wait 2
+expect olog_shots >= 1
+expect olog_shot_err == 0
+expect slog_shot_lines >= 1
+expect slog_shot_err == 0
+expect slog_cfg_ok == 1
+
+case c_hurtme slog: hurtme 10 -> a [hurt] line
+cmd hurtme 10
+wait 1
+expect slog_hurts >= 1
+
+case d_bot_shoots slog: the bot shoots at us for 5 s -> [hurt] lines naming it
+weapon deagle
+place bot 400
+cmd ent_fire player SetHealth 100; bot_dont_shoot 0; bot_stop 0
+wait 5
+cmd bot_dont_shoot 1; bot_stop 1
+wait 1
+expect slog_hurts >= 2
+expect slog_hurts_by >= 1
+
+case e_round slog: endround -> a [round] line
+cmd endround
+wait 3
+expect slog_rounds >= 1

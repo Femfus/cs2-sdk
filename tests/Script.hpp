@@ -29,6 +29,7 @@
 #include "../engine/Autowall.hpp"
 #include "../features/HitFx.hpp"
 #include "../features/OnlineLog.hpp"
+#include "../features/SessionLog.hpp"
 #include "../features/PenCrosshair.hpp"
 #include "../features/ThirdPerson.hpp"
 #include "../features/VelocityGraph.hpp"
@@ -744,6 +745,26 @@ namespace Tests { namespace Script {
                 long b = m == "olog_shot_err" ? x.presses : m == "olog_hit_err" ? x.hits : m == "olog_miss_err" ? x.misses : x.nofire;
                 v = (double)(a > b ? a - b : b - a);
             }
+            else hit = false;
+            if (hit) return true;
+        }
+        // session log (features/SessionLog.hpp): what the session file holds now (read back from
+        // disk), this case's [olog] press lines in it: their own chain (C1061)
+        if (m.compare(0, 5, "slog_") == 0) {
+            long ls = OnlineLog::g_shots - c.ologShots0;
+            int idHi = OnlineLog::g_nextId, idLo = idHi - (int)ls;
+            SessionLog::FileStats f = m == "slog_on" ? SessionLog::FileStats{} : SessionLog::ReadFileStats(idLo, idHi);
+            bool hit = true;
+            if (m == "slog_on") v = g_cfg.session_log ? 1.0 : 0.0;
+            else if (m == "slog_file") v = f.exists ? 1.0 : 0.0;
+            else if (m == "slog_cfg_lines") v = f.cfg;
+            else if (m == "slog_cfg_ok") v = f.cfg && f.lastCfg == SessionLog::CfgLine() ? 1.0 : 0.0;   // the last [cfg] = the settings now
+            else if (m == "slog_shot_lines") v = f.shotLines;
+            else if (m == "slog_shot_err") v = (double)(f.shotLines > ls ? f.shotLines - ls : ls - f.shotLines);
+            else if (m == "slog_rounds") v = f.rounds;
+            else if (m == "slog_hurts") v = f.hurts;
+            else if (m == "slog_hurts_by") v = f.hurtsBy;
+            else if (m == "slog_marks") v = f.marks;
             else hit = false;
             if (hit) return true;
         }
