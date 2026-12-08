@@ -457,9 +457,19 @@ namespace Tests {
     // player happens to hold slot 0 and server.dll stayed loaded from an earlier local game
     // passes 2-4; signal 1 already keeps every VAC server out. The net channel's loopback flag
     // would be exact but its engine slot is not verified on this build.
+    // Opt-out for signal 1 only (user decision 2026-12-08: the test account is already
+    // VAC banned, so it cannot join VAC servers anyway): the file
+    // %APPDATA%\MollySDK\tests\allow_secure.txt. Signals 2-4 still apply.
+    inline bool AllowSecure() {
+        char base[MAX_PATH];
+        DWORD n = GetEnvironmentVariableA("APPDATA", base, MAX_PATH);
+        if (!n || n >= MAX_PATH - 64) return false;
+        std::string f = std::string(base) + "\\MollySDK\\tests\\allow_secure.txt";
+        return GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES;
+    }
     inline bool InsecureCmdLine() {
         const char* c = GetCommandLineA();
-        return c && strstr(c, "-insecure") != nullptr;
+        return (c && strstr(c, "-insecure") != nullptr) || AllowSecure();
     }
     struct ServerKind { bool rulesOk = false, valveDS = false, queuedMM = false; };
     inline ServerKind ReadServerKind(uintptr_t client);   // below ReadRound (same proxy entity)

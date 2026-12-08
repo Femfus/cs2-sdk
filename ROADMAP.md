@@ -2,26 +2,56 @@
 
 Status: `[ ]` planned · `[~]` partly done · `[x]` done. Order within a section is priority.
 
-Checked against `integrate` at `27f12c3` (2026-12-07), game build 2000951 (1.42.0.1);
-`main` is 73 commits behind. "Tested" = an in-game scenario covers it (see Testing).
+Checked against `integrate` at `03bea96` (2026-12-07), game build 2000951 (1.42.0.1);
+`main` is 80+ commits behind. "Tested" = an in-game scenario covers it (see Testing).
 
 Phases: **0** verify in game · **1** infrastructure · **2** rework · **3** features ·
 **4** UI/UX · **5** optimisation and robustness · **6** LuaJIT.
 
-## Now
+## Priority order (work top to bottom)
+Each batch: build -> independent full test run -> pass -> `main`. New findings go to the
+bottom of this list, not into the running batch.
 
-### Not done / needs a look
-- [ ] **Held keys dead after a map reload** (~40-50 s, first press dropped; T37, uncommitted).
-- [ ] **Head-only (`box_head`) hits the body**: recoil comp overcorrects (T33, uncommitted).
+### 1. Ship what is built
+1. [~] **Batch 1** (today's fixes) to `main`: all goals pass; blocked only by bots not
+   walking/joining in this CS2 session. Restart CS2, rerun the 6 bot tests, promote.
+2. [~] **Batch 2: `hvhfix`** (branch `b2-hvhfix`): online anti-aim camera (sent pitch pulled
+   the view down), classic strafer when the server turns subtick view angles off. Local tests,
+   then **your online check** (checklist in the B2 notes).
+3. [~] **Ragebot vs backwards / pitch-down AA** (branch `b5-rage-aa`): head points and hit
+   chance only count the aimed hit group. Written, unmeasured: baseline vs fix with
+   `rage_aa_target.txt`.
+4. [ ] **Test cleanup** (branch `t48-dead-tests`): junk scripts removed, loose limits tightened.
+
+### 2. HvH essentials
+5. [ ] **Online logging**: per-shot log (aimed hitbox, group hit first, damage, enemy pitch /
+   yaw / speed) + camera and strafer lines, so online problems are measured, not guessed.
+6. [ ] **Online visibility**: every trace stopped on the world on an HvH map (hvhfix probe).
+7. [ ] **Ragebot records + backtrack** (moving targets are weakest, AK 50-75 %): server shoot
+   position + input-history backtrack; write the test first.
+8. [ ] **Resolver** (none exists): start from the online per-shot logs.
+9. [ ] **Test environment pinned**: every setup sets game mode, bot and physics cvars;
+   lifecycle restores them; direct check that anti-aim is off in water.
+10. [ ] **Edge cases** (from the edge-state research): ragebot + bhop pause with chat /
+    console / buy menu open; legit aimbot off for knife / C4 and spawn-protected players;
+    water / ladder / noclip movement; glow after a team switch; ESP while spectating;
+    ragebot while defusing. Each with a test.
+
+### 3. Rework (unblocks features)
+11. [ ] **R6** keybinds as data (hold / toggle / always) in profiles: manual AA keys,
+    min-damage override, Lua.
+12. [ ] **R10** menu on your ImGui widget SDK: **your decision** before Phase 4.
+13. [ ] **R8** entity cache for weapons, grenades, bomb: unblocks World + bomb timer.
+14. [ ] **R4** glow off the render thread · **R9** verify all signatures.
+15. [ ] Split `tests/Script.hpp` (compiler nesting limit hit twice) and the single
+    translation unit (Phase 5).
+
+### 4. Smaller open items
 - [ ] **Spin anti-aim lowers takeoff speed** (`stability_spin.txt` fails).
-- [ ] **Moving targets are weakest** (AK 50-75 %): server shoot position + input backtrack.
 - [ ] **Chams untuned** (colours, strength); materials leak a little per reinject.
 - [ ] **Split bhop and auto-strafe into two toggles** (not confirmed by you).
-- [ ] Flakes: "camera moved" in `rage` / `antiaim` spin45; `ssg_jump` pspeed after re-centre.
-- [ ] `rage` `dec_cap` / `camMove` checks depend on the environment: make them INFO?
-- [ ] Overlay frame floor during map-load steps counts wall-clock time.
+- [ ] Flakes: `ssg_jump` pspeed after re-centre; `rage_pick` `fov_side` 1 tick short.
 - [ ] Auto-revolver: postpone fields unverified, so the revolver is skipped.
-- [ ] A scenario for the legit aimbot. World and Lua tabs not started.
 - [ ] Harness idea: `host_timescale` speed-up only for counting tests.
 
 ### Blocked / waiting on a decision
@@ -31,18 +61,19 @@ Phases: **0** verify in game · **1** infrastructure · **2** rework · **3** fe
 - [ ] **Dead files to delete yourself** (blocked for Claude): `sdk.hpp`,
   `memory/PatternScan.hpp`, `offsets/declarations.hpp`, `offsets/patterns.json`.
 
-### Done since the last roadmap (2026-12-07)
-- Tests: overlay warm-up; real checks in `cmd` / `probe`; every run starts from defaults.
-- Ragebot: `rage_move` start positions fixed; press held when stop keys don't fit.
-- Anti-aim: jitter 180 walks at full speed (keys mapped for the next tick's yaw).
+### Done 2026-12-07
+- Tests: overlay warm-up; real checks in `cmd` / `probe`; every run starts from defaults;
+  failure reasons on every FAIL; skips are ENV not PASS; safety (local `-insecure` only,
+  cleanup after runs); 15 new scenarios (ragebot, anti-aim, movement, visuals, robustness).
+- Ragebot: `rage_move` start positions; head-only recoil timing; sniper aim points kept off
+  the stomach; USP-S wall measured (really 0 damage).
+- Anti-aim: jitter 180 and spin walk straight; off in water.
+- Movement: subtick strafer keeps speed on landing; standing bhop after a map load.
 - UserCmd: held keys borrow a buttonless step; new steps allocated via the game's protobuf.
-- New `steps` scenario; `stop_phys` 5/5.
 
 ### Ideas queued
-1. Server shoot-position history (keep subtick steps at most ~11 per tick).
-2. Spread-seed oracle hooks (GetSpreadSeed / CalculateSpread) for the tests.
-3. Backtrack through the input history (write the test first).
-4. Auto-revolver.
+1. Spread-seed oracle hooks (GetSpreadSeed / CalculateSpread) for the tests.
+2. Auto-revolver.
 
 ## Phase 0 + 1 (done)
 Self-test, CreateMove with subtick steps, signature scan, schema walker, profiles, trace, cache.

@@ -797,7 +797,7 @@ namespace Tests {
         Vector3 o0{};
         int     ticks = 0, aaTicks = 0;
         float   minDiff = 999.f, maxDiff = 0.f;
-        long    leak0 = 0;                          // AntiAim::g_leakFrames at the walk's start
+        long    leak0 = 0;                          // AntiAim::g_drawnLeaks at the walk's start (frames drawn with a sent angle)
         struct Res { float dist, dirErr, minDiff, maxDiff, camMove; int aaTicks, ticks; long leakFrames; };
         std::vector<Res> res;
     };
@@ -877,7 +877,7 @@ namespace Tests {
                 st->o0 = GetAbsOrigin(r.local);
                 st->t0 = GetTickCount64();
                 st->ticks = st->aaTicks = 0; st->minDiff = 999.f; st->maxDiff = 0.f;
-                st->leak0 = AntiAim::g_leakFrames;
+                st->leak0 = AntiAim::g_drawnLeaks;
                 Hold(UserCmd::IN_FORWARD, true, 1.f, 0.f);
                 KsReset();
                 return Wait;
@@ -897,7 +897,7 @@ namespace Tests {
             Vector3 v = ViewAngles(r.client);
             AaState::Res res{ dist, fabsf(Aimbot::AngleDiff(dir, st->yaw)), st->aaTicks ? st->minDiff : 0.f, st->maxDiff,
                               fmaxf(fabsf(v.x), fabsf(Aimbot::AngleDiff(v.y, st->yaw))), st->aaTicks, st->ticks,
-                              (long)(AntiAim::g_leakFrames - st->leak0) };
+                              (long)(AntiAim::g_drawnLeaks - st->leak0) };
             st->res.push_back(res);
             r.Out("%-10s walked %6.1f units, direction off by %5.1f deg, sent yaw - view %5.1f..%5.1f deg (%d/%d ticks with anti-aim), camera moved %.2f deg",
                   c.name, res.dist, res.dirErr, res.minDiff, res.maxDiff, res.aaTicks, res.ticks, res.camMove);
@@ -926,7 +926,7 @@ namespace Tests {
                 const AaCase& c = kAaCases[k];
                 r.AddCheck(x.dirErr <= 10.f, "%s: walk direction off by %.1f deg (<= 10)", c.name, x.dirErr);
                 r.AddCheck(x.camMove < 0.5f, "%s: camera stayed on the real angles (moved %.2f deg, < 0.5)", c.name, x.camMove);
-                r.AddCheck(x.leakFrames == 0, "%s: no frame with a sent angle in the camera (%ld)", c.name, x.leakFrames);
+                r.AddCheck(x.leakFrames == 0, "%s: no frame drawn with a sent angle (%ld)", c.name, x.leakFrames);
                 if (!k) continue;
                 r.AddCheck(fabsf(x.dist - base) <= 15.f, "%s: walked %.1f units vs %.1f with anti-aim off (within 15)", c.name, x.dist, base);
                 r.AddCheck(x.aaTicks * 10 >= x.ticks * 9, "%s: anti-aim active %d/%d ticks (>= 90%%)", c.name, x.aaTicks, x.ticks);
