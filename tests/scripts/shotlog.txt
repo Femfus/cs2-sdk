@@ -3,7 +3,8 @@
 # counters (shot / hit / miss / no-fire lines written this case) are compared with the shot
 # log's presses / hits / misses / nofire: olog_*_err = |online log - shot log|, must be 0.
 #   a: one standing bot, the AK with spread: hits and misses
-#   b: the bot looks backward + pitch down (rage_aa_target.txt case b): the pose lines
+#   b: the bot looks backward + pitch down (rage_aa_target.txt case b_mp1: bot_freeze 1 holds the
+#      pose, multipoint 1 so the head-only ragebot fires): the pose lines
 # The "wait 1" after each fire lets the last shots resolve (miss after 16 ticks + ping, a hit's
 # damage up to 6 ticks after the hit) before the counts are compared.
 # Run: python tests/run.py scripts/shotlog.txt [shots=15]
@@ -31,6 +32,8 @@ expect olog_nofire_err == 0
 case b_back_down olog: deagle @ $dist u vs a bot looking backward + pitch down
 weapon deagle
 set rage_hitboxes 1
+set rage_multipoint 1
+cmd bot_freeze 0
 place bot $dist
 cmd ent_fire player SetHealth 100
 set aa_pitch 1
@@ -38,11 +41,13 @@ set aa_yaw 1
 set aa_enabled 1
 mimic on 180
 wait 1
+cmd bot_freeze 1
 mimic off
 set aa_enabled 0
 wait 0.5
 fire $shots 60
 wait 1
+cmd bot_freeze 0
 expect press_yaw_rel_min >= 150
 expect press_pitch_min >= 80
 expect shots >= 1

@@ -213,7 +213,7 @@ namespace OnlineLog {
         if (!g_unlagTried) { g_unlagTried = true; g_cvUnlag = GameState::detail::FindFloatCvar("sv_maxunlag"); }
         float unlag = GameState::detail::ReadFloatCvar(g_cvUnlag);
         char unlagS[16];
-        if (std::isfinite(unlag)) snprintf(unlagS, sizeof(unlagS), "%.3f", unlag); else strcpy_s(unlagS, "n/a");
+        if (std::isfinite(unlag)) snprintf(unlagS, sizeof(unlagS), "%.3f", unlag); else snprintf(unlagS, sizeof(unlagS), "%s", "n/a");
         int ping = PingMs(ctx.controller);
         InterlockedIncrement(&g_headers);
         Log::Info("[olog] header: map %s | server %s | -insecure %s | sv_subtick_movement_view_angles %d | sv_maxunlag %s | "
@@ -288,9 +288,9 @@ namespace OnlineLog {
         char wbuf[16];
         if (!wn) { snprintf(wbuf, sizeof(wbuf), "def%d", in.def); wn = wbuf; }
         char dmg[16], hc[16], firstS[40];
-        if (in.dmg >= 0.f) snprintf(dmg, sizeof(dmg), "%.0f", in.dmg); else strcpy_s(dmg, "n/a");
-        if (in.hc >= 0) snprintf(hc, sizeof(hc), "%d%%", in.hc); else strcpy_s(hc, "off");
-        if (first < 0) strcpy_s(firstS, "none");
+        if (in.dmg >= 0.f) snprintf(dmg, sizeof(dmg), "%.0f", in.dmg); else snprintf(dmg, sizeof(dmg), "%s", "n/a");
+        if (in.hc >= 0) snprintf(hc, sizeof(hc), "%d%%", in.hc); else snprintf(hc, sizeof(hc), "%s", "off");
+        if (first < 0) snprintf(firstS, sizeof(firstS), "%s", "none");
         else {
             auto part = [](int g) { return g == 5 ? 4 : (g == 7 ? 6 : g); };   // left / right limbs: one part
             snprintf(firstS, sizeof(firstS), "%s %s", GroupName(first), part(first) == part(aimed) ? "ok" : "MISMATCH");
@@ -341,8 +341,8 @@ namespace OnlineLog {
         ++g_sum.hits; ++g_sum.pHits[s.pose]; ++g_sum.cHits[s.pitchCls];
         if (head) { ++g_sum.head; ++g_sum.pHead[s.pose]; ++g_sum.cHead[s.pitchCls]; }
         if (late) { --g_sum.misses; InterlockedDecrement(&g_misses); }
-        char dmgS[40];
-        if (dmg > 0) snprintf(dmgS, sizeof(dmgS), "%d", dmg); else strcpy_s(dmgS, "(damage not seen: outcome hit, group unknown)");
+        char dmgS[64];
+        if (dmg > 0) snprintf(dmgS, sizeof(dmgS), "%d", dmg); else snprintf(dmgS, sizeof(dmgS), "%s", "(damage not seen: outcome hit, group unknown)");
         Log::Info("[olog] shot#%d -> hit %s%s %s%s%s (%d ticks)", s.id, g >= 0 ? "~" : "", g >= 0 ? GroupName(g) : "?", dmgS,
                   killed ? " kill" : "", late ? " (late, was logged as a miss)" : "", tick - s.tick);
     }
