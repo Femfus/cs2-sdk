@@ -180,8 +180,8 @@ a few reads per tick (game thread, through the non-blocking log):
 
 | Line | When | Example |
 |---|---|---|
-| header | every map entry | `[olog] header: map de_mirage \| server remote \| -insecure yes \| sv_subtick_movement_view_angles 1 \| sv_maxunlag n/a \| tickrate 64 \| sv_airaccelerate 12.0 \| mp_teammates_are_enemies 1 \| ping 48 ms \| choke n/a \| build Dec  8 2026 14:02:11` |
-| shot | every ragebot press | `[olog] shot#12 -> enemy (3) ssg08 \| aim Head (head) multipoint \| first chest MISMATCH \| dmg n/a hc 71% \| visible \| enemy pitch 89 down, yaw 178 back, 0 u/s ground \| me 2 u/s ping 48 \| tick 51230` |
+| header | every map entry | `[olog] header: sv_subtick_movement_view_angles 1 \| sv_maxunlag n/a \| sv_airaccelerate 12.0 \| mp_teammates_are_enemies 1` (by design no map, server type, -insecure, ping, player names or build) |
+| shot | every ragebot press | `[olog] shot#12 -> enemy 3 ssg08 \| aim Head (head) multipoint \| first chest MISMATCH \| dmg n/a hc 71% \| visible \| enemy pitch 89 down, yaw 178 back, 0 u/s ground \| me 2 u/s \| tick 51230` |
 | outcome | hit / miss / no fire | `[olog] shot#12 -> hit ~head 98 (5 ticks)`, `[olog] shot#13 -> miss (resolver) exact seed said hit \| enemy yaw moved 3 deg since the press \| spread+inacc 0.0031` |
 | summary | every 30 s with shots | `[olog] summary 30s: shots 14 hits 6 (head 4 = 67% of hits) misses 8 nofire 0 unknown 0 \| misses: spread 2 resolver 6 \| pose shots/hits: facing 3/2 hs 2, side 1/1 hs 0, back 10/3 hs 2 \| pitch: level 4/3 hs 2, down 10/3 hs 2, up 0/0 hs 0` |
 | cam | anti-aim on: the camera was put back from sent angles, a frame was drawn with a fake, or the camera pitch sat on the anti-aim pitch for 32 ticks (at most one line per 0.5 s) | `[olog] cam: camera put back from sent angles +3 (mid-command +2, mouse-delta +1) \| frames drawn with a fake +0 \| Present saw a fake +4 \| camera 12.3 87.0, sent 89.0 -93.0` |
