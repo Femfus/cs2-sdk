@@ -232,15 +232,25 @@ namespace Tests {
     //                        change gets no step, the state before the allocator)
     //   dbg.rage_anygroup 0|1  Ragebot::g_dbgAnyGroup: the ragebot's old rule, a head / neck point counts
     //                        visible / hit when its line meets any capsule first (T53 baseline)
+    //   dbg.rage_model_yaw_offset <deg>  Ragebot::g_dbgModelYaw (-180..180): every enemy's model in the
+    //                        ragebot (and its online log) turned by this yaw around its origin, the client's
+    //                        copy only: the as-seen resolver guess is wrong by it, the right one is -deg (T67)
     // Only g_cfg itself sets them (a validating copy doesn't), and only while a run is active
     // (refused otherwise); Start and Finish put them back.
     inline bool DbgSet(bool apply, const char* name, const char* value, std::string& err) {
+        if (!strcmp(name, "dbg.rage_model_yaw_offset")) {   // a number, not a 0 / 1 switch
+            char* end = nullptr;
+            float v = strtof(value, &end);
+            if (!end || *end || end == value || !(v >= -180.f && v <= 180.f)) { err = std::string("bad value \"") + value + "\" for " + name + " (-180..180)"; return false; }
+            if (apply) Ragebot::g_dbgModelYaw = v;
+            return true;
+        }
         bool* knob = !strcmp(name, "dbg.hc_verify") ? &Ragebot::g_hcVerify
                    : !strcmp(name, "dbg.press_ratio") ? &Ragebot::g_pressAtRatio
                    : !strcmp(name, "dbg.no_spares") ? &UserCmd::g_dbgNoSpares
                    : !strcmp(name, "dbg.no_alloc") ? &UserCmd::g_dbgNoAlloc
                    : !strcmp(name, "dbg.rage_anygroup") ? &Ragebot::g_dbgAnyGroup : nullptr;
-        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio, dbg.no_spares, dbg.no_alloc, dbg.rage_anygroup)"; return false; }
+        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio, dbg.no_spares, dbg.no_alloc, dbg.rage_anygroup, dbg.rage_model_yaw_offset)"; return false; }
         if (strcmp(value, "0") && strcmp(value, "1")) { err = std::string("bad value \"") + value + "\" for " + name + " (0 / 1)"; return false; }
         if (apply) {
             *knob = value[0] == '1';
@@ -251,7 +261,7 @@ namespace Tests {
     // The diag scenario's gate case (tests/Scenarios.hpp BuildDiag): dbg.no_spares without the
     // mouse step DbgMouseStep makes, so a press has no step object at all (T44 R1-1).
     inline bool g_dbgSkipMouseStep = false;
-    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; Ragebot::g_dbgAnyGroup = false; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false; StepAlloc::g_dbgNoRef = false; }
+    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; Ragebot::g_dbgAnyGroup = false; Ragebot::g_dbgModelYaw = 0.f; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false; StepAlloc::g_dbgNoRef = false; }
 
     inline bool Active();
     inline bool CfgSet(Config& c, const char* name, const char* value, std::string& err) {
@@ -761,6 +771,11 @@ namespace Tests {
         AcquireSRWLockExclusive(&ConfigIO::g_cfgLock);
         g_savedCfg = g_cfg;
         g_cfg = Config{};
+        // resolver v1 (T67) off in runs unless the script / request turns it on: a rare resolver miss
+        // (miss memory) or a body-aim condition would move the aim of every older ragebot test
+        g_cfg.rage_resolver = g_cfg.rage_safepoint = false;
+        g_cfg.rage_baim_lethal = g_cfg.rage_baim_pose = g_cfg.rage_baim_hc = false;
+        g_cfg.rage_baim_misses = 0;
         ConfigIO::g_testRunActive = true;        // the menu's profile Save / Load off (T44 #7)
         ReleaseSRWLockExclusive(&ConfigIO::g_cfgLock);
         g_run = std::move(r);

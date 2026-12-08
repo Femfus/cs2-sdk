@@ -378,6 +378,12 @@ namespace Ragebot {
         int       clip;      // m_iClip1
         int       reload;    // m_bInReload (0 / 1, -1 unreadable)
         int       found;     // tick the target was first found in this engagement (-1 unknown)
+        // resolver v1 (T67; set after the rest)
+        int       res;       // ResHyp the hitboxes were placed with (HypSeen = as the client sees them)
+        float     resYaw;    // the model's turn at the press: the guess + the dbg turn, degrees
+        int       resEpoch;  // the slot's memory epoch (ResOutcome drops an older life's outcome)
+        int       safe;      // the point is a safe point: 1 / 0, -1 safe points off
+        int       baim;      // BaimBit reasons the head / neck were left out (0 none)
     };
     inline ShotInfo      g_shot{};
     inline volatile LONG g_shotSeq = 0;
@@ -499,6 +505,137 @@ namespace Ragebot {
     constexpr float kReachK     = 0.5f;    // multipoint: the cone's width at the target x this comes off the reach
     constexpr float kReachMin   = 0.3f;    // ... but at least this x the radius stays (a partly covered capsule's edge)
 
+    // ---- resolver v1 (T67): yaw guesses per enemy, safe points, body aim ----
+    // The ragebot aims at the enemy as the client animates it. Against anti-aim the server's
+    // hitboxes can be turned away from that: the user's HvH log (47 SSG shots) had 23 of 29
+    // misses "resolver" (the exact seed said hit, the server said miss), mostly vs pitch down +
+    // backward (8 hits of 27 shots).
+    // Miss memory (rage_resolver): every shot's outcome comes back from the online log
+    // (features/OnlineLog.hpp Hit / Miss -> ResOutcome, the server's hit counter; no second
+    // outcome detector). Per enemy slot, after rage_res_misses "resolver" misses under the
+    // current guess the next guess places that enemy's hitboxes: as seen -> turned +side ->
+    // -side -> 180 (opposite) -> as seen ... (rage_res_side, default 58). A head shot that hit,
+    // but on the body by its damage (centre line on the head, exact seed / no spread), counts as a
+    // resolver miss too: the head was not where the guess put it. A guess is applied by
+    // turning every capsule of the enemy around the vertical axis through its origin (RageCaps,
+    // TurnCaps) before anything is built from them: the points (BuildPoints), the aimed-group
+    // check (GroupOk), hit chance and seed (HitChanceWith / SeedHits), HcPossible, WallPoint, and
+    // the online log's centre-line check of the shot (ShotCaps, the shot's own yaw). The guess
+    // of the last hit stays in use; all of it is forgotten on death, a teleport (round start,
+    // respawn: ResTrack) and a new pawn in the slot. Autowall points need the engine's own trace
+    // to meet the (client) model, so under a turned guess a wall shot only lands where the
+    // client model and the guess overlap. Needs the online log on (g_cfg.online_log, default on).
+    // dbg.rage_model_yaw_offset (tests) turns the client's copy (every guess) by a known yaw on
+    // top, so the as-seen guess is wrong and the right one is known (-offset).
+    // Safe points (rage_safepoint): a point is safe when it lies inside a capsule of its own
+    // hitbox under every active guess: as seen, and the current guess (with none yet: both side
+    // guesses). The scan goes through the safe points first (every candidate, centres then
+    // surface), the others only when no safe point is visible (Scan's tiers).
+    // Body aim (rage_baim_*, BaimBits): head and neck points are left out for an enemy when a
+    // body hitbox (chest / stomach / pelvis) is selected too and (a) a body hit kills (open-air
+    // damage >= health), (b) rage_baim_misses head / neck misses on it, (c) it looks down and
+    // away (pitch > 45, yaw > 135 off the line to us: the pose of the log's misses), (d) the head
+    // can't reach the hit chance even standing still but the body can (g_floor accuracy).
+    enum ResHyp : int { HypSeen = 0, HypPlus, HypMinus, HypBack, HypCount };
+    struct ResSlot {
+        uintptr_t pawn;          // the live pawn tracked (0 = none / dead)
+        int       epoch;         // +1 on every reset (outcomes of an older life are dropped)
+        int       idx;           // the current guess (ResHyp)
+        int       misses;        // resolver misses under it
+        int       hitIdx;        // the guess of the last hit (-1 none)
+        int       headMisses;    // head / neck misses since the last head / neck hit (body aim b)
+        Vector3   pos;           // origin on posTick (teleport check)
+        int       posTick;
+        int       baimTick, baimBits, hcTick, hcBit;   // BaimBits cache (this tick / the hc part every kBaimHcTicks)
+    };
+    inline ResSlot g_res[65] = {};
+    inline float   g_dbgModelYaw = 0.f;   // tests: dbg.rage_model_yaw_offset (degrees), the client model turned
+    // game thread only (OnlineLog::Tick / the decision); tests/Script.hpp res_* metrics
+    struct ResCount { long switches, resMisses, hits, misses, altPresses, altHits, safeP, unsafeP, baimP, baim[4]; };
+    inline ResCount g_resCount{};
+    enum BaimBit : int { BaimLethal = 1, BaimMisses = 2, BaimPose = 4, BaimHc = 8 };
+    inline const char* kBaimNames[4] = { "lethal", "misses", "pose", "hc" };
+    constexpr int kHeadMask = (1 << HbHead) | (1 << HbNeck);
+    constexpr int kBodyMask = (1 << HbChest) | (1 << HbStomach) | (1 << HbPelvis);
+
+    inline float HypYaw(int idx) {
+        float s = g_cfg.rage_res_side;
+        return idx == HypPlus ? s : idx == HypMinus ? -s : idx == HypBack ? 180.f : 0.f;
+    }
+    // "as-seen", "side +58", "side -58", "opposite"
+    inline void HypName(int idx, char* out, size_t n) {
+        if (idx == HypPlus || idx == HypMinus) snprintf(out, n, "side %+.0f", HypYaw(idx));
+        else snprintf(out, n, "%s", idx == HypBack ? "opposite" : "as-seen");
+    }
+    inline int ResSlotOf(uintptr_t pawn) {
+        if (!pawn) return 0;
+        for (int i = 1; i <= 64; ++i) if (g_res[i].pawn == pawn) return i;
+        return 0;
+    }
+    inline int   ResIdx(int slot)    { return g_cfg.rage_resolver && slot >= 1 && slot <= 64 ? g_res[slot].idx : (int)HypSeen; }
+    inline float ModelYaw(int slot)  { return HypYaw(ResIdx(slot)) + g_dbgModelYaw; }   // the turn of this tick's capsules
+
+    inline Vector3 TurnPoint(const Vector3& p, const Vector3& o, float yaw) {
+        float r = yaw * 0.017453292f, s = sinf(r), c = cosf(r);
+        float x = p.x - o.x, y = p.y - o.y;
+        return { o.x + x * c - y * s, o.y + x * s + y * c, p.z };
+    }
+    inline void TurnCaps(Skeleton::Capsule* caps, int n, const Vector3& o, float yaw) {
+        if (!(fabsf(yaw) > 0.01f) || !std::isfinite(yaw) || o.IsZero()) return;
+        for (int i = 0; i < n; ++i) { caps[i].a = TurnPoint(caps[i].a, o, yaw); caps[i].b = TurnPoint(caps[i].b, o, yaw); }
+    }
+    // The capsules of `pawn` at a model yaw (the online log: the shot's own).
+    inline int ShotCaps(uintptr_t pawn, int tick, float yaw, Skeleton::Capsule* out, int cap) {
+        int n = Skeleton::HitboxPointsAt(pawn, tick, out, cap);
+        if (n > 0) TurnCaps(out, n, GetAbsOrigin(pawn), yaw);
+        return n;
+    }
+    // The capsules every user in the decision works on: the current guess of the pawn's slot
+    // (+ the dbg turn). tick < 0 (the tests' helpers): the client model as it is.
+    inline int RageCaps(uintptr_t pawn, int tick, Skeleton::Capsule* out, int cap) {
+        if (tick < 0) return Skeleton::HitboxPointsAt(pawn, tick, out, cap);
+        return ShotCaps(pawn, tick, ModelYaw(ResSlotOf(pawn)), out, cap);
+    }
+
+    // Safe points: the base model (as seen + the dbg turn) and the guesses a point must stay in.
+    struct SafeCtx {
+        Skeleton::Capsule base[Skeleton::kMaxBoxes];
+        int n = 0, ny = 0;
+        Vector3 o{};
+        float yaws[3] = {};
+        // active guesses (relative to the base): as seen, the current one; none yet: both sides
+        void Init(uintptr_t pawn, int tick) {
+            n = Skeleton::HitboxPointsAt(pawn, tick, base, Skeleton::kMaxBoxes);
+            o = GetAbsOrigin(pawn);
+            TurnCaps(base, n, o, g_dbgModelYaw);
+            int idx = ResIdx(ResSlotOf(pawn));
+            ny = 0;
+            yaws[ny++] = 0.f;
+            if (idx != HypSeen) yaws[ny++] = HypYaw(idx);
+            else { yaws[ny++] = HypYaw(HypPlus); yaws[ny++] = HypYaw(HypMinus); }
+        }
+        // p (placed on the current guess's model) inside a capsule of hitbox hb under every guess
+        // (p in the model turned by y  <=>  p turned back by y in the base model)
+        bool Check(const Vector3& p, int hb) const {
+            if (n <= 0) return false;
+            for (int k = 0; k < ny; ++k) {
+                Vector3 q = TurnPoint(p, o, -yaws[k]);
+                bool in = false;
+                for (int i = 0; i < n && !in; ++i) {
+                    if (HitboxOf(base[i]) != hb || !(base[i].radius > 0.f)) continue;
+                    Vector3 ab = base[i].b - base[i].a, aq = q - base[i].a;
+                    float l2 = ab.Dot(ab), t = l2 > 1e-6f ? aq.Dot(ab) / l2 : 0.f;
+                    t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+                    Vector3 d = q - (base[i].a + ab * t);
+                    in = d.Dot(d) <= base[i].radius * base[i].radius;
+                }
+                if (!in) return false;
+            }
+            return true;
+        }
+    };
+    inline int BaimBits(int slot, uintptr_t pawn);   // below (needs the hit chance and g_floor)
+
     // Points of the selected hitboxes in priority order (hitbox order, then capsule order).
     // surface = false: the capsule centres (index 0..9 per hitbox); true: the surface
     // points (index kSurface..). Limbs only get centres.
@@ -506,22 +643,39 @@ namespace Ragebot {
     // point keeps part of the spread cone on the capsule (a wide cone pulls the points in,
     // down to kReachMin x r: the edge of a capsule that is partly behind cover is the only
     // part that can be shot at all). Under 0.5 units: centre only for that capsule.
-    // tick: the capsule cache key (Skeleton::HitboxPointsAt; -1 = read now).
-    inline int BuildPoints(uintptr_t pawn, const Vector3& eye, bool surface, Point* out, int cap, int tick = -1) {
+    // tick: the capsule cache key (Skeleton::HitboxPointsAt; -1 = read now, the client model).
+    // On the decision's tick (tick == g_tick) the resolver applies: the capsules of the slot's
+    // current guess (RageCaps; turned: no visibility reuse, visPart -1), body aim (BaimBits:
+    // head / neck left out) and safe points: tier 0 = only the safe points, 1 = only the
+    // others, -1 = all (indices are the same either way, so the sticky point is found again).
+    inline int BuildPoints(uintptr_t pawn, const Vector3& eye, bool surface, Point* out, int cap, int tick = -1,
+                           int tier = -1) {
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = Skeleton::HitboxPointsAt(pawn, tick, caps, Skeleton::kMaxBoxes);
+        int n = RageCaps(pawn, tick, caps, Skeleton::kMaxBoxes);
+        bool decide = tick >= 0 && tick == g_tick;
+        int slot = tick >= 0 ? ResSlotOf(pawn) : 0;
+        bool turned = tick >= 0 && fabsf(ModelYaw(slot)) > 0.01f;
         // the capsule Visibility::PartPoints traces per part (same rule: thickest, first on ties)
         int visCap[Visibility::PartCount];
         float best[Visibility::PartCount] = {};
         for (int p = 0; p < Visibility::PartCount; ++p) visCap[p] = -1;
-        for (int i = 0; i < n; ++i) {
+        for (int i = 0; i < n && !turned; ++i) {
             int part = Visibility::PartOfGroup(caps[i].group);
             if (part < 0 || (visCap[part] >= 0 && caps[i].radius <= best[part])) continue;
             if (!CentreOk((caps[i].a + caps[i].b) * 0.5f)) continue;
             visCap[part] = i; best[part] = caps[i].radius;
         }
-        int np = 0;
         int mask = g_cfg.rage_hitboxes;
+        if (decide && BaimBits(slot, pawn)) mask &= ~kHeadMask;
+        static SafeCtx s_safe;   // game thread only (a ~2 KB capsule copy, kept off the stack)
+        bool safeOn = decide && g_cfg.rage_safepoint && tier >= 0;
+        if (safeOn) s_safe.Init(pawn, tick);
+        int np = 0;
+        auto emit = [&](const Point& pt) {
+            if (np >= cap) return;
+            if (safeOn && (s_safe.Check(pt.pos, pt.hitbox) ? 0 : 1) != tier) return;
+            out[np++] = pt;
+        };
         for (int hb = 0; hb < HbCount && np < cap; ++hb) {
             if (!(mask & (1 << hb))) continue;
             if (surface && (hb == HbArms || hb == HbLegs)) continue;
@@ -534,7 +688,7 @@ namespace Ragebot {
                 if (!surface) {
                     int part = Visibility::PartOfGroup(c.group);
                     int8_t vp = (part >= 0 && visCap[part] == i) ? (int8_t)part : (int8_t)-1;
-                    out[np++] = { centre, (int8_t)hb, (int8_t)ci++, vp, (int8_t)c.group };
+                    emit({ centre, (int8_t)hb, (int8_t)ci++, vp, (int8_t)c.group });
                     continue;
                 }
                 float scale = (hb == HbHead ? g_cfg.rage_head_scale : g_cfg.rage_body_scale) / 100.f;
@@ -550,14 +704,14 @@ namespace Ragebot {
                 Vector3 axis = (c.b - c.a).Normalized();
                 Vector3 side = Cross(view, axis.IsZero() ? Vector3(0.f, 0.f, 1.f) : axis).Normalized();
                 if (side.IsZero()) side = Cross(view, Vector3(0.f, 0.f, 1.f)).Normalized();
-                if (hb == HbHead && np < cap) {
+                if (hb == HbHead) {
                     // top of the head: the capsule end that is higher, pushed up by r
                     Vector3 top = c.a.z > c.b.z ? c.a : c.b;
-                    out[np++] = { top + Vector3(0.f, 0.f, r), (int8_t)hb, (int8_t)si++, -1, (int8_t)c.group };
+                    emit({ top + Vector3(0.f, 0.f, r), (int8_t)hb, (int8_t)si++, -1, (int8_t)c.group });
                 }
                 if (!side.IsZero()) {
-                    if (np < cap) out[np++] = { centre + side * r, (int8_t)hb, (int8_t)si++, -1, (int8_t)c.group };
-                    if (np < cap) out[np++] = { centre - side * r, (int8_t)hb, (int8_t)si++, -1, (int8_t)c.group };
+                    emit({ centre + side * r, (int8_t)hb, (int8_t)si++, -1, (int8_t)c.group });
+                    emit({ centre - side * r, (int8_t)hb, (int8_t)si++, -1, (int8_t)c.group });
                 }
             }
         }
@@ -817,7 +971,7 @@ namespace Ragebot {
         PROFILE_ZONE_PER("rage hc", "game", DecideZone());
         if (!g_hcTableReady) BuildHcTable();
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = Skeleton::HitboxPointsAt(target, g_tick, caps, Skeleton::kMaxBoxes);
+        int n = RageCaps(target, g_tick, caps, Skeleton::kMaxBoxes);
         if (n <= 0) { g_hc = -1; return true; }   // nothing to test against: the scan point was enough
 
         // aim basis
@@ -948,7 +1102,7 @@ namespace Ragebot {
         int32_t seed = Seed::Compute(sent.x, sent.y, tick);
         if (seedOut) *seedOut = seed;
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = target ? Skeleton::HitboxPointsAt(target, g_tick, caps, Skeleton::kMaxBoxes) : 0;
+        int n = target ? RageCaps(target, g_tick, caps, Skeleton::kMaxBoxes) : 0;
         if (n <= 0) return false;
         int mode = weapon && m_weaponMode ? Read<int32_t>(weapon + m_weaponMode) : 0;
         float recoil = weapon && m_flRecoilIndex ? Read<float>(weapon + m_flRecoilIndex) : 99.f;
@@ -1027,6 +1181,61 @@ namespace Ragebot {
         if (slot < 1 || slot > 64 || !g_tpTick[slot]) return false;
         int d = tick - g_tpTick[slot];
         return d >= 0 && d <= kTpHoldTicks;
+    }
+
+    // ---- resolver: per-slot memory (see "resolver v1" above BuildPoints) ----
+    inline void ResClear(int i, uintptr_t pawn) {
+        ResSlot& s = g_res[i];
+        int ep = s.epoch + 1;
+        s = ResSlot{};
+        s.epoch = ep; s.pawn = pawn; s.hitIdx = -1; s.posTick = -1; s.baimTick = s.hcTick = -1;
+    }
+    // Once per tick (after TpTrack, also while the ragebot is off): forget a slot on death, a new
+    // pawn, or a teleport (> kTpJump in a tick between two non-dormant ticks: round start,
+    // respawn, setpos). Dormancy alone keeps the memory (the enemy just went out of sight).
+    inline int g_resLast = -1;
+    inline void ResTrack(int tick) {
+        if (tick < 0 || tick == g_resLast) return;
+        g_resLast = tick;
+        for (int i = 1; i <= 64; ++i) {
+            uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
+            ResSlot& s = g_res[i];
+            if (!pawn || !IsAlive(pawn)) { if (s.pawn) ResClear(i, 0); continue; }
+            if (s.pawn != pawn) { ResClear(i, pawn); }
+            if (IsDormant(pawn)) continue;
+            Vector3 o = GetAbsOrigin(pawn);
+            if (s.posTick >= 0 && tick - s.posTick <= 1 && (o - s.pos).Length() > kTpJump) ResClear(i, pawn);
+            s.pos = o; s.posTick = tick;
+        }
+    }
+    // A shot's outcome (features/OnlineLog.hpp: Hit / Miss, the server's hit counter). epoch / res:
+    // the slot's epoch and the guess at the press (ShotInfo). resolverMiss: OnlineLog's "resolver"
+    // (the centre line on the capsules, no spread or the exact seed said hit). counts: a miss
+    // that says something about the aim (not "target gone").
+    inline void ResOutcome(int slot, uintptr_t pawn, int epoch, int res, int hitbox, bool hit, bool resolverMiss, bool counts) {
+        ++(hit ? g_resCount.hits : g_resCount.misses);
+        if (hit && res != HypSeen) ++g_resCount.altHits;
+        if (!hit && resolverMiss) ++g_resCount.resMisses;
+        if (slot < 1 || slot > 64) return;
+        ResSlot& s = g_res[slot];
+        if (!s.pawn || s.pawn != pawn || s.epoch != epoch) return;   // an older life / another player
+        if (hit) {
+            s.hitIdx = res; s.misses = 0;
+            if (hitbox == HbHead || hitbox == HbNeck) s.headMisses = 0;   // a body hit keeps body aim (b) on
+            if (g_cfg.rage_resolver) s.idx = res;   // keep the guess that hit
+            return;
+        }
+        if (!counts) return;
+        if (hitbox == HbHead || hitbox == HbNeck) ++s.headMisses;
+        if (!resolverMiss || !g_cfg.rage_resolver || res != s.idx) return;   // an older guess's miss: already moved on
+        if (++s.misses < g_cfg.rage_res_misses) return;
+        int from = s.idx;
+        s.idx = (s.idx + 1) % HypCount;
+        s.misses = 0;
+        ++g_resCount.switches;
+        char a[24], b[24];
+        HypName(from, a, sizeof(a)); HypName(s.idx, b, sizeof(b));
+        Log::Info("[olog] res: slot %d %s -> %s after %d resolver miss(es)", slot, a, b, g_cfg.rage_res_misses);
     }
 
     // ---- auto-stop ----
@@ -2005,7 +2214,7 @@ namespace Ragebot {
         hitGroup = p.group;
         if (g_dbgAnyGroup) return true;
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = Skeleton::HitboxPointsAt(pawn, g_tick, caps, Skeleton::kMaxBoxes);
+        int n = RageCaps(pawn, g_tick, caps, Skeleton::kMaxBoxes);
         Vector3 d = p.pos - eye;
         float len = d.Length();
         if (n <= 0 || !(len > 1.f)) return true;
@@ -2080,7 +2289,7 @@ namespace Ragebot {
         if (!g_floor.ok || !(want > 0.f)) return true;
         if (!g_hcTableReady) BuildHcTable();
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = Skeleton::HitboxPointsAt(pawn, g_tick, caps, Skeleton::kMaxBoxes);
+        int n = RageCaps(pawn, g_tick, caps, Skeleton::kMaxBoxes);
         Vector3 fwd = (point - eye).Normalized();
         if (n <= 0 || fwd.IsZero()) return true;
         float widest = 0.f;
@@ -2115,6 +2324,75 @@ namespace Ragebot {
         return false;
     }
 
+    // ---- body aim (rage_baim_*; "resolver v1" above BuildPoints) ----
+    // The decision's inputs, set before the scan (OnCreateMove).
+    inline uintptr_t g_decLocal = 0, g_decWeapon = 0;
+    inline Vector3   g_decEye{};
+    inline bool      g_baimDmgOk = false;     // Autowall::OpenDamage usable this tick (Begin ran)
+    constexpr int    kBaimHcTicks = 4;        // the hit chance part (two simulations) every this many ticks
+    // Looks down (pitch > 45) and away (eye yaw > 135 off the line to us): OnlineLog's "down" / "back".
+    inline bool PoseDownBack(uintptr_t pawn) {
+        if (!g_decLocal || !pawn) return false;
+        Vector3 ea = Read<Vector3>(pawn + EO::m_angEyeAngles);
+        float toUs = Aimbot::CalcAngle(GetAbsOrigin(pawn), GetAbsOrigin(g_decLocal)).y;
+        float rel = fabsf(Aimbot::AngleDiff(ea.y, toUs));
+        return std::isfinite(ea.x) && std::isfinite(rel) && ea.x > 45.f && rel > 135.f;
+    }
+    // BaimBit reasons to leave the head / neck out for this enemy on this tick (0 = none). Only
+    // when a body hitbox and a head / neck one are selected (nothing to switch otherwise).
+    inline int BaimBits(int slot, uintptr_t pawn) {
+        if (slot < 1 || slot > 64 || !pawn) return 0;
+        int mask = g_cfg.rage_hitboxes;
+        if (!(mask & kBodyMask) || !(mask & kHeadMask)) return 0;
+        ResSlot& s = g_res[slot];
+        if (s.pawn != pawn) return 0;
+        if (s.baimTick == g_tick) return s.baimBits;
+        s.baimTick = g_tick;
+        int bits = 0;
+        if (g_cfg.rage_baim_misses > 0 && s.headMisses >= g_cfg.rage_baim_misses) bits |= BaimMisses;
+        if (g_cfg.rage_baim_pose && PoseDownBack(pawn)) bits |= BaimPose;
+        bool hcDue = g_cfg.rage_baim_hc && g_cfg.rage_hitchance > 0.f && g_floor.ok && g_decWeapon &&
+                     (s.hcTick < 0 || g_tick - s.hcTick >= kBaimHcTicks || g_tick < s.hcTick);
+        if (!g_cfg.rage_baim_hc || !(g_cfg.rage_hitchance > 0.f) || !g_floor.ok) s.hcBit = 0;
+        if ((g_cfg.rage_baim_lethal && g_baimDmgOk) || hcDue) {
+            Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+            int n = RageCaps(pawn, g_tick, caps, Skeleton::kMaxBoxes);
+            Vector3 head{}, body{};
+            bool haveHead = false, haveBody = false;
+            float dmg = 0.f;
+            const Vector3& eye = g_decEye;
+            for (int i = 0; i < n; ++i) {
+                int hb = HitboxOf(caps[i]);
+                Vector3 c = (caps[i].a + caps[i].b) * 0.5f;
+                if (hb < 0 || !CentreOk(c)) continue;
+                if (hb == HbHead && !haveHead) { head = c; haveHead = true; }
+                if (!(kBodyMask & mask & (1 << hb))) continue;
+                if (!haveBody) { body = c; haveBody = true; }   // the first selected body capsule (chest first)
+                if (g_cfg.rage_baim_lethal && g_baimDmgOk) {
+                    float d = Autowall::OpenDamage(eye, c, pawn, caps[i].group);
+                    if (d > dmg) dmg = d;
+                }
+            }
+            int hp = Read<int32_t>(pawn + EO::m_iHealth);
+            if (g_cfg.rage_baim_lethal && g_baimDmgOk && hp > 0 && dmg >= (float)hp) bits |= BaimLethal;
+            if (hcDue && haveHead && haveBody) {
+                // standing-still accuracy (g_floor): the head (head-first rays only) can't make it, the body can
+                int save = g_hc;
+                float want = g_cfg.rage_hitchance;
+                bool headOk = HitChanceWith(g_decWeapon, pawn, eye, Aimbot::CalcAngle(eye, head), g_floor.spread, g_floor.inacc, want, false, 1);
+                bool bodyOk = !headOk && HitChanceWith(g_decWeapon, pawn, eye, Aimbot::CalcAngle(eye, body), g_floor.spread, g_floor.inacc, want, false, 0);
+                g_hc = save;
+                s.hcBit = bodyOk ? BaimHc : 0;
+                s.hcTick = g_tick;
+            } else if (hcDue) {
+                s.hcBit = 0; s.hcTick = g_tick;
+            }
+        }
+        if (g_cfg.rage_baim_hc) bits |= s.hcBit;
+        s.baimBits = bits;
+        return bits;
+    }
+
     // ---- wall points clear of other hitgroups ----
     // A wall point the bullet meets near a capsule of another damage class lands there now and
     // then: the server's bones are not exactly the client's (measured, T43 aw_acc: the chest
@@ -2140,7 +2418,7 @@ namespace Ragebot {
     }
     inline Point WallPoint(uintptr_t pawn, const Point& p) {
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = Skeleton::HitboxPointsAt(pawn, g_tick, caps, Skeleton::kMaxBoxes);
+        int n = RageCaps(pawn, g_tick, caps, Skeleton::kMaxBoxes);
         int own = -1; float ownD = 1e9f;
         for (int i = 0; i < n; ++i) {
             if (caps[i].group != p.group) continue;
@@ -2199,7 +2477,10 @@ namespace Ragebot {
         if (candOut) *candOut = nc;
         if (!nc) { g_cur = {}; g_sticky = {}; return r; }
         Point pts[kMaxPoints];
-        int phases = g_cfg.rage_multipoint ? 2 : 1;
+        // phases: centres, surface points (multipoint); with safe points twice over: tier 0 the
+        // safe points, tier 1 the others (only reached when no safe point was visible)
+        int basePhases = g_cfg.rage_multipoint ? 2 : 1;
+        int phases = basePhases * (g_cfg.rage_safepoint ? 2 : 1);
         Cursor c = g_cur;
         if (c.phase >= phases || c.cand >= nc || c.point < 0) c = {};
 
@@ -2210,7 +2491,8 @@ namespace Ragebot {
         bool budgetOut = false;
         for (;;) {
             const Cand& cd = cands[c.cand];
-            int np = BuildPoints(cd.pawn, eye, c.phase == 1, pts, kMaxPoints, g_tick);
+            int tier = g_cfg.rage_safepoint ? c.phase / basePhases : -1;
+            int np = BuildPoints(cd.pawn, eye, (c.phase % basePhases) == 1, pts, kMaxPoints, g_tick, tier);
             int visAccept = Visibility::MaskTicks(cd.slot, cd.pawn, g_tick, kVisAcceptTicks);
             int visSkip   = Visibility::MaskTicks(cd.slot, cd.pawn, g_tick, kVisSkipTicks);
             for (int k = c.point; k < np; ++k) {
@@ -2444,6 +2726,27 @@ namespace Ragebot {
         return false;
     }
 
+    // The resolver's part of a press (ShotInfo res / resYaw / resEpoch / safe / baim) and its counters.
+    inline void ResPress(ShotInfo& in, const Result& r) {
+        int slot = ResSlotOf(r.pawn);
+        in.res = ResIdx(slot);
+        in.resYaw = ModelYaw(slot);
+        in.resEpoch = slot ? g_res[slot].epoch : -1;
+        in.baim = slot && g_res[slot].baimTick == g_tick ? g_res[slot].baimBits : 0;
+        in.safe = -1;
+        if (g_cfg.rage_safepoint) {
+            static SafeCtx s_ctx;   // game thread only
+            s_ctx.Init(r.pawn, g_tick);
+            in.safe = s_ctx.Check(r.point, r.hitbox) ? 1 : 0;
+            ++(in.safe ? g_resCount.safeP : g_resCount.unsafeP);
+        }
+        if (in.res != HypSeen) ++g_resCount.altPresses;
+        if (in.baim) {
+            ++g_resCount.baimP;
+            for (int k = 0; k < 4; ++k) if (in.baim & (1 << k)) ++g_resCount.baim[k];
+        }
+    }
+
     // ---- decision cost (tests and the profile line) ----
     // QPC time of each tick's decision (the new-tick branch), summed since the tests' reset.
     inline int64_t       g_decQpc = 0, g_decMaxQpc = 0;
@@ -2464,6 +2767,7 @@ namespace Ragebot {
         UserCmd::Cmd& cmd = ctx.cmd;
         SelfTpTrack(ctx);   // the local player teleported: wait for the movement to settle
         TpTrack(ctx.tick);  // a target teleported / appeared: per-target hold
+        ResTrack(ctx.tick); // resolver memory: forget dead / teleported / replaced enemies
         if (!g_cfg.rage_enabled || !ctx.active || AntiAim::g_stop || !cmd.Ok()) return ReleaseAndReset(ctx);
         uintptr_t local = ctx.pawn;
         if (!local || !ctx.alive) return ReleaseAndReset(ctx);
@@ -2501,6 +2805,10 @@ namespace Ragebot {
                 // autowall + minimum damage this tick (off, broken or weapon unreadable: visible-only)
                 g_awTick = g_cfg.rage_autowall && Autowall::Ok() && Autowall::Begin(local, weapon);
                 FloorBegin(local, weapon, def);
+                // body aim's inputs (BaimBits): open-air damage needs the weapon read (Autowall::Begin;
+                // already done when autowall is on: no second Begin, it resets the autowall cone)
+                g_decLocal = local; g_decWeapon = weapon; g_decEye = eye;
+                g_baimDmgOk = g_awTick || (g_cfg.rage_baim_lethal && Autowall::Ok() && Autowall::Begin(local, weapon));
                 // a tick the weapon can fire with one candidate gets a bigger budget: the shot
                 // is now or never for this tick, and there's nobody else to spend it on
                 bool readyNow = g_cfg.rage_autofire && CanFire(ctx.controller, weapon);
@@ -2627,6 +2935,7 @@ namespace Ragebot {
                                            m_iClip1 ? Read<int32_t>(weapon + m_iClip1) : -1,
                                            m_bInReload ? (int)Read<bool>(weapon + m_bInReload) : -1,
                                            g_engageTick };
+                                ResPress(g_shot, r);
                                 InterlockedIncrement(&g_shotSeq);
                             } else {
                                 InterlockedIncrement(&g_hcHeld);

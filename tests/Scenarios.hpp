@@ -1681,6 +1681,8 @@ namespace Tests {
         { { "hc30",       "weapon_ak47",  7,  800.f, 0,  0.1f, 30.f }, KHc,       30.f, 0.f, 1500, 0 },
         { { "hc60",       "weapon_ak47",  7,  800.f, 0,  0.1f, 60.f }, KHc,       60.f, 0.f, 1500, 0 },
         { { "hc90",       "weapon_ak47",  7,  800.f, 0,  0.1f, 90.f }, KHc,       90.f, 0.f, 1500, 0 },
+        // b = hitboxes: head + chest + stomach + pelvis, body aim (d) "head hit chance too low" on (T67)
+        { { "hc90_body",  "weapon_ak47",  7,  800.f, 0,  0.1f, 90.f }, KHc,       90.f, 29.f, 1500, 0 },
         { { "box_head",   "weapon_ak47",  7,  800.f, 8,  0.1f, 0.f  }, KHitbox,   0x01, 0.f, 3000, 1 },
         { { "box_body",   "weapon_ak47",  7,  800.f, 8,  0.1f, 0.f  }, KHitbox,   0x1C, 0.f, 3000, 1 },
         { { "rcs_on",     "weapon_ak47",  7,  800.f, 10, 0.1f, 0.f  }, KRcs,      1.f,  0.f, 3000, 1 },
@@ -1703,6 +1705,7 @@ namespace Tests {
     struct SetRes {
         int ticks, found, surface, boxOut, mismatch, presses, fired, hits, headHits, bodyHits, killed, misses, recoil;
         int hcBelow, hcMin, scopes, scopedTicks, alt, trans, hpLine, hpSide; bool skipped; char note[96];
+        int excused, bodyPresses, baimHc;   // target cases: ticks off the rule with a head point dropped (B5); presses on the body / with body aim (d)
     };
     struct SetState {
         std::vector<SetRes> res;
@@ -1714,6 +1717,7 @@ namespace Tests {
         // target cases: the bot on the line (lowest enemy slot, step "place") and the side bot
         int sideSlot = 0; Vector3 sidePos{}; ULONGLONG sideAdd = 0, sidePlace = 0, sideStill = 0;
         bool freshTried = false;            // this case already sent the bot to a new life (bot_kill)
+        long grpPrev = 0;                   // Ragebot::g_groupRejects at the last tick of the window
     };
 
     inline const char* kSetBoxNames(int mask) { return mask == 1 ? "head" : mask == 0x1C ? "chest+stomach+pelvis" : "?"; }
@@ -1923,12 +1927,14 @@ namespace Tests {
                     case KCover:    g_cfg.rage_multipoint = c.a != 0.f; g_cfg.rage_head_scale = c.b; break;
                     case KScope:    g_cfg.rage_autoscope = c.a != 0.f; break;
                     case KTarget:   g_cfg.rage_target = (int)c.a; g_cfg.rage_autofire = c.b != 0.f; break;
+                    case KHc:       g_cfg.rage_baim_hc = c.b != 0.f; if (c.b != 0.f) g_cfg.rage_hitboxes = (int)c.b; break;
                     default: break;
                 }
                 ShotLog::g_tag = (int)st->ci;
                 st->logStart = ShotLog::g_count;
                 ss->shots0 = Ragebot::g_shots; ss->scopes0 = Ragebot::g_scopes;
                 ss->winMs = GetTickCount64(); ss->done = false;
+                ss->grpPrev = Ragebot::g_groupRejects;
                 g_cfg.rage_enabled = true;
                 ss->phase = 4;
                 return Wait;
@@ -1937,6 +1943,9 @@ namespace Tests {
                 // this tick's decision (the ragebot ran before the step)
                 if (!ss->done) {
                 ++x.ticks;
+                // this tick's decision dropped a head / neck point (its line meets another group first, B5)
+                bool grpRejected = Ragebot::g_groupRejects != ss->grpPrev;
+                ss->grpPrev = Ragebot::g_groupRejects;
                 if (r.ParamI("trace", 0) && r.ctx && r.ctx->weapon) {
                     // per tick: the scope / fire state (diagnostic: the SSG's first press after scoping)
                     uintptr_t w = r.ctx->weapon;
@@ -1976,7 +1985,10 @@ namespace Tests {
                             if (sc < best) best = sc;
                             if (i == Ragebot::g_target) chosen = sc;
                         }
-                        if ((int)c.a != 3 && chosen > best + 1e-3f) ++x.mismatch;
+                        // Off the rule on a tick whose decision dropped a head point (head only + no clean head
+                        // line = no shot at that bot, B5 / T64): the rule picks among the bots it can shoot,
+                        // so taking the other one is right (T67: the 6 ticks tgt_fov failed with). Counted apart.
+                        if ((int)c.a != 3 && chosen > best + 1e-3f) { if (grpRejected) ++x.excused; else ++x.mismatch; }
                     }
                 }
                 if (r.ctx && Ragebot::m_bIsScoped && Read<bool>(r.local + Ragebot::m_bIsScoped)) ++x.scopedTicks;
@@ -2013,6 +2025,8 @@ namespace Tests {
                               s.dmg >= 3 ? " head" : "     ", s.latency, s.in.when);
                     if (s.in.hc >= 0 && s.in.hc < x.hcMin) x.hcMin = s.in.hc;
                     if (c.rc.hc > 0.f && s.in.hc < (int)c.rc.hc) ++x.hcBelow;
+                    if (s.in.hitbox != Ragebot::HbHead && s.in.hitbox != Ragebot::HbNeck) ++x.bodyPresses;
+                    if (s.in.baim & Ragebot::BaimHc) ++x.baimHc;
                     if (lastSlot) { ++x.trans; if (s.in.slot != lastSlot) ++x.alt; }
                     lastSlot = s.in.slot;
                     if (s.state == ShotLog::NoFire || s.state == ShotLog::Pending) continue;
@@ -2076,6 +2090,14 @@ namespace Tests {
                 case KHc:
                     if (c.a > 0.f)
                         r.AddCheck(x.hcBelow == 0, "%s: every press has the ragebot's hit chance >= %.0f (%d under, lowest %d)", n, c.a, x.hcBelow, x.hcMin);
+                    if (c.b != 0.f) {
+                        // head + body selected: the head can't make hc 90 (head-first rays only), the body can:
+                        // body aim (d) leaves the head out and the shots go to the body
+                        r.AddCheck(x.presses >= 1 && x.bodyPresses == x.presses && x.baimHc >= 1,
+                                   "%s: head + body, hc %.0f: %d presses (>= 1), %d on the body (all), %d with body aim \"hit chance\" (>= 1)",
+                                   n, c.a, x.presses, x.bodyPresses, x.baimHc);
+                        r.AddCheck(x.hits * 2 >= x.fired, "%s: hits %d/%d (>= half)", n, x.hits, x.fired);
+                    }
                     break;
                 case KHitbox: {
                     bool head = (int)c.a == 1;
@@ -2115,15 +2137,20 @@ namespace Tests {
                     r.AddCheck(x.found * 2 >= x.ticks, "%s: a target on %d/%d ticks (>= half)", n, x.found, x.ticks);
                     if ((int)c.a == 2) r.AddCheck(x.hpLine != x.hpSide, "%s: the two bots' health differs (%d / %d: the rule is tested)", n, x.hpLine, x.hpSide);
                     if ((int)c.a == 3) r.AddCheck(x.trans >= 4 && x.alt == x.trans, "%s: consecutive shots alternate between the bots (%d/%d)", n, x.alt, x.trans);
-                    else r.AddCheck(x.mismatch == 0, "%s: the chosen target follows the rule on every tick (%d not)", n, x.mismatch);
+                    else r.AddCheck(x.mismatch == 0, "%s: the chosen target follows the rule on every tick (%d not; %d more on ticks whose head point was dropped, B5)", n, x.mismatch, x.excused);
                     break;
                 }
             }
             // hit chance: higher = fewer presses, all of them more accurate
             const SetRes *h0 = find("hc0"), *h30 = find("hc30"), *h60 = find("hc60"), *h90 = find("hc90");
             if (h0 && h30 && h60 && h90) {
-                r.AddCheck(h90->presses >= 1 && h90->presses + 3 <= h0->presses,
-                           "hit chance: hc 90 presses less in 1.5 s than hc 0 (0/30/60/90: %d %d %d %d; 90 >= 1 and <= 0's - 3)",
+                // T67: hc 90 may press 0 times. These cases are head only; since B5 / T64 a head point's
+                // hit chance counts only the rays that meet the head first, and the AK's head at 800
+                // units never reaches 90 % that way (it used to, with body rays counted as hits). Holding
+                // fire is right with only the head selected (body aim may not pick a hitbox the player
+                // left off); a press at hc 90 is hc90_body's check (head + body, body aim "hit chance").
+                r.AddCheck(h90->presses + 3 <= h0->presses,
+                           "hit chance: hc 90 presses less in 1.5 s than hc 0 (0/30/60/90: %d %d %d %d; 90 <= 0's - 3, 0 allowed: head only)",
                            h0->presses, h30->presses, h60->presses, h90->presses);
                 r.AddCheck(h90->hits * 2 >= h90->fired, "hit chance: hc 90 hits %d/%d (>= half)", h90->hits, h90->fired);
                 float r0 = h0->fired ? 100.f * h0->hits / h0->fired : 0.f, r90 = h90->fired ? 100.f * h90->hits / h90->fired : 0.f;

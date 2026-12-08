@@ -67,6 +67,7 @@ namespace Tests { namespace Script {
         float botSpMax = 0.f;
         // its eye pitch and yaw off the bot -> us line (0 facing us, 180 its back to us), per tick
         long groupRej0 = 0;                 // Ragebot::g_groupRejects at the case start
+        Ragebot::ResCount res0{};           // resolver counters at the case start / mark (res_* metrics)
         long ologShots0 = 0, ologHits0 = 0, ologMiss0 = 0, ologNoFire0 = 0, ologUnk0 = 0;   // OnlineLog counters at the case start
         int botAngN = 0; float botPitchMin = 1e9f, botPitchMax = -1e9f, botYawRelMin = 1e9f, botYawRelMax = -1e9f;
         uintptr_t botPawn = 0;
@@ -771,6 +772,32 @@ namespace Tests { namespace Script {
             else hit = false;
             if (hit) return true;
         }
+        // resolver v1 (features/Ragebot.hpp; tests/scripts/rage_resolver.txt): counters since the case
+        // start / mark, and the first enemy bot's memory now: their own chain (C1061)
+        {
+            bool hit = true;
+            const Ragebot::ResCount& g = Ragebot::g_resCount; const Ragebot::ResCount& b = c.res0;
+            int rs = 0; uintptr_t rp = 0;
+            if (m == "res_idx" || m == "res_last_hit_idx" || m == "res_head_misses") rs = r.local ? EnemySlot(r.local, rp) : 0;
+            if (m == "res_switches") v = g.switches - b.switches;
+            else if (m == "res_resolver_misses") v = g.resMisses - b.resMisses;
+            else if (m == "res_hits") v = g.hits - b.hits;
+            else if (m == "res_misses") v = g.misses - b.misses;
+            else if (m == "res_alt_presses") v = g.altPresses - b.altPresses;
+            else if (m == "res_alt_hits") v = g.altHits - b.altHits;
+            else if (m == "res_safe_presses") v = g.safeP - b.safeP;
+            else if (m == "res_unsafe_presses") v = g.unsafeP - b.unsafeP;
+            else if (m == "res_baim_presses") v = g.baimP - b.baimP;
+            else if (m == "res_baim_lethal") v = g.baim[0] - b.baim[0];
+            else if (m == "res_baim_misses") v = g.baim[1] - b.baim[1];
+            else if (m == "res_baim_pose") v = g.baim[2] - b.baim[2];
+            else if (m == "res_baim_hc") v = g.baim[3] - b.baim[3];
+            else if (m == "res_idx") v = rs && Ragebot::g_res[rs].pawn == rp ? Ragebot::g_res[rs].idx : kNoSamples;
+            else if (m == "res_last_hit_idx") v = rs && Ragebot::g_res[rs].pawn == rp ? Ragebot::g_res[rs].hitIdx : kNoSamples;
+            else if (m == "res_head_misses") v = rs && Ragebot::g_res[rs].pawn == rp ? Ragebot::g_res[rs].headMisses : kNoSamples;
+            else hit = false;
+            if (hit) return true;
+        }
         // anti-aim target metrics: their own chain too (C1061)
         {
             bool hit = true;
@@ -1293,7 +1320,7 @@ namespace Tests { namespace Script {
         S.cur.idx = idx;
         S.cur.logStart = ShotLog::g_count;
         S.cur.tpHeld0 = Ragebot::g_tpHeld; S.cur.seedHeld0 = Ragebot::g_seedHeld;
-        S.cur.groupRej0 = Ragebot::g_groupRejects;
+        S.cur.groupRej0 = Ragebot::g_groupRejects; S.cur.res0 = Ragebot::g_resCount;
         S.cur.ologShots0 = OnlineLog::g_shots; S.cur.ologHits0 = OnlineLog::g_hits; S.cur.ologMiss0 = OnlineLog::g_misses;
         S.cur.ologNoFire0 = OnlineLog::g_nofire; S.cur.ologUnk0 = OnlineLog::g_unknown;
         S.foundTick = -1; S.needAfter = false;
@@ -2716,6 +2743,7 @@ namespace Tests { namespace Script {
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);
+            c.res0 = Ragebot::g_resCount;
             c.marked = true;
             return Next;
         }

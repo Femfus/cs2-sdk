@@ -119,6 +119,15 @@ struct Config {
     bool  rage_slowwalk     = false;  // with a target: keep under 0.30 x max speed while moving, to shoot without stopping
     bool  rage_seedhc       = false;  // hit chance from the shot's exact spread seed (engine/Seed.hpp) instead of 128 samples
     int   rage_seedwait     = 0;      // with rage_seedhc: wait up to this many ticks (0-2) for a tick whose seed hits
+    // resolver v1 (Ragebot "resolver" section, T67)
+    bool  rage_resolver     = true;   // per-enemy miss memory: after rage_res_misses "resolver" misses, try the next yaw guess
+    int   rage_res_misses   = 1;      // resolver misses (OnlineLog's outcome) under one guess before the next, 1-5
+    float rage_res_side     = 58.f;   // the side guesses: the model turned +/- this many degrees (15-120), then 180
+    bool  rage_safepoint    = false;  // aim first at points inside their capsule under every active guess (fallback: any point)
+    bool  rage_baim_lethal  = true;   // body only when a body hit kills (open-air damage >= health)
+    int   rage_baim_misses  = 2;      // body only after this many head / neck misses on the enemy (0 = off, 1-10)
+    bool  rage_baim_pose    = true;   // body only vs pitch down + backward (head hidden / unreliable there)
+    bool  rage_baim_hc      = true;   // body only when the head can't reach the hit chance even standing still but the body can
 
     // ---- Online log (features/OnlineLog.hpp) ----
     bool  online_log        = true;   // [olog] lines in log.txt: every ragebot shot + outcome, summaries, camera under anti-aim, bhop

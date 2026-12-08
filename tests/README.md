@@ -223,6 +223,13 @@ a few reads per tick (game thread, through the non-blocking log):
   a capsule, weapon spread, sampled hit chance), `resolver` (centre line on a capsule and no spread,
   or the exact seed said hit: the server's hitboxes were elsewhere), `unknown`.
 - Choke is not read (n/a); `sv_maxunlag` only when client.dll registers it.
+- Resolver (T67, end of the shot line): `res as-seen` / `res side +58` / `res side -58` / `res opposite`
+  (the yaw guess the enemy's hitboxes were placed with; `(dbg model +N)` in tests), `safe` / `unsafe`
+  (safe points on), `baim lethal+misses+pose+hc` (why the head was left out). The `first` group and
+  the miss reasons use the capsules of that guess. Every outcome goes to the resolver's miss memory
+  (`Ragebot::ResOutcome`); a guess change is its own line: `[olog] res: slot 3 as-seen -> side +58
+  after 1 resolver miss(es)`. A head shot that hit but, by its damage, on the body (centre line on the
+  head, exact seed or no spread) adds `| aimed at the head: a resolver miss for the miss memory`.
 
 Checked by `scripts/shotlog.txt`: `olog_shots` / `olog_hits` / `olog_misses` / `olog_nofire` /
 `olog_unknown` (this case's lines), `olog_headers`, `olog_on`, and `olog_shot_err` /
@@ -432,14 +439,15 @@ attack and the shot would not fire). Every case checks that every aim point is i
 
 | Cases | Setting | Checks |
 |---|---|---|
-| `hc0` / `hc30` / `hc60` / `hc90` | `rage_hitchance`, AK at 800, 1.5 s each | every press has the ragebot's hit chance >= the setting; hc 90 presses >= 1 and >= 3 fewer than hc 0; hc 90 hits >= half |
+| `hc0` / `hc30` / `hc60` / `hc90` | `rage_hitchance`, AK at 800, 1.5 s each | every press has the ragebot's hit chance >= the setting; hc 90 presses >= 3 fewer than hc 0 (0 allowed, T67: head only, and since B5 / T64 only head-first rays count for a head point: the AK's head at 800 never reaches 90 %, holding fire is right); hc 90 hits >= half |
+| `hc90_body` | hc 90 with head + chest + stomach + pelvis, body aim "hit chance" on (T67) | presses >= 1, all on the body, >= 1 with the body-aim reason `hc`; hits >= half |
 | `box_head` / `box_body` | `rage_hitboxes` 0x01 / 0x1C, nospread, 8 presses | every hit in that group (health drop >= 5 = head); hits >= fired - 2 |
 | `rcs_on` / `rcs_off` | `rage_rcs`, AK spray at 800, nospread, 10 presses | on >= 7 hits, off <= 5 with >= half of its misses `recoil`, on >= off + 3 |
 | `fov10` / `fov60` | `rage_fov`, the view turned 30 deg off the bot | 10: no target, no press; 60: a target on >= half the ticks |
 | `nofire` | `rage_autofire` off | a target on >= half the ticks, 0 presses |
 | `mp_off` / `mp_on_s20` / `mp_on_s90` | `rage_multipoint`, `rage_head_scale` | the player is moved where the bot's head centre is behind cover and only the scale-90 edge points are visible (traced search, one forward row per tick); off and scale 20: no target, no press; scale 90: a target on >= half the ticks, every one a surface point, presses > 0. If no such position is found the three are reported "not checked" |
 | `scope_off` / `scope_on` | `rage_autoscope`, SSG 08 at 1500, hc 60 | off: no scope press, never scoped; on: scoped, then >= 1 shot fired |
-| `tgt_fov` / `tgt_dist` / `tgt_health` / `tgt_cycle` | `rage_target` 0-3, a second bot 400 units out, 48 to the side | 0-2: on every tick the chosen bot is the rule's best (crosshair angle / distance / health; ties either); `tgt_fov` fires 6 shots at the line bot so the health mode has a difference to follow (checked); 3: consecutive shots alternate between the bots |
+| `tgt_fov` / `tgt_dist` / `tgt_health` / `tgt_cycle` | `rage_target` 0-3, a second bot 400 units out, 48 to the side | 0-2: on every tick the chosen bot is the rule's best (crosshair angle / distance / health; ties either), except ticks whose decision dropped a head point (its line meets another group first, B5: head only, so that bot can't be shot then; counted apart, T67: tgt_fov had 6 such ticks); `tgt_fov` fires 6 shots at the line bot so the health mode has a difference to follow (checked); 3: consecutive shots alternate between the bots |
 
 Auto-stop (`rage_autostop` 0 / 1 / 2) is `rage_move`'s. Floors (nospread rates measured 98-100 %, rcs off ~10 %,
 hc 90 ~90 %): P(a false fail) under 0.2 % per check. Measured 2026-12-04 (3 runs): hc 0/30/60/90 presses 13 / 16 / 14 / 6,
@@ -626,7 +634,14 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
   key-step counts when they did not walk), `dbg.no_alloc 0|1` (never make new step objects:
   with `dbg.no_spares` the shortage as it was before the allocator), `dbg.rage_anygroup 0|1`
   (the ragebot's old rule: a head point / head spread ray counts when it meets any capsule first,
-  T53). Back to the defaults when the run ends.
+  T53), `dbg.rage_model_yaw_offset <deg>` (-180..180, T67: every enemy's model in the ragebot and
+  its online log turned by this yaw around its origin, the client's copy only: the resolver's as-seen
+  guess is wrong by it and the right guess is the one that turns it back). Back to the defaults when
+  the run ends.
+- Resolver v1 (T67) is off in every run unless the script / request turns it on: a run starts with
+  `rage_resolver 0`, `rage_safepoint 0`, `rage_baim_lethal / _pose / _hc 0`, `rage_baim_misses 0`
+  (`Tests::Start`), so a rare resolver miss or a body-aim condition does not move the aim of the
+  older ragebot tests. `rage_resolver.txt` and `rage_settings` `hc90_body` set them themselves.
 - `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
   at once, with or without a run. Without a run it changes the player's own config (it
   stays, but no run reads it: the next run starts from the defaults, so set a run's settings
@@ -971,6 +986,7 @@ thin = yaw -90.7, 8 units at 1,056; thick = yaw -94.7, 131 units at 937).
 | `rage_targets.txt` | standing / crouching / walking bot (bots can't jump from the console) | |
 | `rage_aa_target.txt` | the ragebot vs anti-aim poses (T53), head only, multipoint off / on, 800 / 1500: (a) facing us pitch 0, (b) backward + pitch down, (c) backward, (d) facing us pitch down, (e) jitter around backward + down. Pose: the bot mimics us with our anti-aim on, then `mimic off` and our anti-aim off before any shot (a mimicking bot faces us on our press ticks); each case checks the pose at the presses (`press_pitch_*`, `press_yaw_rel_*`). Per case an AA line: head / body hits, `body_first` (by group), `aw_body_first`, `group_rejects`. Params `wpn` (deagle / ssg08), `ns` (1 nospread, 0 spread + hit chance `hc`), `shots`; `cfg.dbg.rage_anygroup=1` runs the old rule | not yet measured (see below) |
 | `rage_aa_neck.txt` | the ragebot's neck points (T64), SSG 08 scoped, 800 / 1500: control (neck only, facing us: the neck line meets the head first, kept as a head shot), backward + pitch down with neck only (hold fire) and head + neck, multipoint off / on. Per case the AA line with `neck_presses` and `body_first` (must be 0). Params `wpn`, `ns`, `hc`, `half`, `wait`; `cfg.dbg.rage_anygroup=1` runs the old rule | see below |
+| `rage_resolver.txt` | resolver v1 (T67), SSG 08 nospread + exact seed at 800, the bot posed facing us + pitch down (mimic + freeze, as `rage_aa_target.txt`): `mem` (dbg model -90, side guesses 90, 1 miss a guess: switches, ends on guess 1 = +90 with head hits), `mem_off` (memory off: no head hit), `mem_ctl` (dbg 0: no switch, head hits); `safe` / `safe_off` (dbg -58, head + body, multipoint: every press safe, no head press, misses <= 1 / informational); body aim `baim_lethal` (bot at 1 health), `baim_miss` (dbg -90, after 2 head misses), `baim_pose` (backward + pitch down), `baim_hc` (AK, hit chance 90, spread on): the reason's counter >= 1 and no head press. Params `half`, `wait`, `dist` | not yet run |
 | `rage_neck_dmg.txt` | neck damage (T64): damage scales 1, nospread, 800 u, the bot facing us with its pitch up (the neck line meets the neck first), SSG 08 / AK-47, no armor / kevlar + helmet, neck vs chest vs head, each shot at full health. `drop_<group>_n/_min/_max/_kill` (health drop per hit by the group the line met first), `aw_err_max` (the neck prediction). Measured 2026-12-08: neck = chest (SSG 85/85, armored 72-73; AK 34-35, armored 27), the head kills; the engine's trace reports a neck hit as group 2 (chest) | all pass |
 | `strafe.txt` | auto-strafe, knife, bhop + W from standing, 3 s per case: off (no gain), Directional (every air tick gains, d(v^2) >= 400 a tick, heading within 5 deg of the view, 1 segment, <= 11 steps, no grounded tick per landing, step check passes, model error <= 2 u/s), Subtick 8 (no fewer than 8 segments on a tick the step pool did not cap, >= 1.5 on average, >= 480 a tick), Directional with anti-aim Backward +22.5 (same gain), turn W -> A (heading within 8 deg) | |
 | `chams.txt` | chams: hook verified and materials made; an enemy bot in front drawn with our material (no team / XQZ draws); a team mate in view not drawn with `chams_team` 0, drawn with 1; flat / shaded / glow each draw; the bot behind the thin wall (`bot_visible` 0) drawn by the XQZ pass; still drawn after `bot_kill` + respawn; nothing drawn when off | ~30 entries a frame per bot (9,400-9,600 in 1 s), the same through the wall |
@@ -1022,6 +1038,36 @@ neck line meeting the head first is kept (a head shot; the neck capsule is nearl
 head and the chest), and a spread ray of a neck point also counts when it meets the head or a hitbox
 that is on first (`LineGroupOk` / `FirstOk`). `dbg.rage_anygroup 1` (test switch) restores the old
 rule (any capsule) for a baseline in the same build.
+
+### Resolver v1 (T67, `features/Ragebot.hpp` "resolver v1", Rage tab "Resolver")
+
+The user's HvH log (47 SSG shots): 23 of 29 misses `resolver` (the exact seed said hit, the server
+said miss), mostly vs pitch down + backward (8 hits of 27 shots). Options (saved in profiles):
+
+| Key | Default | Menu | What it does |
+|---|---|---|---|
+| `rage_resolver` | on | Miss memory | Per enemy slot: after `rage_res_misses` resolver misses under the current yaw guess the next one places its hitboxes: as seen -> +side -> -side -> opposite (180) -> as seen. The guess of the last hit stays. Forgotten on death, a teleport (round start, respawn, `setpos`) and a new pawn in the slot; dormancy keeps it. Outcomes come from the online log (`online_log` must be on) |
+| `rage_res_misses` | 1 (1-5) | Misses per guess | resolver misses before the next guess |
+| `rage_res_side` | 58 (15-120) | Side guess | the side guesses' turn, degrees |
+| `rage_safepoint` | off | Safe points | the scan takes the points that stay inside their hitbox under every active guess (as seen and the current one; with none yet, both side guesses) first, for every candidate; the others only when no safe point is visible |
+| `rage_baim_lethal` | on | Lethal | body only when a body hit kills (open-air damage >= health) |
+| `rage_baim_misses` | 2 (0 off, 1-10) | After head misses | body only after this many head / neck misses on the enemy (a head hit, or a reset, ends it) |
+| `rage_baim_pose` | on | Down + backward | body only vs an enemy looking down (pitch > 45) and away (yaw > 135 off the line to us) |
+| `rage_baim_hc` | on | Head hit chance too low | body only when the head (head-first rays) can't reach the hit chance even standing still and the body can (every 4 ticks) |
+
+Body aim leaves the head and neck out for that enemy, and only when a body hitbox (chest / stomach /
+pelvis) is selected too: the selected hitboxes are respected. Where the guess is applied: `RageCaps`
+turns the enemy's capsules around the vertical axis through its origin before anything is built from
+them (`BuildPoints`, `GroupOk`, `HitChanceWith`, `SeedHits`, `HcPossible`, `WallPoint`, the online
+log's shot checks). A turned model's points are traced (no visibility reuse); a wall shot needs the
+engine's own trace to meet the client model, so under a turned guess it only lands where they overlap.
+
+Metrics (since the case start / `mark`): `res_switches`, `res_resolver_misses`, `res_hits` /
+`res_misses` (outcomes the memory got), `res_alt_presses` / `res_alt_hits` (under a guess other than
+as seen), `res_safe_presses` / `res_unsafe_presses` (safe points on), `res_baim_presses`,
+`res_baim_lethal` / `_misses` / `_pose` / `_hc` (presses with that reason); the first enemy bot's
+memory now: `res_idx` (0 as seen, 1 +side, 2 -side, 3 opposite), `res_last_hit_idx` (-1 none),
+`res_head_misses`.
 
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument

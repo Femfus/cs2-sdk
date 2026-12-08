@@ -203,6 +203,35 @@ namespace Menu {
         ImGui::Checkbox("Team check##rage", &g_cfg.rage_team_check);
         ImGui::EndDisabled();
 
+        ImGui::Spacing();
+        SectionLabel("Resolver");
+        ImGui::BeginDisabled(!g_cfg.rage_enabled);
+        ImGui::Checkbox("Miss memory", &g_cfg.rage_resolver);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Per enemy: after resolver misses (the shot should have hit, the server said no), aim at its model\n"
+                              "turned to the next guess: as seen, +side, -side, opposite. Keeps the guess that hit. Needs the online log.");
+        ImGui::BeginDisabled(!g_cfg.rage_resolver);
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderInt("Misses per guess", &g_cfg.rage_res_misses, 1, 5, "%d", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderFloat("Side guess", &g_cfg.rage_res_side, 15.f, 120.f, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndDisabled();
+        ImGui::Checkbox("Safe points", &g_cfg.rage_safepoint);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Aims first at points that stay inside the hitbox under every active guess. Any point when none is visible.");
+        ImGui::TextDisabled("Body aim when");
+        ImGui::Checkbox("Lethal", &g_cfg.rage_baim_lethal);
+        ImGui::SameLine(0.f, 16.f);
+        ImGui::Checkbox("Down + backward", &g_cfg.rage_baim_pose);
+        ImGui::Checkbox("Head hit chance too low", &g_cfg.rage_baim_hc);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The head can't reach the hit chance even standing still, the body can.");
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderInt("After head misses", &g_cfg.rage_baim_misses, 0, 10, g_cfg.rage_baim_misses ? "%d" : "off", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Only the selected body hitboxes (chest, stomach, pelvis); nothing changes without one.");
+        ImGui::EndDisabled();
+
         NextColumn(cols);
         ImGui::BeginDisabled(!g_cfg.rage_enabled);
         SectionLabel("Hitboxes");

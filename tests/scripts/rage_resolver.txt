@@ -1,0 +1,267 @@
+# Resolver v1 (T67, features/Ragebot.hpp "resolver v1"): miss memory, safe points, body aim.
+# A known wrong model: dbg.rage_model_yaw_offset turns the client's copy of every enemy (in the
+# ragebot and its online log only) around its origin, so the as-seen guess is wrong by that yaw
+# and the right guess is the one that turns it back. Shots aimed at the wrong model miss on the
+# server (or land on the body: a head shot hit on the body counts as a resolver miss too), and
+# the online log feeds each outcome to the miss memory (Ragebot::ResOutcome).
+# The pose: as rage_aa_target.txt (the bot copies our anti-aim through bot_mimic, then
+# bot_freeze 1 holds it). "facing us, pitch down" puts the head ~8-10 units in front of the bot's
+# axis, so a 90 deg turn moves it clear of the real head.
+# Cases:
+#   mem     dbg model -90, side guesses 90, 1 miss per guess: as seen (wrong) misses, the next
+#           guess (+90 = the client model) hits and stays: res_last_hit_idx 1 (HypPlus), the head
+#           hit from then on.
+#   mem_off the same with the miss memory off: the head is never hit.
+#   mem_ctl dbg model 0, memory on: nothing to fix, no switch, head hits.
+#   safe / safe_off  dbg model -58, side 58, head + chest + stomach + pelvis, multipoint, memory
+#           off: safe points (inside the hitbox under as seen and both side guesses: the real model
+#           is one of them) take the body centres: every press safe and they hit; without safe
+#           points the wrong head is aimed first (fewer hits, informational).
+#   baim_lethal  bot at 1 health, head + body: body aim "lethal", no head press.
+#   baim_miss    dbg model -90, memory off, body aim after 2 head misses: the head misses twice,
+#           then the body.
+#   baim_pose    backward + pitch down, head + body: body aim "pose", no head press.
+#   baim_hc      AK at 800, hit chance 90, spread on: the head can't make 90 % standing still, the
+#           body can: body aim "hc", no head press (rage_settings hc90_body is the same check).
+# Params: half (shots per half, 2 halves a case), wait (timeout of a half, s), dist.
+# Run:  python tests/run.py scripts/rage_resolver.txt [half=4] --timeout=900
+param half 4
+param wait 20
+param dist 800
+spot nuke
+setup
+cmd weapon_accuracy_nospread 1
+cleanup weapon_accuracy_nospread 0; bot_freeze 0
+bots 1
+weapon ssg08
+set online_log 1
+set rage_hitchance 60
+set rage_seedhc 1
+set rage_resolver 0
+set rage_safepoint 0
+set rage_baim_lethal 0
+set rage_baim_pose 0
+set rage_baim_hc 0
+set rage_baim_misses 0
+
+# ---- miss memory ----
+case mem miss memory: model turned -90, guesses +/-90, 1 miss a guess (facing us, pitch down)
+set rage_hitboxes 1
+set rage_multipoint 1
+set rage_resolver 1
+set rage_res_misses 1
+set rage_res_side 90
+set dbg.rage_model_yaw_offset -90
+cmd bot_freeze 0
+place bot $dist
+cmd ent_fire player SetHealth 100
+set aa_pitch 1
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+fire $half $wait
+cmd ent_fire player SetHealth 100
+fire $half $wait
+expect bot_pitch_min >= 80
+expect bot_yaw_rel_max <= 30
+expect olog_on == 1
+expect res_switches >= 1
+expect res_idx == 1
+expect res_last_hit_idx == 1
+expect res_alt_presses >= 4
+expect res_alt_hits >= 3
+expect head >= 3
+
+case mem_off the same with the miss memory off: the turned head is never hit
+set rage_resolver 0
+cmd bot_freeze 0
+place bot $dist
+cmd ent_fire player SetHealth 100
+set aa_pitch 1
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+fire $half $wait
+cmd ent_fire player SetHealth 100
+fire $half $wait
+expect bot_pitch_min >= 80
+expect shots >= 2
+expect res_switches == 0
+expect res_alt_presses == 0
+expect head <= 1
+
+case mem_ctl control: model as it is, miss memory on: no switch, head hits
+set rage_resolver 1
+set dbg.rage_model_yaw_offset 0
+cmd bot_freeze 0
+place bot $dist
+cmd ent_fire player SetHealth 100
+set aa_pitch 1
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+fire $half $wait
+cmd ent_fire player SetHealth 100
+fire $half $wait
+expect shots >= 4
+expect res_switches == 0
+expect res_alt_presses == 0
+expect head >= 4
+
+# ---- safe points ----
+case safe safe points: model turned -58, guesses +/-58, head + body, multipoint, memory off
+set rage_resolver 0
+set rage_res_side 58
+set rage_hitboxes 29
+set rage_multipoint 1
+set rage_safepoint 1
+set dbg.rage_model_yaw_offset -58
+cmd bot_freeze 0
+place bot $dist
+cmd ent_fire player SetHealth 100
+set aa_pitch 1
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+fire $half $wait
+cmd ent_fire player SetHealth 100
+fire $half $wait
+expect shots >= 4
+expect res_unsafe_presses == 0
+expect res_safe_presses >= 4
+expect head_presses == 0
+expect misses <= 1
+
+case safe_off the same without safe points (informational: the wrong head first)
+set rage_safepoint 0
+cmd bot_freeze 0
+place bot $dist
+cmd ent_fire player SetHealth 100
+set aa_pitch 1
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+fire $half $wait
+cmd ent_fire player SetHealth 100
+fire $half $wait
+expect shots >= 1
+expect res_safe_presses == 0
+
+# ---- body aim ----
+case baim_lethal body aim "lethal": the bot at 1 health, head + body
+set dbg.rage_model_yaw_offset 0
+set rage_hitboxes 29
+set rage_multipoint 0
+set rage_baim_lethal 1
+cmd bot_freeze 0
+place bot $dist
+cmd ent_fire player SetHealth 1
+wait 0.5
+mark
+fire 1 $wait
+expect shots >= 1
+expect res_baim_lethal >= 1
+expect head_presses == 0
+set rage_baim_lethal 0
+
+case baim_miss body aim after 2 head misses: model turned -90, memory off
+set rage_hitboxes 29
+set rage_multipoint 1
+set rage_resolver 0
+set rage_baim_misses 2
+set dbg.rage_model_yaw_offset -90
+cmd bot_freeze 0
+place bot $dist
+cmd ent_fire player SetHealth 100
+set aa_pitch 1
+set aa_yaw 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+fire $half $wait
+cmd ent_fire player SetHealth 100
+fire $half $wait
+expect bot_pitch_min >= 80
+expect head_presses >= 2
+expect res_head_misses >= 2
+expect res_baim_misses >= 1
+set rage_baim_misses 0
+set dbg.rage_model_yaw_offset 0
+
+case baim_pose body aim "pose": backward + pitch down, head + body
+set rage_hitboxes 29
+set rage_multipoint 1
+set rage_baim_pose 1
+cmd bot_freeze 0
+place bot $dist
+cmd ent_fire player SetHealth 100
+set aa_pitch 1
+set aa_yaw 1
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+fire $half $wait
+expect bot_yaw_rel_min >= 150
+expect bot_pitch_min >= 80
+expect shots >= 1
+expect res_baim_pose >= 1
+expect head_presses == 0
+set rage_baim_pose 0
+
+case baim_hc body aim "hit chance": AK at 800, hit chance 90, spread on, head + body
+cmd weapon_accuracy_nospread 0
+cmd bot_freeze 0
+weapon ak47
+set rage_hitboxes 29
+set rage_multipoint 0
+set rage_seedhc 0
+set rage_hitchance 90
+set rage_baim_hc 1
+place bot $dist
+cmd ent_fire player SetHealth 100
+wait 0.5
+mark
+fire $half $wait
+expect shots >= 1
+expect res_baim_hc >= 1
+expect head_presses == 0

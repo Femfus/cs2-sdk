@@ -34,7 +34,12 @@
 //            group, centre / multipoint, predicted damage, hit chance, the hit group the
 //            eye -> point line enters first on the client capsules (Ragebot::FirstCapsule),
 //            visible / autowall, the enemy's pose (pitch, yaw relative to us: facing / side /
-//            back), speed and flags, our speed, ping, tick.
+//            back), speed and flags, our speed, ping, tick, and the resolver (Ragebot "resolver
+//            v1"): "res as-seen" / "res side +58" / "res side -58" / "res opposite" (the yaw guess
+//            the hitboxes were placed with; "(dbg model +N)" in tests), "safe" / "unsafe" (with safe
+//            points on), "baim lethal+misses+pose+hc" (why the head was left out). The first-group
+//            and centre-line checks use the capsules of that guess.
+//            Every outcome below also goes to the resolver's miss memory (Ragebot::ResOutcome).
 //   shot#N -> hit <group> <dmg> / miss (<reason>) / no fire / outcome unknown
 //            Hit = the server's hit counter (CCSPlayer_BulletServices::m_totalHitsOnServer,
 //            ShotLog::HitCounter) went up: the server's verdict, paired with the newest fired
@@ -104,6 +109,7 @@ namespace OnlineLog {
         int       credit;        // tick of the hit credit
         int       resolve;       // tick it resolved as a miss
         bool      used;
+        int       res, resEpoch;  // the resolver's guess at the press and the slot's epoch (Ragebot::ResOutcome)
     };
     inline OShot g_ring[kRing] = {};
     inline int   g_nextId = 1;
@@ -239,6 +245,7 @@ namespace OnlineLog {
         s.used = true; s.id = g_nextId++; s.tick = in.tick; s.slot = in.slot >= 1 && in.slot <= 64 ? in.slot : 0;
         s.pawn = in.pawn; s.hitbox = in.hitbox; s.wall = in.wall; s.seedHc = in.seedHc;
         s.spread = in.spread; s.inacc = in.inacc;
+        s.res = in.res; s.resEpoch = in.resEpoch;
         uintptr_t pawn = in.pawn;
         // enemy pose, speed, flags
         Vector3 ea = pawn ? Read<Vector3>(pawn + EO::m_angEyeAngles) : Vector3{};
@@ -252,9 +259,10 @@ namespace OnlineLog {
         s.pitchCls = ea.x > 45.f ? PDown : (ea.x < -45.f ? PUp : PLevel);
         uint32_t fl = pawn ? Read<uint32_t>(pawn + Movement::m_fFlags) : 0;
         float tSpeed = sqrtf(s.tVel.x * s.tVel.x + s.tVel.y * s.tVel.y);
-        // the line eye -> point and the centre line (sent + punch): first capsule entered
+        // the line eye -> point and the centre line (sent + punch): first capsule entered, on the
+        // capsules the shot was aimed at (the resolver's guess of the press, Ragebot::ShotCaps)
         Skeleton::Capsule caps[Skeleton::kMaxBoxes];
-        int n = pawn ? Skeleton::HitboxPointsAt(pawn, in.tick, caps, Skeleton::kMaxBoxes) : 0;
+        int n = pawn ? Ragebot::ShotCaps(pawn, in.tick, in.resYaw, caps, Skeleton::kMaxBoxes) : 0;
         int first = -1;
         Vector3 d = in.point - in.eye;
         float len = d.Length();
@@ -297,13 +305,26 @@ namespace OnlineLog {
         }
         int ping = PingMs(ctx.controller);
         float me = Speed2D(ctx.pawn);
+        // resolver: "res as-seen" / "res side +58" / "res side -58" / "res opposite", the dbg model
+        // turn (tests), safe point, body-aim reasons
+        char res[96];
+        {
+            char hn[24];
+            Ragebot::HypName(in.res, hn, sizeof(hn));
+            int o = snprintf(res, sizeof(res), " | res %s", hn);
+            float dbg = in.resYaw - Ragebot::HypYaw(in.res);
+            if (fabsf(dbg) > 0.01f && o > 0 && o < (int)sizeof(res)) o += snprintf(res + o, sizeof(res) - o, " (dbg model %+.0f)", dbg);
+            if (in.safe >= 0 && o > 0 && o < (int)sizeof(res)) o += snprintf(res + o, sizeof(res) - o, "%s", in.safe ? " safe" : " unsafe");
+            for (int k = 0; k < 4 && o > 0 && o < (int)sizeof(res); ++k)
+                if (in.baim & (1 << k)) o += snprintf(res + o, sizeof(res) - o, "%s%s", (in.baim & ((1 << k) - 1)) ? "+" : " baim ", Ragebot::kBaimNames[k]);
+        }
         if (s.slot) {   // watch the target's health from here
             g_hpPawn[s.slot] = pawn; g_hp[s.slot] = pawn ? Read<int32_t>(pawn + EO::m_iHealth) : 0;
             g_drop[s.slot] = 0; g_pos[s.slot] = to;
         }
         InterlockedIncrement(&g_shots);
         ++g_sum.shots; ++g_sum.pShots[s.pose]; ++g_sum.cShots[s.pitchCls];
-        Log::Info("[olog] shot#%d -> %s (%d) %s | aim %s (%s) %s | first %s | dmg %s hc %s%s | %s%s | enemy pitch %.0f %s, yaw %.0f %s, %.0f u/s%s%s | me %.0f u/s ping %d | tick %d",
+        Log::Info("[olog] shot#%d -> %s (%d) %s | aim %s (%s) %s | first %s | dmg %s hc %s%s | %s%s | enemy pitch %.0f %s, yaw %.0f %s, %.0f u/s%s%s | me %.0f u/s ping %d | tick %d%s",
                   s.id, name, s.slot, wn,
                   in.hitbox >= 0 && in.hitbox < Ragebot::HbCount ? Ragebot::kHitboxNames[in.hitbox] : "?", GroupName(aimed),
                   in.index >= Ragebot::kSurface ? "multipoint" : "center",
@@ -311,7 +332,7 @@ namespace OnlineLog {
                   in.wall ? "autowall" : "visible", in.fallback ? " fallback" : "",
                   ea.x, kPitchNames[s.pitchCls], yawRel, kPoseNames[s.pose], tSpeed,
                   (fl & Movement::FL_ONGROUND) ? " ground" : " air", (fl & FL_DUCKING) ? " duck" : "",
-                  me, ping, in.tick);
+                  me, ping, in.tick, res);
     }
 
     // The hit group a health drop fits best (open-air prediction), -1 unknown.
@@ -343,8 +364,14 @@ namespace OnlineLog {
         if (late) { --g_sum.misses; InterlockedDecrement(&g_misses); }
         char dmgS[64];
         if (dmg > 0) snprintf(dmgS, sizeof(dmgS), "%d", dmg); else snprintf(dmgS, sizeof(dmgS), "%s", "(damage not seen: outcome hit, group unknown)");
-        Log::Info("[olog] shot#%d -> hit %s%s %s%s%s (%d ticks)", s.id, g >= 0 ? "~" : "", g >= 0 ? GroupName(g) : "?", dmgS,
-                  killed ? " kill" : "", late ? " (late, was logged as a miss)" : "", tick - s.tick);
+        // resolver memory: a head shot whose centre line was on the head (and the exact seed / no spread)
+        // that landed on the body (by the damage) found the head elsewhere: a resolver miss for it
+        bool wrongGroup = !killed && g >= 2 && s.hitbox == Ragebot::HbHead && s.centreHit &&
+                          (s.seedHc || s.spread + s.inacc <= 1e-4f);
+        Ragebot::ResOutcome(s.slot, s.pawn, s.resEpoch, s.res, s.hitbox, !wrongGroup, wrongGroup, true);
+        Log::Info("[olog] shot#%d -> hit %s%s %s%s%s (%d ticks)%s", s.id, g >= 0 ? "~" : "", g >= 0 ? GroupName(g) : "?", dmgS,
+                  killed ? " kill" : "", late ? " (late, was logged as a miss)" : "", tick - s.tick,
+                  wrongGroup ? " | aimed at the head: a resolver miss for the miss memory" : "");
     }
 
     inline void Miss(OShot& s, int tick) {
@@ -362,6 +389,8 @@ namespace OnlineLog {
         else                                              r = RResolver;
         InterlockedIncrement(&g_misses);
         ++g_sum.misses; ++g_sum.reason[r];
+        Ragebot::ResOutcome(s.slot, s.pawn, s.resEpoch, s.res, s.hitbox, false, r == RResolver, r != RGone);   // resolver memory
+
         Log::Info("[olog] shot#%d -> miss (%s)%s%s | enemy yaw moved %.0f deg since the press | spread+inacc %.4f", s.id, kReasonNames[r],
                   s.seedHc && r == RResolver ? " exact seed said hit" : "", s.centreHit ? "" : " centre line off the capsules",
                   std::isfinite(dyaw) ? dyaw : 0.f, s.spread + s.inacc);

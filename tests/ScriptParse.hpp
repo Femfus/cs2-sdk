@@ -128,6 +128,9 @@ namespace Tests { namespace Script {
         // online log (features/OnlineLog.hpp; tests/scripts/shotlog.txt)
         "olog_on", "olog_shots", "olog_hits", "olog_misses", "olog_nofire", "olog_unknown", "olog_headers",
         "olog_shot_err", "olog_hit_err", "olog_miss_err", "olog_nofire_err",
+        // resolver v1 (features/Ragebot.hpp; tests/scripts/rage_resolver.txt)
+        "res_switches", "res_resolver_misses", "res_hits", "res_misses", "res_alt_presses", "res_alt_hits", "res_safe_presses", "res_unsafe_presses",
+        "res_baim_presses", "res_baim_lethal", "res_baim_misses", "res_baim_pose", "res_baim_hc", "res_idx", "res_last_hit_idx", "res_head_misses",
         // auto-strafe (features/Movement.hpp Strafe; tests/scripts/strafe.txt)
         "strafe_ticks", "strafe_segs_avg", "strafe_segs_min", "steps_max", "strafe_pool_capped", "strafe_free_ticks", "strafe_segs_min_free", "strafe_uncapped_short", "strafe_pool_unused",
         "strafe_pool_min", "strafe_pool_max", "strafe_pool_avg", "strafe_pool_gap", "dv2_air_avg", "dv2_air_min", "dv2_air_n",
