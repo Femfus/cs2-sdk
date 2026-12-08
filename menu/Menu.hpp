@@ -271,7 +271,7 @@ namespace Menu {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Only your shots are aimed; your camera does not move. Smoothing is ignored.");
         ImGui::Checkbox("Visible only", &g_cfg.aimbot_vis_only);
-        if (g_cfg.aimbot_vis_only && !Trace::Ok()) {
+        if (g_cfg.aimbot_vis_only && !Trace::Available()) {
             ImGui::SameLine(); ImGui::TextDisabled("(trace unavailable: off)");
         }
         ImGui::Checkbox("Draw FOV circle", &g_cfg.aimbot_draw_fov);
@@ -321,7 +321,7 @@ namespace Menu {
         ImGui::BeginDisabled(!g_cfg.esp_vis_check);
         ImGui::ColorEdit4("Hidden", g_cfg.esp_col_hidden, ImGuiColorEditFlags_NoInputs);
         ImGui::EndDisabled();
-        if (g_cfg.esp_vis_check && !Trace::Ok())
+        if (g_cfg.esp_vis_check && !Trace::Available())
             ImGui::TextDisabled("Engine trace unavailable: visibility is off.");
         ImGui::EndDisabled();
 
@@ -593,6 +593,14 @@ namespace Menu {
         ImGui::SliderFloat("Graph length", &g_cfg.velgraph_seconds, 1.f, 4.f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
         ImGui::TextDisabled("Speed per tick, jumps (red: lost bhop), strafe state.");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        SectionLabel("Debug");
+        ImGui::Checkbox("Online log", &g_cfg.online_log);
+        ImGui::TextDisabled("log.txt: every ragebot shot + hit / miss, 30 s summaries,");
+        ImGui::TextDisabled("camera under anti-aim, bhop per 10 hops ([olog] lines).");
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();

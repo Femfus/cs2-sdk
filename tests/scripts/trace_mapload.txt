@@ -1,0 +1,41 @@
+# The engine trace survives map loads (engine/Trace.hpp gate + GameState::MapPause). HvH log of
+# 2026-12-05: OverrideView's third-person camera collision traced while dm_hvh_cross_nixware was
+# loading (signon 3, local origin NaN), faulted inside TraceShape, and tracing stayed off for the
+# rest of the injection: no visibility, no ragebot, on every later map. Now there is no trace
+# outside a map, and a fault only pauses it (next map / 10 s).
+# Third person + visibility on through two map changes; after each: in a map, trace ready, no
+# fault, and the ragebot sees a placed bot (bot_visible counts its visible hitbox points: traces).
+# Run: python tests/run.py --timeout=400 scripts/trace_mapload.txt [other=de_dust2]
+param other de_dust2
+param dist 800
+map de_nuke
+case before trace before the map changes
+set thirdperson_dist 120
+set thirdperson_enabled 1
+set esp_enabled 1
+set esp_vis_check 1
+wait 1
+expect trace_ok == 1
+expect trace_faults == 0
+case other map change to $other with third person + visibility on
+map $other
+wait 2
+expect game_state == 2
+expect trace_ok == 1
+expect trace_faults == 0
+case back map change back to de_nuke, then a bot in view
+map de_nuke
+wait 2
+expect game_state == 2
+expect trace_ok == 1
+expect trace_faults == 0
+set thirdperson_enabled 0
+spot nuke
+setup
+bots 1
+weapon ak47
+place bot $dist
+wait 1
+expect trace_ok == 1
+expect bot_visible >= 1
+expect trace_faults == 0

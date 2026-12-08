@@ -1,0 +1,147 @@
+# Classic auto-strafe (features/Movement.hpp StrafeClassic): what the strafer does on a server
+# with sv_subtick_movement_view_angles 0 (HvH community servers: the step angles the
+# directional / subtick modes steer with are ignored there, movement uses the base angles
+# only; log of 2026-12-05 dm_hvh_cross_nixware: "strafe=subtick (cvar 0)" and no strafing).
+# Knife, bhop + W, in the open arena, as tests/scripts/strafe.txt:
+#   none_cvar0:  strafe off, cvar 0: the control (hopping alone, no gain beyond friction)
+#   sub_cvar0:   strafe_mode Subtick, cvar 0: falls back to classic by itself (every strafed
+#                tick classic, the base yaw turned onto the plan's wish direction), gains every
+#                air tick on average >= $cl_dv2, and holds the stability bar of strafe.txt
+#                (tests/README.md "Movement stability"): gain+ >= 95 %, jumps kept >= 95 %,
+#                model +-2u >= 95 %, lost <= 5 %, drop <= 20 u/s, dir p95 <= 10, wish p95 <= 5,
+#                one grounded tick per hop; the turned yaw never reaches the camera
+#   dir_cvar0:   strafe_mode Directional, cvar 0: the same
+#   aa_cvar0:    Subtick + anti-aim jitter $jitter, cvar 0: the base yaw turns at most 22.5 deg
+#                off anti-aim's, the same bar
+#   sub_cvar1:   cvar back to 1: subtick again (no classic tick), gain as strafe.txt
+# The cvar goes back to 1 at the end whatever happens (Script.hpp VCmd cleanup).
+# (Before the yaw turn, keys only from a fixed yaw lost speed online: online_move.txt on
+# dm_nixware_mirage_d, dv2 -150 per air tick, speed max 197, jumps kept 43 %.)
+# Run: python tests/run.py scripts/strafe_classic.txt [secs=4 cl_dv2=300]
+param secs 4
+param skip 60t
+param cl_dv2 300
+param cl_dv2_aa 300
+param sub_dv2 400
+param jitter 40
+param arena 360
+param reach 1000
+spot nuke
+setup
+leash 0
+set aa_enabled 0
+set aa_pitch 1
+weapon knife
+arena $arena $reach
+wait 1
+case none_cvar0 strafe off, sv_subtick_movement_view_angles 0 (control)
+cmd sv_subtick_movement_view_angles 0
+wait 0.2
+arena $arena $reach
+set strafe_mode 0
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+expect subtick_view_angles == 0
+expect strafe_classic_ticks == 0
+expect speed_max <= 252
+case sub_cvar0 Subtick configured, cvar 0: classic fallback
+arena $arena $reach
+set strafe_mode 2
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect subtick_view_angles == 0
+expect strafe_ticks >= 100
+expect strafe_classic_ticks >= 100
+expect strafe_classic_turns >= 100
+expect dv2_air_avg >= $cl_dv2
+expect stab_gain_pct >= 95
+expect stab_kept_pct >= 95
+expect stab_model_pct >= 95
+expect stab_lost_pct <= 5
+expect stab_drop_max <= 20
+expect stab_dir_p95 <= 10
+expect stab_wish_p95 <= 5
+expect ground_ticks_max <= 1
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
+case dir_cvar0 Directional configured, cvar 0: classic fallback
+arena $arena $reach
+set strafe_mode 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect strafe_classic_ticks >= 100
+expect strafe_classic_turns >= 100
+expect dv2_air_avg >= $cl_dv2
+expect stab_gain_pct >= 95
+expect stab_kept_pct >= 95
+expect stab_model_pct >= 95
+expect stab_lost_pct <= 5
+expect stab_drop_max <= 20
+expect stab_dir_p95 <= 10
+expect stab_wish_p95 <= 5
+expect ground_ticks_max <= 1
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
+case aa_cvar0 Subtick + anti-aim jitter $jitter, cvar 0: classic from the sent yaw
+arena $arena $reach
+set strafe_mode 2
+set aa_yaw 2
+set aa_yaw_offset 0
+set aa_jitter $jitter
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+expect strafe_classic_ticks >= 100
+expect strafe_classic_turns >= 100
+expect dv2_air_avg >= $cl_dv2_aa
+expect stab_gain_pct >= 95
+expect stab_kept_pct >= 95
+expect stab_model_pct >= 95
+expect stab_lost_pct <= 5
+expect stab_drop_max <= 20
+expect stab_dir_p95 <= 10
+expect stab_wish_p95 <= 5
+expect ground_ticks_max <= 1
+expect aa_drawn_leaks == 0
+expect aa_drawn_real >= 1
+case sub_cvar1 cvar back to 1: subtick again
+cmd sv_subtick_movement_view_angles 1
+wait 0.2
+arena $arena $reach
+set strafe_mode 2
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set strafe_mode 0
+expect subtick_view_angles == 1
+expect strafe_classic_ticks == 0
+expect strafe_ticks >= 100
+expect dv2_air_avg >= $sub_dv2

@@ -47,7 +47,7 @@ namespace PenCrosshair {
     constexpr int kEveryTicks = 4;            // 16 runs per second at 64 tick
 
     namespace detail {
-        inline volatile bool g_broken = false;   // an exception in the chain: off for good
+        inline GameState::MapPause g_pause{ "pen", 10000, 3 };   // an exception in the chain: paused (next map / 10 s)
         inline int    g_lastRun = INT_MIN / 2;
         inline int    g_logged  = -1;            // last state logged
         inline double g_usSum = 0.0; inline long g_usN = 0; inline float g_usMax = 0.f;
@@ -104,7 +104,7 @@ namespace PenCrosshair {
     // Once per tick from hkCreateMove (game thread), after the ragebot.
     inline void Tick(const TickContext& ctx) {
         using namespace detail;
-        if (!g_cfg.pen_enabled || g_broken || !Autowall::Ok() || !ctx.alive || ctx.tick < 0 ||
+        if (!g_cfg.pen_enabled || g_pause.Paused() || !Autowall::Ok() || !ctx.alive || ctx.tick < 0 ||
             !Ragebot::IsGunDef(ctx.weaponDef)) {
             if (g_state.load() != Hidden) Publish(Hidden, 0, 0);
             g_lastRun = INT_MIN / 2;
@@ -131,8 +131,9 @@ namespace PenCrosshair {
         float us = (float)((double)(t1.QuadPart - t0.QuadPart) * 1e6 / (double)f.QuadPart);
         g_usSum += us; ++g_usN; if (us > g_usMax) g_usMax = us;
         if (rc < 0) {
-            g_broken = true;
-            Log::Error("[pen] exception inside the game's bullet code: penetration crosshair off");
+            int n = g_pause.Fault();
+            Log::Error("[pen] exception inside the game's bullet code: penetration crosshair paused until %s (fault %d on this map)",
+                       g_pause.Until(), n);
             Publish(Hidden, 0, 0);
             return;
         }
