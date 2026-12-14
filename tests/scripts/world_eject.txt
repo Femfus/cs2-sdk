@@ -1,6 +1,6 @@
 # World visuals after an eject while they were applied (features/World.hpp BeginShutdown /
 # FinishShutdown). Before this run, with the game in de_nuke:
-#   python tests/run.py set world_night 1 && python tests/run.py set world_tint 1
+#   python tests/run.py set world_night 1 && python tests/run.py set world_tint 1 && python tests/run.py set world_sky 1
 #   python tests/run.py --eject          (log: "[world] eject: lights put back ... volumes restored ...")
 #   python tests/run.py scripts/world_eject.txt     (reinjects the build)
 # The new copy starts with everything off. Every float World writes carries a marker in its
@@ -16,6 +16,7 @@ set world_night 0
 set world_tint 0
 set world_fullbright 0
 set world_exposure 0
+set world_sky 0
 wait 1
 
 case clean nothing of the previous copy's world colours or exposure is left
@@ -27,8 +28,12 @@ wait 1
 expect world_light_writes > 0
 expect world_leftover == 0
 expect world_pp_leftover == 0
+expect world_sky_writes > 0
+expect world_sky_leftover == 0        # the sky's colour was put back by the eject (no marker left)
 set world_night 0
 wait 1
 expect world_lights_applied == 0
 expect world_pp_marked == 0
 expect world_faults == 0
+expect world_sky_applied == 0
+expect world_sky_marked == 0

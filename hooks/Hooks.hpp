@@ -14,6 +14,7 @@
 #include "../features/Glow.hpp"
 #include "../features/Chams.hpp"
 #include "../features/World.hpp"
+#include "../features/WorldScene.hpp"
 #include "../features/Aimbot.hpp"
 #include "../features/Visuals.hpp"
 #include "../features/Movement.hpp"
@@ -440,7 +441,7 @@ namespace Hooks {
         glowScope.End();
 
         Chams::Frame(g_client_base, local_pawn);    // player snapshot + settings for the scene draw hook
-        { Profile::Scope z(pzWorld); World::Frame(g_client_base); }   // exposure volumes + light settings for the light hook
+        { Profile::Scope z(pzWorld); World::Frame(g_client_base); WorldScene::Frame(); }   // exposure volumes + light settings for the light hook
 
         ClanTag::Tick();
         Tests::OnFrame();                            // test keys (F6 / F7) and tests/run.txt
@@ -514,7 +515,7 @@ namespace Hooks {
 
     // ---- MinHook targets this file installs, checked before unhooking ----
     struct OurHook { void* target; void* detour; const char* name; };
-    inline OurHook g_ourHooks[12] = {};
+    inline OurHook g_ourHooks[16] = {};
     inline int     g_ourHookN    = 0;
     inline void NoteHook(void* target, void* detour, const char* name) {
         if (target && g_ourHookN < (int)(sizeof(g_ourHooks) / sizeof(g_ourHooks[0])))
@@ -638,6 +639,11 @@ namespace Hooks {
         if (!Chams::Install()) Log::Warn("chams unavailable");
         if (!World::Install()) Log::Warn("world visuals unavailable");
         if (World::g_lightReady) NoteHook(World::detail::g_target, (void*)&World::detail::hkLight, "SceneLight");
+        if (!WorldScene::Install()) Log::Warn("world colour / sky / smoke removal unavailable");
+        if (WorldScene::g_aggReady)   NoteHook(WorldScene::detail::g_tAgg, (void*)&WorldScene::detail::hkAgg, "WorldAggregate");
+        if (WorldScene::g_meshReady)  NoteHook(WorldScene::detail::g_tMesh, (void*)&WorldScene::detail::hkMesh, "WorldMesh");
+        if (WorldScene::g_skyReady)   NoteHook(WorldScene::detail::g_tSky, (void*)&WorldScene::detail::hkSky, "WorldSky");
+        if (WorldScene::g_smokeReady) NoteHook(WorldScene::detail::g_tSmoke, (void*)&WorldScene::detail::hkSmoke, "RenderSmoke");
         if (!Skins::Install()) Log::Warn("skins unavailable");
         else NoteHook(Skins::detail::g_target, (void*)&Skins::detail::hkFrameStageNotify, "FrameStageNotify");
         st = MH_EnableHook(MH_ALL_HOOKS);
@@ -669,6 +675,7 @@ namespace Hooks {
         for (int i = 0; i < 38 && pending(); ++i) Sleep(50);
         if (*(volatile bool*)&AntiAim::g_fakeSent)
             Log::Warn("unload: fake angles still pending after 2 s (no new command); the camera may keep them");
+        WorldScene::BeginShutdown();   // world colour / smoke off; the sky hook puts the sky back while it still runs
         World::BeginShutdown();   // the light hook and Present put the world's colours back while they still run
         g_unloading = true;
         for (int i = 0; i < 40 && !g_cleanedUp; ++i) Sleep(50); // up to 2 s for a frame
@@ -703,6 +710,7 @@ namespace Hooks {
             return false;
         }
         World::FinishShutdown();   // lights the hook did not see again (out of view): put back directly
+        WorldScene::FinishShutdown();   // sky objects the hook did not see again: put back directly
         if (!g_wndProcRestored) {
             Log::Error("unload: our WndProc is still in the window's chain; staying loaded to avoid a crash");
             return false;

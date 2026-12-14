@@ -11,6 +11,7 @@
 #include "../features/Ragebot.hpp"
 #include "../features/Chams.hpp"
 #include "../features/World.hpp"
+#include "../features/WorldScene.hpp"
 #include "../features/Skins.hpp"
 #include "../config/ConfigIO.hpp"
 #include "../engine/Trace.hpp"
@@ -418,10 +419,12 @@ namespace Menu {
         SectionLabel("World");
         {
             const bool lightOk = World::g_lightReady, expoOk = World::g_ppReady;
-            ImGui::BeginDisabled(!lightOk && !expoOk);
+            const bool geoOk = WorldScene::g_aggReady || WorldScene::g_meshReady;
+            const bool skyOk = WorldScene::g_skyReady, smokeOk = WorldScene::g_smokeReady;
+            ImGui::BeginDisabled(!lightOk && !expoOk && !geoOk);
             ImGui::Checkbox("Night mode", &g_cfg.world_night);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("Darker exposure and dimmer scene lights. Fullbright overrides it.");
+                ImGui::SetTooltip("Darker exposure, dimmer scene lights, darker map geometry and sky. Fullbright overrides it.");
             ImGui::SameLine(0.f, 16.f);
             ImGui::Checkbox("Fullbright", &g_cfg.world_fullbright);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -430,8 +433,10 @@ namespace Menu {
             ImGui::SetNextItemWidth(200.f);
             ImGui::SliderFloat("Darkness##w", &g_cfg.world_night_strength, 0.05f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::EndDisabled();
-            ImGui::BeginDisabled(!lightOk);
+            ImGui::BeginDisabled(!lightOk && !geoOk);
             ImGui::Checkbox("World tint", &g_cfg.world_tint);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Multiplies the scene lights and the map's own colour (not the sky).");
             ImGui::SameLine(0.f, 16.f);
             ImGui::BeginDisabled(!g_cfg.world_tint);
             ImGui::ColorEdit4("##wtint", g_cfg.world_tint_col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoAlpha);
@@ -445,7 +450,20 @@ namespace Menu {
             ImGui::EndDisabled();
             ImGui::EndDisabled();
             ImGui::EndDisabled();
-            if (!lightOk && !expoOk) ImGui::TextDisabled("Unavailable in this build.");
+            ImGui::BeginDisabled(!skyOk);
+            ImGui::Checkbox("Sky colour", &g_cfg.world_sky);
+            ImGui::SameLine(0.f, 16.f);
+            ImGui::BeginDisabled(!g_cfg.world_sky);
+            ImGui::ColorEdit4("##wsky", g_cfg.world_sky_col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoAlpha);
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(!smokeOk);
+            ImGui::Checkbox("No smoke", &g_cfg.world_nosmoke);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Smoke grenade clouds are not drawn.");
+            ImGui::EndDisabled();
+            if (!geoOk && (lightOk || expoOk)) ImGui::TextDisabled("Map colour unavailable: night / tint are lights and exposure only.");
+            if (!lightOk && !expoOk && !geoOk) ImGui::TextDisabled("Unavailable in this build.");
             else if (!lightOk)       ImGui::TextDisabled("Scene lights unavailable: exposure only.");
             else if (!expoOk)        ImGui::TextDisabled("Exposure unavailable: scene lights only.");
         }

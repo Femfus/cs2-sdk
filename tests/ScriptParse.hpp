@@ -201,6 +201,12 @@ namespace Tests { namespace Script {
         "world_leftover", "world_table_full", "world_faults", "world_pp_live", "world_pp_tracked", "world_pp_applied",
         "world_pp_err", "world_pp_exposure", "world_pp_marked", "world_pp_restores", "world_pp_restore_fail",
         "world_pp_leftover", "world_us_avg", "world_us_max", "world_hook_ns_avg",
+        "world_agg_ok", "world_mesh_ok", "world_sky_ok", "world_smoke_ok", "world_scene_scale", "world_agg_calls",
+        "world_agg_fills", "world_agg_records", "world_agg_bad", "world_agg_err", "world_mesh_calls", "world_mesh_tinted",
+        "world_mesh_left", "world_mesh_mat_other", "world_mesh_restore_fail", "world_mesh_err", "world_sky_scale",
+        "world_sky_calls", "world_sky_writes", "world_sky_restores", "world_sky_applied", "world_sky_other", "world_sky_full",
+        "world_sky_leftover", "world_sky_marked", "world_sky_ratio_err", "world_smoke_calls", "world_smoke_skipped",
+        "world_scene_faults",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>

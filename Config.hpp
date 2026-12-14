@@ -93,13 +93,16 @@ struct Config {
     bool  pen_show_dmg         = true;   // predicted damage next to the dot
 
     // ---- World (features/World.hpp) ----
-    bool  world_night          = false;  // night mode: darker exposure and scene lights
+    bool  world_night          = false;  // night mode: darker exposure, scene lights, map geometry and sky
     float world_night_strength = 0.6f;   // 0.05..1: how dark (1 = darkest)
-    bool  world_tint           = false;  // multiply the scene lights by world_tint_col
+    bool  world_tint           = false;  // multiply the scene lights and map geometry by world_tint_col
     float world_tint_col[4]    = { 0.55f, 0.65f, 1.f, 1.f };   // alpha unused
     bool  world_fullbright     = false;  // flat bright look: fixed bright exposure, boosted lights
     bool  world_exposure       = false;  // fixed exposure (no eye adaptation) at world_exposure_ev
     float world_exposure_ev    = 0.f;    // -3..+3 stops
+    bool  world_sky            = false;  // multiply the sky's colour by world_sky_col
+    float world_sky_col[4]     = { 0.35f, 0.3f, 0.6f, 1.f };   // alpha unused
+    bool  world_nosmoke        = false;  // smoke grenade volumes are not drawn
 
     // ---- Anti-aim ----
     bool  aa_enabled        = false;
