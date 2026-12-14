@@ -10,6 +10,7 @@
 #include "../features/Movement.hpp"
 #include "../features/Ragebot.hpp"
 #include "../features/Chams.hpp"
+#include "../features/World.hpp"
 #include "../config/ConfigIO.hpp"
 #include "../engine/Trace.hpp"
 #include "../input/Input.hpp"
@@ -406,6 +407,47 @@ namespace Menu {
         ImGui::SameLine(0.f, 24.f);
         ImGui::ColorEdit4("Team##g",  g_cfg.glow_col_team,  ImGuiColorEditFlags_NoInputs);
         ImGui::EndDisabled();
+
+        // ---- World (features/World.hpp): one block, keep together ----
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        SectionLabel("World");
+        {
+            const bool lightOk = World::g_lightReady, expoOk = World::g_ppReady;
+            ImGui::BeginDisabled(!lightOk && !expoOk);
+            ImGui::Checkbox("Night mode", &g_cfg.world_night);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Darker exposure and dimmer scene lights. Fullbright overrides it.");
+            ImGui::SameLine(0.f, 16.f);
+            ImGui::Checkbox("Fullbright", &g_cfg.world_fullbright);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Fixed bright exposure (no eye adaptation) and brighter scene lights.");
+            ImGui::BeginDisabled(!g_cfg.world_night || g_cfg.world_fullbright);
+            ImGui::SetNextItemWidth(200.f);
+            ImGui::SliderFloat("Darkness##w", &g_cfg.world_night_strength, 0.05f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(!lightOk);
+            ImGui::Checkbox("World tint", &g_cfg.world_tint);
+            ImGui::SameLine(0.f, 16.f);
+            ImGui::BeginDisabled(!g_cfg.world_tint);
+            ImGui::ColorEdit4("##wtint", g_cfg.world_tint_col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoAlpha);
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(!expoOk);
+            ImGui::Checkbox("Fixed exposure", &g_cfg.world_exposure);
+            ImGui::BeginDisabled(!g_cfg.world_exposure);
+            ImGui::SetNextItemWidth(200.f);
+            ImGui::SliderFloat("Exposure##w", &g_cfg.world_exposure_ev, -3.f, 3.f, "%+.1f EV", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            if (!lightOk && !expoOk) ImGui::TextDisabled("Unavailable in this build.");
+            else if (!lightOk)       ImGui::TextDisabled("Scene lights unavailable: exposure only.");
+            else if (!expoOk)        ImGui::TextDisabled("Exposure unavailable: scene lights only.");
+        }
+        // ---- end world ----
 
         NextColumn(cols);
         SectionLabel("Local player");

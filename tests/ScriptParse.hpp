@@ -186,6 +186,12 @@ namespace Tests { namespace Script {
         "bt_on", "bt_presses", "bt_live_presses", "bt_shots", "bt_hits", "bt_misses", "bt_hitrate", "bt_age_min", "bt_age_max", "bt_age_avg", "bt_nolive", "bt_picks", "bt_applied", "bt_apply_fail", "bt_check_moved", "bt_teleports", "bt_still", "bt_evals", "bt_traces", "bt_age_seen", "bt_records", "bt_truth_n", "bt_lc_head_max", "bt_lc_pos_max", "bt_lc_fallback", "live_lc_head_max",
         // counters (tests/ScriptCounters.hpp)
         "ground0_pct", "jump_cancels", "user_strips", "seed_tick_diff", "fb_traces", "gate_dropped", "gate_unfixable", "truth_other",
+        // world visuals (features/World.hpp; tests/ScriptWorld.hpp, tests/scripts/world.txt, world_eject.txt)
+        "world_light_ok", "world_pp_ok", "world_on", "world_light_calls", "world_light_writes", "world_light_restores",
+        "world_lights_applied", "world_light_scale", "world_light_ratio", "world_light_ratio_err", "world_vt_other",
+        "world_leftover", "world_table_full", "world_faults", "world_pp_live", "world_pp_tracked", "world_pp_applied",
+        "world_pp_err", "world_pp_exposure", "world_pp_marked", "world_pp_restores", "world_pp_restore_fail",
+        "world_pp_leftover", "world_us_avg", "world_us_max", "world_hook_ns_avg",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>

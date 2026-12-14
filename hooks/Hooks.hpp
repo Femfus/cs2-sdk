@@ -13,6 +13,7 @@
 #include "../features/ESP.hpp"
 #include "../features/Glow.hpp"
 #include "../features/Chams.hpp"
+#include "../features/World.hpp"
 #include "../features/Aimbot.hpp"
 #include "../features/Visuals.hpp"
 #include "../features/Movement.hpp"
@@ -247,6 +248,7 @@ namespace Hooks {
         if (g_menuMouseHeld) ApplyMenuMouseState(false);
         if (g_client_base && SchemaTable::GlowTrusted()) Glow::ClearAll(g_client_base);
         Chams::Stop();                               // the scene draw hook passes everything through
+        World::Stop(g_client_base ? g_client_base : Offsets::ClientBase());   // post-processing volumes back to the map's exposure
         EntityCache::ClearSlots();                   // nothing may use the last frame's players now
         if (g_ImGuiInit) {
             if (g_wndProcInstalled) {
@@ -379,6 +381,7 @@ namespace Hooks {
         PROFILE_ZONE_PTR(pzHitFx,  "hitfx",  "render");
         PROFILE_ZONE_PTR(pzPen,    "pencross", "render");
         PROFILE_ZONE_PTR(pzVg,     "velgraph", "render");
+        PROFILE_ZONE_PTR(pzWorld,  "world",  "render");
         PROFILE_ZONE_PTR(pzMenu,   "menu",   "render");
         PROFILE_ZONE_PTR(pzTestOv, "testoverlay", "render");
         PROFILE_ZONE_PTR(pzDraw,   "imgui",  "render");
@@ -436,6 +439,7 @@ namespace Hooks {
         glowScope.End();
 
         Chams::Frame(g_client_base, local_pawn);    // player snapshot + settings for the scene draw hook
+        { Profile::Scope z(pzWorld); World::Frame(g_client_base); }   // exposure volumes + light settings for the light hook
 
         ClanTag::Tick();
         Tests::OnFrame();                            // test keys (F6 / F7) and tests/run.txt
@@ -509,7 +513,7 @@ namespace Hooks {
 
     // ---- MinHook targets this file installs, checked before unhooking ----
     struct OurHook { void* target; void* detour; const char* name; };
-    inline OurHook g_ourHooks[8] = {};
+    inline OurHook g_ourHooks[12] = {};
     inline int     g_ourHookN    = 0;
     inline void NoteHook(void* target, void* detour, const char* name) {
         if (target && g_ourHookN < (int)(sizeof(g_ourHooks) / sizeof(g_ourHooks[0])))
@@ -631,6 +635,8 @@ namespace Hooks {
         if (!ThirdPerson::Install()) Log::Warn("third person unavailable");
         if (CreateMove::Install()) NoteHook(CreateMove::g_target, (void*)&CreateMove::hkCreateMove, "CreateMove");
         if (!Chams::Install()) Log::Warn("chams unavailable");
+        if (!World::Install()) Log::Warn("world visuals unavailable");
+        if (World::g_lightReady) NoteHook(World::detail::g_target, (void*)&World::detail::hkLight, "SceneLight");
         st = MH_EnableHook(MH_ALL_HOOKS);
         cleanupTmp();
         if (st != MH_OK) {
@@ -660,6 +666,7 @@ namespace Hooks {
         for (int i = 0; i < 38 && pending(); ++i) Sleep(50);
         if (*(volatile bool*)&AntiAim::g_fakeSent)
             Log::Warn("unload: fake angles still pending after 2 s (no new command); the camera may keep them");
+        World::BeginShutdown();   // the light hook and Present put the world's colours back while they still run
         g_unloading = true;
         for (int i = 0; i < 40 && !g_cleanedUp; ++i) Sleep(50); // up to 2 s for a frame
         {
@@ -692,6 +699,7 @@ namespace Hooks {
             Log::Error("unload: hook call(s) still running after 10 s (%s); staying loaded to avoid a crash", busy);
             return false;
         }
+        World::FinishShutdown();   // lights the hook did not see again (out of view): put back directly
         if (!g_wndProcRestored) {
             Log::Error("unload: our WndProc is still in the window's chain; staying loaded to avoid a crash");
             return false;
