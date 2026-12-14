@@ -26,10 +26,13 @@
 // Runs in FrameStageNotify (client.dll, FRAMESTAGENOTIFY_PATTERN), after the original, at
 // stage kStage (net update end: the frame's network data is in, the entities are not drawn
 // yet). For the local pawn:
-//   * guns: the C_EconItemView of every weapon in m_hMyWeapons gets a fresh attribute list
-//     (paint kit = attr 6, seed = 7, wear = 8; built with tier0's allocator, the old one freed
-//     the same way), m_iItemIDHigh = 0xFFFFFFFF (not an inventory item: the game uses the
-//     attributes instead of the item's own), m_bInitialized, the C_EconEntity fallback fields
+//   * guns: the C_EconItemView of every weapon in m_hMyWeapons gets paint kit / seed / wear
+//     (attributes 6 / 7 / 8) set through the game's own C_EconItemView::SetOrAddAttributeValueByName
+//     (ITEMVIEWSETATTRIBUTE_PATTERN -> SETORADDATTRIBUTEBYNAME_PATTERN): it updates an existing
+//     attribute in place or appends one with the game's allocator, constructor and network notify,
+//     so we never build or free the attribute vector ourselves (other attributes of the item
+//     stay); m_iItemIDHigh = 0xFFFFFFFF (not an inventory item: the game uses the attributes
+//     instead of the item's own), m_bInitialized, the C_EconEntity fallback fields
 //     (paint kit / wear / seed, StatTrak -1), m_bAttributesInitialized and a zero original
 //     owner. Then the scene node's mesh group mask (1 modern / 2 legacy model, from the paint
 //     kit) and RegenerateWeaponSkin on the weapon and on its HUD (first person) copy, found
@@ -46,13 +49,20 @@
 //     required one missing turns the whole feature off, the knife / glove ones only that part;
 //   * every signature must match exactly once (GETECONITEMSYSTEM: each match is tried and only
 //     one whose econ schema passes the checks is used); a missing function turns its part off;
-//   * the attribute struct's size and fields come from the schema (CEconItemAttribute);
+//   * the attribute setter is the game's: its signature covers the lookup loop, so a match also
+//     confirms the vector layout (count list+0x08, elements list+0x10, stride 0x48, def +0x30);
+//     the schema must agree (CAttributeList::m_Attributes 0x08, CEconItemAttribute size 0x48 /
+//     def 0x30) and the item-view wrapper must call that setter with C_EconItemView::m_AttributeList,
+//     or the feature stays off. Every set is read back; a mismatch counts as a fault (g_faults,
+//     g_attrFails) and is logged once;
 //   * every game pointer is read with the SEH-guarded Read / Write, every game call is in its
 //     own __try, entities only come from handles that still resolve (GetEntityFromHandle),
 //     and an entity whose identity flags say it is being spawned / deleted is left alone.
 // What is NOT verified against the build (see the report / tests/scripts/skins.txt):
 //   kStage == 7, the econ schema paint-kit map at +0x2A0 (node 32 bytes, key +16, value +24),
 //   CPaintKit +0x00 id / +0x08 name / +0xAE "uses legacy model", quality 3 for gloves.
+// Verified offline in build 2000951 client.dll (not at runtime): the setter's in-place path writes
+//   m_flValue at +0x34, and the attribute names "set item texture prefab / seed / wear" exist.
 //
 // Out of scope (v1): agents / player models, custom colours, StatTrak, name tags, stickers,
 // kill-feed / HUD weapon icons (they may keep the original item's icon).
@@ -63,10 +73,13 @@ namespace Skins {
     constexpr int kReapplyFrames = 8;   // frames a change is applied again (the game may reset it once)
     constexpr int kGloveFrames = 4;
     constexpr uint16_t kAttrPaint = 6, kAttrSeed = 7, kAttrWear = 8;
+    // CEconItemAttribute layout read from the game's setter / CUtlVector::AddToTail (build 2000951)
+    constexpr uintptr_t kAttrStride = 0x48, kListVec = 0x08, kAttrDefOff = 0x30, kAttrValOff = 0x34;
     constexpr uint32_t kUnsafeIdentityFlags = 0x2 | 0x4 | 0x8 | 0x10 | 0x200 | 0x400;  // spawning / staging / post data update / deleting / marked / constructing
 
     // ---- counters (tests/ScriptSkins.hpp, debug log) ----
     inline std::atomic<long> g_runs{ 0 }, g_applies{ 0 }, g_knifeApplies{ 0 }, g_gloveApplies{ 0 }, g_faults{ 0 }, g_skippedUnsafe{ 0 };
+    inline std::atomic<long> g_attrFails{ 0 };   // attribute sets whose read-back did not match
     inline std::atomic<int>  g_sigOk{ 0 }, g_sigTotal{ 0 }, g_kitCount{ 0 };
     inline std::atomic<bool> g_ready{ false }, g_knifeOk{ false }, g_glovesOk{ false }, g_maskOk{ false }, g_econOk{ false };
 
@@ -116,16 +129,14 @@ namespace Skins {
         using tSetModel   = void(__fastcall*)(void* entity, const char* model);
         using tSubclass   = void(__fastcall*)(void* entity);
         using tMeshMask   = void(__fastcall*)(void* sceneNode, uint64_t mask);
-        using tAlloc      = void*(__cdecl*)(size_t size);
-        using tFree       = void(__cdecl*)(void* p);
+        using tSetAttr    = void(__fastcall*)(void* itemView, const char* name, float value);
 
         inline tFrameStage oFrameStage = nullptr;
         inline tRegen      fRegen = nullptr;
         inline tSetModel   fSetModel = nullptr;
         inline tSubclass   fSubclass = nullptr;
         inline tMeshMask   fMeshMask = nullptr;
-        inline tAlloc      fAlloc = nullptr;
-        inline tFree       fFree = nullptr;
+        inline tSetAttr    fSetAttr = nullptr;   // C_EconItemView::SetOrAddAttributeValueByName
         inline std::vector<uintptr_t> g_econGetters;   // GETECONITEMSYSTEM matches
 
         inline uintptr_t g_client = 0;
@@ -174,38 +185,11 @@ namespace Skins {
             __except (EXCEPTION_EXECUTE_HANDLER) { g_faults.fetch_add(1); return false; }
         }
 
-        // CAttributeList::m_Attributes: CUtlVector-like, +0 int count, +8 element pointer.
-        inline bool FreeAttrs(uintptr_t vec) {
-            __try {
-                int n = *reinterpret_cast<int*>(vec);
-                void* p = *reinterpret_cast<void**>(vec + 8);
-                *reinterpret_cast<int*>(vec) = 0;
-                *reinterpret_cast<void**>(vec + 8) = nullptr;
-                if (p && n >= 0 && n < 4096) fFree(p);
-                return true;
-            } __except (EXCEPTION_EXECUTE_HANDLER) { g_faults.fetch_add(1); return false; }
+        inline bool SafeSetAttr(uintptr_t item, const char* name, float value) {
+            if (!fSetAttr || item < 0x10000) return false;
+            __try { fSetAttr(reinterpret_cast<void*>(item), name, value); return true; }
+            __except (EXCEPTION_EXECUTE_HANDLER) { g_faults.fetch_add(1); return false; }
         }
-        inline bool WriteAttrs(uintptr_t vec, int kit, float wear, int seed) {
-            const size_t sz = (size_t)g_attrSize;
-            void* mem = nullptr;
-            __try { mem = fAlloc(sz * 3); } __except (EXCEPTION_EXECUTE_HANDLER) { mem = nullptr; }
-            if (!mem) { g_faults.fetch_add(1); return false; }
-            __try {
-                memset(mem, 0, sz * 3);
-                const uint16_t defs[3] = { kAttrPaint, kAttrSeed, kAttrWear };
-                const float vals[3] = { (float)kit, (float)seed, wear };
-                for (int i = 0; i < 3; ++i) {
-                    uintptr_t a = reinterpret_cast<uintptr_t>(mem) + sz * i;
-                    *reinterpret_cast<uint16_t*>(a + o_attrDef) = defs[i];
-                    *reinterpret_cast<float*>(a + o_attrVal) = vals[i];
-                    *reinterpret_cast<float*>(a + o_attrInitVal) = vals[i];
-                }
-                *reinterpret_cast<void**>(vec + 8) = mem;
-                *reinterpret_cast<int*>(vec) = 3;
-                return true;
-            } __except (EXCEPTION_EXECUTE_HANDLER) { g_faults.fetch_add(1); return false; }
-        }
-
         // Value of attribute `def` on an item view, or false.
         inline bool ReadAttr(uintptr_t item, uint16_t def, float& out) {
             if (!g_ready.load() || item < 0x10000) return false;
@@ -238,6 +222,25 @@ namespace Skins {
             }
             h ^= h >> 13; h *= m; h ^= h >> 15;
             return h;
+        }
+
+        // Paint kit / seed / wear on an item view through the game's setter, then read back.
+        // kit <= 0: an existing paint kit attribute is set to 0 (vanilla), none is added.
+        inline void SetPaintAttrs(uintptr_t item, int kit, float wear, int seed) {
+            float cur = 0.f;
+            if (kit <= 0) {
+                if (ReadAttr(item, kAttrPaint, cur) && cur != 0.f) SafeSetAttr(item, "set item texture prefab", 0.f);
+                return;
+            }
+            bool ok = SafeSetAttr(item, "set item texture prefab", (float)kit) &&
+                      SafeSetAttr(item, "set item texture seed", (float)seed) &&
+                      SafeSetAttr(item, "set item texture wear", wear);
+            float got = -1.f;
+            if (!ok || !ReadAttr(item, kAttrPaint, got) || got != (float)kit) {
+                g_faults.fetch_add(1);   // skins_faults covers it (tests/scripts/skins.txt)
+                if (g_attrFails.fetch_add(1) == 0)
+                    Log::Warn("[skins] attribute setter did not take paint kit %d (read back %.0f)", kit, got);
+            }
         }
 
         // ---- econ schema (game thread, until found) ----
@@ -342,9 +345,7 @@ namespace Skins {
 
         // Everything a gun / knife needs: attributes, item fields, fallback fields, regenerate.
         inline void ApplyPaint(uintptr_t pawn, uintptr_t weapon, uintptr_t item, int kit, float wear, int seed) {
-            uintptr_t vec = item + o_attrList + o_attrVec;
-            if (!FreeAttrs(vec)) return;
-            if (kit > 0) WriteAttrs(vec, kit, wear, seed);
+            SetPaintAttrs(item, kit, wear, seed);
             Write<uint32_t>(item + o_idHigh, 0xFFFFFFFFu);
             Write<bool>(item + o_itemInit, true);
             Write<int32_t>(weapon + o_fbKit, kit);
@@ -442,8 +443,7 @@ namespace Skins {
             g_gloveDef = g->def; g_gloveKit = kit; g_gloveWear = wear; g_gloveSeed = seed;
             Write<uint16_t>(item + o_itemDef, (uint16_t)g->def);
             Write<int32_t>(item + o_quality, 3);
-            uintptr_t vec = item + o_attrList + o_attrVec;
-            if (FreeAttrs(vec) && kit > 0) WriteAttrs(vec, kit, wear, seed);
+            SetPaintAttrs(item, kit, wear, seed);
             Write<uint32_t>(item + o_idHigh, 0xFFFFFFFFu);
             Write<bool>(item + o_itemInit, true);
             Write<bool>(pawn + o_reapplyGloves, true);
@@ -479,7 +479,7 @@ namespace Skins {
         }
     }
 
-    // Schema offsets, signatures, tier0 allocator, MH_CreateHook(FrameStageNotify) (enabled by
+    // Schema offsets, signatures, game attribute setter, MH_CreateHook(FrameStageNotify) (enabled by
     // Hooks::Init with the rest). Fails closed: false = feature off, logged.
     inline bool Install() {
         using namespace detail;
@@ -503,17 +503,14 @@ namespace Skins {
             Log::Warn("[skins] C_EconItemView::m_iItemDefinitionIndex 0x%llX != WO 0x%llX", (unsigned long long)o_itemDef,
                       (unsigned long long)WO::m_iItemDefinitionIndex);
         if (uintptr_t ci = Schema::FindClass("CEconItemAttribute")) g_attrSize = (uintptr_t)Read<int32_t>(ci + 0x20);
-        if (all && (g_attrSize < 0x20 || g_attrSize > 0x100 || o_attrDef + 2 > g_attrSize || o_attrVal + 4 > g_attrSize ||
-                    o_attrInitVal + 4 > g_attrSize)) {
-            Log::Error("[skins] CEconItemAttribute size 0x%llX does not fit its fields: skins off", (unsigned long long)g_attrSize);
+        // the layout the game's setter was verified against (SETORADDATTRIBUTEBYNAME_PATTERN):
+        // the schema of this build must agree, or we would read the list wrong
+        if (all && (g_attrSize != kAttrStride || o_attrVec != kListVec || o_attrDef != kAttrDefOff ||
+                    o_attrVal != kAttrValOff || o_attrInitVal + 4 > g_attrSize)) {
+            Log::Error("[skins] attribute layout differs from the verified one (size 0x%llX vec 0x%llX def 0x%llX): skins off",
+                       (unsigned long long)g_attrSize, (unsigned long long)o_attrVec, (unsigned long long)o_attrDef);
             all = false;
         }
-
-        if (HMODULE t0 = GetModuleHandleA("tier0.dll")) {
-            fAlloc = reinterpret_cast<tAlloc>(GetProcAddress(t0, "MemAlloc_AllocFunc"));
-            fFree  = reinterpret_cast<tFree>(GetProcAddress(t0, "MemAlloc_FreeFunc"));
-        }
-        if (!fAlloc || !fFree) { Log::Error("[skins] tier0 MemAlloc_AllocFunc / MemAlloc_FreeFunc missing: skins off"); all = false; }
 
         g_sigOk = 0; g_sigTotal = 0;
         uintptr_t fsn = Unique("FrameStageNotify", FRAMESTAGENOTIFY_PATTERN);
@@ -521,6 +518,19 @@ namespace Skins {
         fSetModel = reinterpret_cast<tSetModel>(Unique("SetModel", CHANGEMODEL_PATTERN));
         fSubclass = reinterpret_cast<tSubclass>(Unique("UpdateSubClass", UPDATESUBCLASS_PATTERN));
         fMeshMask = reinterpret_cast<tMeshMask>(Unique("SetMeshGroupMask", SETMESHGROUPMASKVALUE_PATTERN));
+        uintptr_t listSet = Unique("CAttributeList::SetOrAddAttributeValueByName", SETORADDATTRIBUTEBYNAME_PATTERN);
+        uintptr_t viewSet = Unique("C_EconItemView::SetOrAddAttributeValueByName", ITEMVIEWSETATTRIBUTE_PATTERN);
+        fSetAttr = nullptr;
+        if (listSet && viewSet) {
+            // add rcx, imm32 at +12 must be m_AttributeList; call rel32 at +16 must reach the list setter
+            uint32_t add = Read<uint32_t>(viewSet + 12);
+            uintptr_t target = viewSet + 21 + (intptr_t)Read<int32_t>(viewSet + 17);
+            if (add == (uint32_t)o_attrList && target == listSet) fSetAttr = reinterpret_cast<tSetAttr>(viewSet);
+            else Log::Error("[skins] item view setter: adds 0x%X (m_AttributeList 0x%llX), calls client+0x%llX (setter client+0x%llX)",
+                            add, (unsigned long long)o_attrList, (unsigned long long)(target - g_client),
+                            (unsigned long long)(listSet - g_client));
+        }
+        if (!fSetAttr) { Log::Error("[skins] game attribute setter not confirmed: skins off"); all = false; }
         g_sigTotal.fetch_add(1);
         g_econGetters.clear();
         Pattern::ForEach("client.dll", GETECONITEMSYSTEM_PATTERN, [&](uintptr_t a) { g_econGetters.push_back(a); return g_econGetters.size() < 4; });

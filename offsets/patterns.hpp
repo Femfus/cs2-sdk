@@ -82,6 +82,17 @@
 #define REGENERATEWEAPONSKIN_PATTERN "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 20 44 0F B6 F2 48 8B F9 E8 ? ? ? ? 45 33 FF"
 #define UPDATESUBCLASS_PATTERN "4C 8B DC 53 48 81 EC ? ? ? ? 48 8B 41"
 #define SETMESHGROUPMASKVALUE_PATTERN "48 89 5C 24 ? 48 89 74 24 ? 57 48 83 EC ? 48 8D 99 ? ? ? ? 48 8B 71"
+// CAttributeList::SetOrAddAttributeValueByName(list, const char* name, float value) (client+0x11A2E20
+// in build 2000951): the game's own attribute setter (updates the value in place, or appends a
+// CEconItemAttribute through CUtlVector::AddToTail with the game's allocator, constructor and
+// network-change notify). The pattern runs through the lookup loop on purpose, so a match also
+// confirms the layout we rely on: count at list+0x08, elements at list+0x10, stride 0x48,
+// definition index at +0x30, m_bSetBonus at +0x40.
+#define SETORADDATTRIBUTEBYNAME_PATTERN "48 89 5C 24 08 48 89 74 24 10 55 57 41 55 41 56 41 57 48 8B EC 48 81 EC ? ? ? ? 48 8B 1D ? ? ? ? 4C 8D 35 ? ? ? ? 45 33 FF 0F 29 74 24 ? 48 8D 35 ? ? ? ? 0F 28 F2 48 8B FA 4C 8B E9 48 85 DB 75 ? B9 10 00 00 00 E8 ? ? ? ? 48 8B D8 48 85 C0 74 ? B9 ? ? ? ? 4C 89 30 4C 89 78 08 E8 ? ? ? ? 48 85 C0 74 ? 48 8B C8 E8 ? ? ? ? 48 89 43 08 48 89 33 EB ? 49 8B C7 48 89 33 48 89 43 08 EB ? 49 8B DF 48 89 1D ? ? ? ? 48 8B 4B 08 48 8B D7 E8 ? ? ? ? 4C 8B F0 48 85 C0 0F 84 ? ? ? ? 49 63 45 08 85 C0 7E ? 33 F6 4C 8B F8 33 DB 0F 1F 00 49 8B 7D 10 80 7C 3B 40 00 75 ? 49 8B 06 49 8B CE FF 10 66 39 44 3B 30 0F 84 ? ? ? ? 48 FF C6 48 83 C3 48"
+// C_EconItemView::SetOrAddAttributeValueByName(view, name, value) (client+0x11A31F0): add
+// m_AttributeList, call the list setter above, then tail-jump to the view's attribute-cache reset.
+// Skins checks that the call target is the list setter and the added offset is m_AttributeList.
+#define ITEMVIEWSETATTRIBUTE_PATTERN "40 53 48 83 EC 20 48 8B D9 48 81 C1 ? ? ? ? E8 ? ? ? ? 48 8B CB 48 83 C4 20 5B E9"
 #define GETECONITEMSYSTEM_PATTERN "48 83 EC 28 48 8B 05 ? ? ? ? 48 85 C0 0F 85 ? ? ? ? 48 89 5C 24 30 B9 10 00 00 00 48 89 7C 24 20 E8 ? ? ? ? 33 FF 48 8B D8 48 85 C0"
 #define HASONGOINGMATCH_PATTERN "0F B6 05 ? ? ? ? 24 ? C3"
 #define ACTIONRECONNECTTOONGOINGMATCH_PATTERN "48 83 EC ? F6 05 ? ? ? ? ? 74 ? 48 8B 0D"

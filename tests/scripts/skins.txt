@@ -3,7 +3,8 @@
 # item view's attribute list and the weapon's m_nFallbackPaintKit, the knife's item def index,
 # the pawn's glove item def index + paint kit attribute. Visuals (does it LOOK right, HUD
 # copy, legacy-model kits) are not measured: check them by eye once.
-#   load:     the feature resolved (signatures each matched once, schema fields, hook), no faults
+#   load:     the feature resolved (signatures each matched once, schema fields, attribute
+#             layout matches the game's setter, hook), no faults
 #   guns:     AK-47 + USP-S get their kits, read back from the active weapon
 #   knife:    the knife becomes a Karambit (def 507) with its kit
 #   gloves:   the pawn's gloves become Sport Gloves (5030) with their kit
@@ -26,8 +27,8 @@ setup
 case load feature resolved, signatures unique, no faults
 wait 0.5
 expect skins_ready == 1
-expect skins_sigs >= 5             # FrameStageNotify, RegenerateWeaponSkin, SetModel, UpdateSubClass, SetMeshGroupMask, GetEconItemSystem
-expect skins_sigs_total == 6
+expect skins_sigs >= 7             # FrameStageNotify, RegenerateWeaponSkin, SetModel, UpdateSubClass, SetMeshGroupMask, 2x SetOrAddAttributeValueByName, GetEconItemSystem
+expect skins_sigs_total == 8
 expect skins_knife_ok == 1
 expect skins_gloves_ok == 1
 expect skins_runs > 0

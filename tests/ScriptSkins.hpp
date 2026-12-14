@@ -2,7 +2,7 @@
 // Included by tests/Script.hpp (SDK_TESTS only). Skin changer metrics (features/Skins.hpp;
 // tests/scripts/skins.txt), in their own file: Script.hpp's Metric chain is at MSVC's
 // nesting limit (C1061).
-//   skins_ready         1 = the feature resolved (schema fields, signatures, tier0 allocator, hook)
+//   skins_ready         1 = the feature resolved (schema fields, signatures, game attribute setter + layout check, hook)
 //   skins_sigs          signatures resolved (each must match exactly once); skins_sigs_total: how many it needs
 //   skins_knife_ok / skins_gloves_ok / skins_mask_ok   the knife / glove / mesh-mask parts resolved
 //   skins_econ_ok       the econ schema's paint kits were read; skins_kits: how many
@@ -12,7 +12,7 @@
 //   skins_knife_def     def index of the knife we carry (-1 none); skins_knife_kit: its paint kit attribute
 //   skins_glove_def     the pawn's glove item def index; skins_glove_kit: its paint kit attribute
 //   skins_applies / skins_knife_applies / skins_glove_applies   applies since the injection
-//   skins_faults        exceptions caught in game calls / attribute writes since the injection
+//   skins_faults        exceptions caught in game calls, plus attribute sets whose paint kit did not read back
 //   skins_runs          FrameStageNotify calls at our stage since the injection
 #include "../features/Skins.hpp"
 
