@@ -127,7 +127,7 @@ namespace Tests { namespace Script {
         "drop_head_n", "drop_head_kill", "drop_head_min", "drop_head_max", "drop_neck_n", "drop_neck_kill", "drop_neck_min", "drop_neck_max", "drop_chest_n", "drop_chest_kill", "drop_chest_min", "drop_chest_max", "drop_stomach_n", "drop_stomach_kill", "drop_stomach_min", "drop_stomach_max", "aw_first_n", "aw_body_first", "body_hits", "group_rejects",
         // online log (features/OnlineLog.hpp; tests/scripts/shotlog.txt)
         "olog_on", "olog_shots", "olog_hits", "olog_misses", "olog_nofire", "olog_unknown", "olog_headers",
-        "olog_shot_err", "olog_hit_err", "olog_miss_err", "olog_nofire_err",
+        "olog_shot_err", "olog_hit_err", "olog_miss_err", "olog_nofire_err", "olog_acc_misses",
         // auto-strafe (features/Movement.hpp Strafe; tests/scripts/strafe.txt)
         "strafe_ticks", "strafe_segs_avg", "strafe_segs_min", "steps_max", "strafe_pool_capped", "strafe_free_ticks", "strafe_segs_min_free", "strafe_uncapped_short", "strafe_pool_unused",
         "strafe_pool_min", "strafe_pool_max", "strafe_pool_avg", "strafe_pool_gap", "dv2_air_avg", "dv2_air_min", "dv2_air_n",
@@ -187,6 +187,7 @@ namespace Tests { namespace Script {
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>
         if (m.size() > 9 && m.compare(0, 9, "rage_gun.") == 0) return true;   // rage_gun.<def>
+        if (m.size() > 12 && m.compare(0, 12, "olog_reason.") == 0) return true;   // olog_reason.<name>
         // why presses did not fire / shots missed / ticks lost speed (tests/Diag.hpp)
         if (m.size() > 7 && m.compare(0, 7, "nofire.") == 0) return Diag::NameIndex(Diag::kNoFireNames, Diag::NfCount, m.substr(7)) > 0;
         if (m.size() > 9 && m.compare(0, 9, "missdiag.") == 0) return Diag::NameIndex(Diag::kMissNames, Diag::MdCount, m.substr(9)) > 0;
