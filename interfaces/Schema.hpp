@@ -17,8 +17,8 @@
 //   SchemaClassInfoData_t  +0x08 name, +0x20 int32 size, +0x24 int16 field count, +0x30 fields
 //   SchemaClassFieldData_t (0x20 bytes) +0x00 name, +0x10 int32 offset
 // The class layout above is newer than the one most public SDKs use (count +0x1C,
-// fields +0x28). Both are tried and a layout is only accepted if its first field name
-// looks like an identifier, so a future shift fails closed instead of reading garbage.
+// fields +0x28). Both are tried and a layout is only accepted if its first and last field
+// names look like identifiers, so a future shift fails closed instead of reading garbage.
 namespace Schema {
 
     namespace detail {
@@ -100,6 +100,10 @@ namespace Schema {
             if (!SafeRead(ci + L.count, n) || !SafeRead(ci + L.fields, f)) return false;
             if (n <= 0 || n > 4000 || f < 0x10000) return false;
             if (!SafeRead(f + kFieldName, name0) || !SafeIsIdent(reinterpret_cast<const char*>(name0))) return false;
+            // the last entry too: a changed stride would still pass on the first one
+            uintptr_t nameN = 0;
+            if (!SafeRead(f + (uintptr_t)(n - 1) * kFieldStride + kFieldName, nameN) ||
+                !SafeIsIdent(reinterpret_cast<const char*>(nameN))) return false;
             fields = f; count = n;
             return true;
         }

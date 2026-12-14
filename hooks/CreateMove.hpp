@@ -13,6 +13,8 @@
 #include "../features/HitFx.hpp"
 #include "../features/PenCrosshair.hpp"
 #include "../features/VelocityGraph.hpp"
+#include "../features/EntityCache.hpp"
+#include "../offsets/Runtime.hpp"
 #include "../engine/Visibility.hpp"
 #include "../engine/TickContext.hpp"
 #include "../engine/GameState.hpp"
@@ -32,12 +34,20 @@ namespace CreateMove {
     using tCreateMove = void*(__fastcall*)(void* input, int slot, void* cmd);
     inline tCreateMove oCreateMove = nullptr;
     inline bool        g_installed = false;
+    inline void*       g_target    = nullptr;   // hooked function (unload checks the patch)
     inline volatile LONG g_ticks   = 0;   // debug: ticks seen
+    // dwViewAngles may be written (camera put back, legit aim, anti-aim). Set by Install,
+    // after Offsets::Resolve: off when the camera global is not verified on this build.
+    inline bool        g_camWritable = false;
 
     inline void* __fastcall hkCreateMove(void* input, int slot, void* cmd) {
         InFlight::Guard inflight(InFlight::CreateMove);   // R7: unload waits for this hook to return
+        if (InFlight::g_unloading.load()) return oCreateMove(input, slot, cmd);
         InterlockedIncrement(&g_ticks);
-        AntiAim::RestoreView(Offsets::ClientBase(), cmd);   // undo fake angles the game copied into the camera
+        // Present refreshes the players; if it stopped, their pointers may be freed by now
+        if (!EntityCache::Fresh()) EntityCache::ClearSlots();
+        // undo fake angles the game copied into the camera (0: bookkeeping only, no write)
+        AntiAim::RestoreView(g_camWritable ? Offsets::ClientBase() : 0, cmd);
         // profiler (ROADMAP O1): "tick" = our own work per CreateMove, the game's excluded
         PROFILE_ZONE_PTR(pzTick, "tick",      "game");
         PROFILE_ZONE_PTR(pzBhop, "bhop",      "game");
@@ -65,7 +75,7 @@ namespace CreateMove {
         ctx.Build(input, cmd, (Movement::g_active && Input::Focused()) || Tests::Active(), s_lastTick);
         GameState::OnTick(ctx.controller != 0);   // ticks running + local controller (engine/GameState.hpp)
         Console::Pump();                          // console lines queued by other threads
-        AntiAim::FixStaleCmd(ctx);   // command started from the last fake angles
+        if (g_camWritable) AntiAim::FixStaleCmd(ctx);   // command started from the last fake angles
         Tests::PreCmd(ctx);          // keys a test run holds, before any feature reads the command
         Tests::ApplyMove(ctx);       // movement a test run simulates, before Movement / Ragebot
 
@@ -85,11 +95,11 @@ namespace CreateMove {
         // tests: shot log + the running scenario's step (after the ragebot decided)
         Tests::OnCreateMove(ctx);
         Tests::ApplyCmd(ctx);
-        if (!g_cfg.rage_enabled)
+        if (!g_cfg.rage_enabled && g_camWritable)
         { Profile::Scope z(pzAim); silentAimed = Aimbot::OnCreateMove(ctx) && g_cfg.aimbot_silent; }
         {
             Profile::Scope z(pzAA);
-            if (ctx.active) AntiAim::Run(ctx);
+            if (ctx.active && g_camWritable) AntiAim::Run(ctx);
             else AntiAim::g_active = false;
             // movement keys not rotated this tick: undo the last rotated command's keys
             if (!silentAimed && !AntiAim::g_active) ctx.cmd.SyncKeys();
@@ -123,13 +133,34 @@ namespace CreateMove {
     }
 
     // Creates the hook (enabled later by MH_EnableHook(MH_ALL_HOOKS)).
+    // Body check (build 2000951, client+0xCFF7A0): within the first 0x80 bytes the function
+    // hands its own (input, slot, cmd) on to a call:
+    //   mov r8, r13 ; mov edx, ebx ; mov rcx, r14 ; call ...
+    // The prologue alone is an ordinary MSVC one that another function can share.
+    inline constexpr const char* kSigBody = "4D 8B C5 8B D3 49 8B CE E8";
+
     inline bool Install() {
-        uintptr_t fn = Pattern::Find("client.dll", CREATEMOVE_PATTERN);
-        if (!fn) { Log::Warn("[createmove] pattern not found: per-tick features fall back to per-frame"); return false; }
+        g_camWritable = Offsets::Trusted("dwViewAngles");
+        if (!g_camWritable)
+            Log::Warn("[createmove] dwViewAngles not verified on this build: legit aimbot, anti-aim and camera restore off");
+        uintptr_t fn = 0;
+        int matches = 0;
+        Pattern::ForEach("client.dll", CREATEMOVE_PATTERN, [&](uintptr_t a) { if (!matches) fn = a; return ++matches < 2; });
+        if (matches != 1) {
+            Log::Warn("[createmove] pattern %s: per-tick features fall back to per-frame",
+                      matches ? "matches more than once" : "not found");
+            return false;
+        }
+        if (!Pattern::FindIn(fn, 0x80, kSigBody)) {
+            Log::Warn("[createmove] body check failed at client+0x%llX (not CreateMove?): per-tick features fall back to per-frame",
+                      (unsigned long long)(fn - Offsets::ClientBase()));
+            return false;
+        }
         MH_STATUS st = MH_CreateHook(reinterpret_cast<void*>(fn), reinterpret_cast<void*>(&hkCreateMove),
                                      reinterpret_cast<void**>(&oCreateMove));
         if (st != MH_OK) { Log::Error("[createmove] MH_CreateHook: %s", MH_StatusToString(st)); return false; }
         g_installed = true;
+        g_target = reinterpret_cast<void*>(fn);
         Log::Ok("[createmove] hooked @ client+0x%llX",
                 (unsigned long long)(fn - (uintptr_t)GetModuleHandleA("client.dll")));
         return true;

@@ -4,7 +4,7 @@
 #include <imgui.h>
 #include "../math/Vector.hpp"
 
-// Thin wrappers around ImGui's foreground draw list so feature code stays clean.
+// Thin wrappers around ImGui's background draw list (under the menu) so feature code stays clean.
 namespace Draw {
 
     inline ImDrawList* DL() { return ImGui::GetBackgroundDrawList(); }

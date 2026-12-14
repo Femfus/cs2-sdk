@@ -68,6 +68,21 @@ namespace SchemaTable {
     inline int g_resolved = 0;
     inline int g_changed  = 0;
 
+    // May the SDK WRITE at this field offset? Resolved by the schema, or the client.dll
+    // globals all still equal their defaults (same build, so the default is right too).
+    inline bool Trusted(const uintptr_t* slot) {
+        for (const Field& f : g_fields)
+            if (f.slot == slot) return f.resolved || Offsets::g_buildMatchesDefaults;
+        return Offsets::g_buildMatchesDefaults;
+    }
+    // Every field Glow writes (the glow property and its members).
+    inline bool GlowTrusted() {
+        const uintptr_t* slots[] = { &EO::m_Glow, &Glow::GP::m_iGlowType, &Glow::GP::m_nGlowRange,
+                                     &Glow::GP::m_nGlowRangeMin, &Glow::GP::m_glowColorOverride, &Glow::GP::m_bGlowing };
+        for (const uintptr_t* s : slots) if (!Trusted(s)) return false;
+        return true;
+    }
+
     // Call after Schema::Init(). Safe to call when the schema is unavailable: every
     // field then keeps its default and the console says so.
     inline void Apply() {

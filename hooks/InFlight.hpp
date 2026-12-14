@@ -16,6 +16,10 @@ namespace InFlight {
     inline const char* kNames[kCount] = { "Present", "ResizeBuffers", "WndProc", "GetRawInputData",
                                           "SDL_SetRelativeMouseMode", "SDL_HideCursor", "CreateMove", "OverrideView", "SceneDraw" };
 
+    // Set by the eject thread (Hooks::Shutdown). Hooks pass straight to the game once it is
+    // set: features stop at once instead of running on until the hooks are disabled.
+    inline std::atomic<bool> g_unloading{ false };
+
     inline std::atomic<int> g_count{ 0 };
     inline std::atomic<int> g_per[kCount] = {};
 

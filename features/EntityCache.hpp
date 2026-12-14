@@ -35,6 +35,18 @@ namespace EntityCache {
     inline int          g_localTeam       = -1;
 
     inline std::atomic<uintptr_t> g_slotPawn[65] = {};
+    inline std::atomic<ULONGLONG> g_updatedMs{ 0 };   // last Update (GetTickCount64)
+
+    // The game thread must not use g_slotPawn once Present stopped refreshing it (minimized,
+    // ejecting): the raw pointers may have been freed since.
+    inline bool Fresh(ULONGLONG maxAgeMs = 500) {
+        ULONGLONG t = g_updatedMs.load(std::memory_order_acquire);
+        return t && GetTickCount64() - t <= maxAgeMs;
+    }
+    inline void ClearSlots() {
+        for (auto& s : g_slotPawn) s.store(0, std::memory_order_relaxed);
+        g_updatedMs.store(0, std::memory_order_release);
+    }
 
     inline void Update(uintptr_t client_base) {
         g_count = 0;
@@ -70,6 +82,7 @@ namespace EntityCache {
             }
             g_slotPawn[i].store(usable ? pawn : 0, std::memory_order_relaxed);
         }
+        g_updatedMs.store(GetTickCount64(), std::memory_order_release);
     }
 
     // Alive, non-dormant players other than the local one. Usage:
