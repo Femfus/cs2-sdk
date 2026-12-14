@@ -308,9 +308,25 @@ namespace Menu {
             ImGui::SetTooltip("Also shoots where a target was a few ticks ago (the server rewinds it there): targets that just moved behind cover or out of a shot.");
         ImGui::BeginDisabled(!g_cfg.rage_backtrack);
         ImGui::SetNextItemWidth(220.f);
-        ImGui::SliderInt("Backtrack max", &g_cfg.rage_bt_ms, 1, 200, "%d ms", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderInt("Backtrack max", &g_cfg.rage_bt_ms, 1, 1000, "%d ms", ImGuiSliderFlags_AlwaysClamp);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("How far back records go. The server's own limit (sv_maxunlag) applies on top.");
+        ImGui::EndDisabled();
+        ImGui::Checkbox("Tick poses", &g_cfg.rage_tickpose);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Aim at the pose the game stored for each server tick instead of the drawn (interpolated) one,\n"
+                              "and let engine traces see the record that is being checked. Experimental.");
+        if (g_cfg.rage_tickpose && !TickPose::g_ok)
+            ImGui::TextDisabled("Tick poses unavailable in this build: drawn bones used.");
+        ImGui::BeginDisabled(!g_cfg.rage_tickpose);
+        {
+            const char* kTiming[] = { "Frame timing", "Tick + 1" };
+            ImGui::SetNextItemWidth(220.f);
+            ImGui::Combo("Shot timing", &g_cfg.rage_tp_timing, kTiming, 2);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Frame timing: the shot carries the timing of the frame the record was taken on.\n"
+                                  "Tick + 1: render tick = the record's tick + 1, fraction 0 (what other cheats send; unverified).");
+        }
         ImGui::EndDisabled();
         ImGui::EndDisabled();
         EndColumns(cols);

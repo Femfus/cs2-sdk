@@ -157,7 +157,7 @@ namespace Rage2 {
                 // target: its point / line / multipoints are checked against that record's
                 // capsules (what the decision aimed at), through the same override the ragebot used
                 const Records::Sel& bt = Records::g_sel;
-                bool rec = pawn && bt.active && bt.tick == Ragebot::g_tick && bt.slot == Ragebot::g_target && bt.rec.pawn == pawn;
+                bool rec = pawn && bt.active && !bt.live && bt.tick == Ragebot::g_tick && bt.slot == Ragebot::g_target && bt.rec.pawn == pawn;
                 if (rec) { ++recDec; Skeleton::g_capsOverride = { pawn, bt.rec.n, bt.rec.caps }; }
                 Skeleton::Capsule caps[Skeleton::kMaxBoxes];
                 int n = pawn ? Skeleton::HitboxPointsAt(pawn, Ragebot::g_tick, caps, Skeleton::kMaxBoxes) : 0;

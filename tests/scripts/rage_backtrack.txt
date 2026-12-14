@@ -167,3 +167,123 @@ fire 20 $wait
 expect bt_presses == 0
 expect bt_still >= 1
 expect hits >= 18
+
+# ---- T76 tick poses (rage_tickpose, features/TickPose.hpp): A/B of the pose and the shot timing ----
+# The same walking bot; with rage_tickpose 1 every record (and the live target) is the game's
+# hitbox history entry of one sim tick. rage_tp_timing 0 = the frame's captured history timing,
+# 1 = render tick = sim tick + 1, fraction 0 (unverified convention: the server then falls back to
+# "target time", so bt_lc_fallback counts it). The numbers to compare between the cases are the
+# shown ones (hit rate, lc_head); the expects only check the plumbing.
+case tp_live_off tick poses off, backtrack off, the bot walks: live presses (A)
+set rage_backtrack 0
+set rage_tickpose 0
+place bot $dist
+botmove on
+wait 1
+fire $shots $wait
+botmove off
+expect bt_tp_on == 0
+expect bt_tp_captures == 0
+show live_hitrate
+show live_lc_head_avg
+show live_lc_head_max
+show bt_render_diff
+
+case tp_live_t0 tick poses on (frame timing), backtrack off, the bot walks: live presses (B0)
+set rage_backtrack 0
+set rage_tickpose 1
+set rage_tp_timing 0
+place bot $dist
+botmove on
+wait 1
+fire $shots $wait
+botmove off
+expect bt_tp_ok == 1
+expect bt_tp_on == 1
+expect bt_tp_captures >= 100
+expect bt_tp_live_shots >= 10
+expect bt_tp_timed == 0
+expect bt_ovr_busy == 0
+show bt_tp_stale
+show bt_tp_gaps
+show bt_tp_fail
+show live_hitrate
+show live_lc_head_avg
+show live_lc_head_max
+
+case tp_live_t1 tick poses on (tick + 1 timing), backtrack off, the bot walks: live presses (B1)
+set rage_backtrack 0
+set rage_tickpose 1
+set rage_tp_timing 1
+place bot $dist
+botmove on
+wait 1
+fire $shots $wait
+botmove off
+expect bt_tp_on == 1
+expect bt_tp_live_shots >= 10
+expect bt_tp_timed >= 10
+show live_hitrate
+show live_lc_head_avg
+show live_lc_head_max
+
+case tp_force_t0 tick poses on (frame timing), dbg.bt_force: older tick records, the bot walks
+set rage_backtrack 1
+set rage_tickpose 1
+set rage_tp_timing 0
+set dbg.bt_force 1
+place bot $dist
+botmove on
+wait 1
+fire $shots $wait
+botmove off
+set dbg.bt_force 0
+expect bt_tp_on == 1
+expect bt_presses >= 8
+expect bt_apply_fail == 0
+expect bt_age_max <= 13
+expect bt_ovr_sets >= 8
+show bt_hitrate
+show bt_lc_head_max
+show bt_lc_fallback
+show bt_aw
+
+case tp_force_t1 tick poses on (tick + 1 timing), dbg.bt_force: older tick records, the bot walks
+set rage_backtrack 1
+set rage_tickpose 1
+set rage_tp_timing 1
+set dbg.bt_force 1
+place bot $dist
+botmove on
+wait 1
+fire $shots $wait
+botmove off
+set dbg.bt_force 0
+expect bt_tp_on == 1
+expect bt_presses >= 8
+expect bt_tp_timed >= 8
+expect bt_apply_fail == 0
+show bt_hitrate
+show bt_lc_head_max
+show bt_lc_fallback
+
+case tp_peek_override tick poses on, dbg.bt_peek: only records, engine override on vs the traces
+set rage_backtrack 1
+set rage_tickpose 1
+set rage_tp_timing 0
+set dbg.bt_peek 1
+place bot $dist
+botmove on
+cmd bot_strafe 1
+wait 1
+fire 20 $wait
+cmd bot_strafe 0
+botmove off
+set dbg.bt_peek 0
+expect bt_live_presses == 0
+expect bt_presses >= 10
+expect bt_ovr_sets >= 10
+show bt_hitrate
+show bt_lc_head_max
+set rage_tickpose 0
+set rage_tp_timing 0

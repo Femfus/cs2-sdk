@@ -236,6 +236,8 @@ namespace Tests {
     //                        visible point (oldest first), even with the live head visible (backtrack tests)
     //   dbg.bt_peek 0|1      Records::g_dbgPeek: the ragebot's live result is dropped, as if the target had
     //                        just stepped behind cover: only older records can be shot (backtrack tests)
+    //   dbg.tp_override 0|1  TickPose::g_overrideOn: the engine's hitbox override shows the scanned tick
+    //                        record (1, default) or never (0: traces meet the rendered pose, no record autowall)
     // Only g_cfg itself sets them (a validating copy doesn't), and only while a run is active
     // (refused otherwise); Start and Finish put them back.
     inline bool DbgSet(bool apply, const char* name, const char* value, std::string& err) {
@@ -246,9 +248,10 @@ namespace Tests {
                    : !strcmp(name, "dbg.rage_anygroup") ? &Ragebot::g_dbgAnyGroup
                    : !strcmp(name, "dbg.bt_force") ? &Records::g_dbgForce
                    : !strcmp(name, "dbg.bt_peek") ? &Records::g_dbgPeek
+                   : !strcmp(name, "dbg.tp_override") ? &TickPose::g_overrideOn
                    : !strcmp(name, "dbg.rage_mouse1") ? &Ragebot::g_dbgMouse1
                    : !strcmp(name, "dbg.bhop_phase") ? &Movement::g_dbgLandPhase : nullptr;
-        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio, dbg.no_spares, dbg.no_alloc, dbg.rage_anygroup, dbg.bt_force, dbg.bt_peek, dbg.rage_mouse1, dbg.bhop_phase)"; return false; }
+        if (!knob) { err = std::string("unknown switch \"") + name + "\" (dbg.hc_verify, dbg.press_ratio, dbg.no_spares, dbg.no_alloc, dbg.rage_anygroup, dbg.bt_force, dbg.bt_peek, dbg.tp_override, dbg.rage_mouse1, dbg.bhop_phase)"; return false; }
         if (strcmp(value, "0") && strcmp(value, "1")) { err = std::string("bad value \"") + value + "\" for " + name + " (0 / 1)"; return false; }
         if (apply) {
             *knob = value[0] == '1';
@@ -259,7 +262,7 @@ namespace Tests {
     // The diag scenario's gate case (tests/Scenarios.hpp BuildDiag): dbg.no_spares without the
     // mouse step DbgMouseStep makes, so a press has no step object at all (T44 R1-1).
     inline bool g_dbgSkipMouseStep = false;
-    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; Ragebot::g_dbgAnyGroup = false; Records::g_dbgForce = false; Records::g_dbgPeek = false; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false; StepAlloc::g_dbgNoRef = false; Ragebot::g_dbgMouse1 = false; Movement::g_dbgLandPhase = false; }
+    inline void DbgReset() { Ragebot::g_hcVerify = false; Ragebot::g_pressAtRatio = true; Ragebot::g_dbgAnyGroup = false; Records::g_dbgForce = false; Records::g_dbgPeek = false; TickPose::g_overrideOn = true; UserCmd::g_dbgNoSpares = false; UserCmd::g_dbgNoAlloc = false; g_dbgSkipMouseStep = false; StepAlloc::g_dbgNoRef = false; Ragebot::g_dbgMouse1 = false; Movement::g_dbgLandPhase = false; }
 
     inline bool Active();
     inline bool CfgSet(Config& c, const char* name, const char* value, std::string& err) {

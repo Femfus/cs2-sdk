@@ -11,6 +11,8 @@
 #   a = y0p3 control, b = y1p1 backward + down, c = y1p3 backward, d = y0p1 facing us, down;
 #   e = jit: jitter 60 (+-30) around backward + down, the mimic ON while we shoot (a jitter
 #       can't be held), so its presses may be contaminated (see press_yaw_rel_min).
+#   f = T76 A/B: b's pose (multipoint 1, 800) with rage_tickpose 0 / 1 and rage_tp_timing 0 / 1,
+#       server truth on (live_lc_head_*).
 # Head only (rage_hitboxes 1), multipoint off (mp0) and on (mp1), at 800 and 1500 units.
 # Metrics per case (the AA line after the case table row): head / body hits (health drop with
 # the test damage scales, head = drop >= 5), body_first = head-
@@ -189,3 +191,45 @@ for dist 800 1500
     show shots
   end
 end
+
+# (f) T76 A/B: backward + pitch down, multipoint 1, at 800, server truth on: the rendered pose
+# (tp 0) against the game's tick pose (tp 1, features/TickPose.hpp) with the frame timing (t 0)
+# and with render tick = sim tick + 1, fraction 0 (t 1). Compare hits / head and live_lc_head_*
+# (the server's lag-compensated head vs the head we aimed at) between the f_ cases.
+truth on
+for tp 0 1
+  for t 0 1
+    case f_tp${tp}_t${t} backward + pitch down, multipoint 1, $wpn at 800, rage_tickpose $tp timing $t, nospread $ns
+    set rage_multipoint 1
+    set rage_tickpose $tp
+    set rage_tp_timing $t
+    cmd bot_freeze 0
+    place bot 800
+    cmd ent_fire player SetHealth 100
+    set aa_pitch 1
+    set aa_yaw 1
+    set aa_enabled 1
+    mimic on 180
+    wait 1
+    cmd bot_freeze 1
+    mimic off
+    set aa_enabled 0
+    wait 0.5
+    fire $half $wait
+    cmd ent_fire player SetHealth 100
+    fire $half $wait
+    expect press_yaw_rel_min >= 150
+    expect press_pitch_min >= 80
+    expect bt_tp_on == $tp
+    show shots
+    show hits
+    show head
+    show live_truth_n
+    show live_lc_head_avg
+    show live_lc_head_max
+    show bt_tp_live_shots
+  end
+end
+set rage_tickpose 0
+set rage_tp_timing 0
+truth off

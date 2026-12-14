@@ -39,6 +39,17 @@
 //   best: the closest server snapshot within +-kBestWindow ticks of it (bd_best_head_*, and its
 //         tick offset bd_lag_avg: how far behind the networked tick the client's bones are)
 //   live: the server's newest snapshot (bd_live_head_avg)
+// Two client poses (T76): the OLD one above (rendered bones, interpolated: bd_head_*, bd_cap_*,
+// bd_head_in_pct) and the TICK pose (features/TickPose.hpp: the newest entry of the pawn's own
+// hitbox history, keyed by sim tick), compared with the server snapshot of the entry's tick:
+//   bd_tp_head_*   head bone (the head hitbox's transform) vs the server's head bone
+//   bd_tp_cap_*    head capsule centre vs the server's head capsule centre (bd_cap_* the same
+//                  for the old pose at the networked tick: the like-for-like pair)
+//   bd_tp_head_in_pct  % of samples whose tick-pose head capsule centre lies in the server's
+//   bd_tp_best_head_avg / bd_tp_lag_avg  the closest server snapshot within +-kBestWindow and its
+//                  tick offset (non-zero: the history key is off by that many ticks)
+//   bd_tp_age_avg  the client's networked tick - the entry's tick
+//   bd_tp_n / bd_tp_fail (no entry / no head capsule) / bd_tp_miss (no server snapshot of its tick)
 #include <Windows.h>
 #include <cstdarg>
 #include <cstdio>
@@ -50,6 +61,7 @@
 #include "../offsets/Runtime.hpp"
 #include "../features/EntityList.hpp"
 #include "../features/Skeleton.hpp"
+#include "../features/TickPose.hpp"
 namespace Tests { namespace BoneDiff {
 
     constexpr int   kRing       = 64;
@@ -264,8 +276,10 @@ namespace Tests { namespace BoneDiff {
                   double Max() const { return n ? (double)max : std::numeric_limits<double>::quiet_NaN(); } };
     struct Acc {
         Stat head, neck, pelvis, best, live, lag, eyePitch, eyeYaw, outCap, svPitch, svYawRel, svHeadH;
+        Stat cap, tpHead, tpCap, tpBest, tpLag, tpAge;
         double fwd = 0.0, right = 0.0, up = 0.0;
         int capN = 0, capIn = 0, mismatch = 0, fail = 0, netMiss = 0, stale = 0, samples = 0;
+        int tpN = 0, tpIn = 0, tpFail = 0, tpMiss = 0;
     };
     inline Acc   g_acc;
     inline Pose  g_ring[kRing];
@@ -282,6 +296,24 @@ namespace Tests { namespace BoneDiff {
         float t = l2 > 1e-6f ? (p - a).Dot(ab) / l2 : 0.f;
         t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
         return (p - (a + ab * t)).Length();
+    }
+
+    // The tick pose: the pawn's newest hitbox history entry, its head bone and head capsule.
+    struct TpPose { bool ok = false; int tick = -1; Vector3 head{}, capA{}, capB{}; float capR = 0.f; };
+    inline bool ReadTickPose(uintptr_t pawn, TpPose& t) {
+        t = {};
+        static TickPose::Entry e;
+        if (!TickPose::ReadEntry(pawn, 0, e)) return false;
+        Skeleton::Capsule caps[Skeleton::kMaxBoxes];
+        int n = TickPose::Capsules(pawn, e.xf, e.n, caps, Skeleton::kMaxBoxes);
+        for (int i = 0; i < n; ++i) {
+            if (caps[i].group != 1) continue;
+            t.head = Vector3(e.xf[i].px, e.xf[i].py, e.xf[i].pz);
+            t.capA = caps[i].a; t.capB = caps[i].b; t.capR = caps[i].radius;
+            t.tick = e.tick; t.ok = true;
+            return true;
+        }
+        return false;
     }
 
     // Once per game tick (tests/Script.hpp SampleConditions), the enemy bot's client pawn.
@@ -311,6 +343,32 @@ namespace Tests { namespace BoneDiff {
             if (d < bestD) { bestD = d; best = &s; }
         }
         g_acc.live.Add((cl.head - sv.head).Length());
+        // the tick pose against the server snapshot of its own tick
+        TpPose tp;
+        if (!ReadTickPose(pawn, tp)) ++g_acc.tpFail;
+        else {
+            const Pose* at = nullptr; const Pose* tb = nullptr; float tbD = 1e9f;
+            int nr = g_ringN < kRing ? g_ringN : kRing;
+            for (int i = 0; i < nr; ++i) {
+                const Pose& s = g_ring[i];
+                if (s.tick == tp.tick) at = &s;
+                if (abs(s.tick - tp.tick) > kBestWindow) continue;
+                float d = (tp.head - s.head).Length();
+                if (d < tbD) { tbD = d; tb = &s; }
+            }
+            if (cl.tick >= 0) g_acc.tpAge.Add((float)(cl.tick - tp.tick));
+            if (tb) { g_acc.tpBest.Add(tbD); g_acc.tpLag.Add((float)(tb->tick - tp.tick)); }
+            if (!at) ++g_acc.tpMiss;
+            else {
+                ++g_acc.tpN;
+                g_acc.tpHead.Add((tp.head - at->head).Length());
+                if (at->capOk) {
+                    Vector3 c = (tp.capA + tp.capB) * 0.5f;
+                    g_acc.tpCap.Add((c - (at->capA + at->capB) * 0.5f).Length());
+                    if (SegDist(c, at->capA, at->capB) - at->capR <= 0.f) ++g_acc.tpIn;
+                }
+            }
+        }
         if (best) { g_acc.best.Add(bestD); if (cl.tick >= 0) g_acc.lag.Add((float)(best->tick - cl.tick)); }
         if (!net) { ++g_acc.netMiss; return; }
         const Pose& s = *net;
@@ -327,6 +385,7 @@ namespace Tests { namespace BoneDiff {
         if (cl.capOk && s.capOk) {
             ++g_acc.capN;
             float out = SegDist((cl.capA + cl.capB) * 0.5f, s.capA, s.capB) - s.capR;
+            g_acc.cap.Add(((cl.capA + cl.capB) * 0.5f - (s.capA + s.capB) * 0.5f).Length());
             if (out <= 0.f) ++g_acc.capIn;
             g_acc.outCap.Add(out > 0.f ? out : 0.f);
         }
@@ -344,18 +403,22 @@ namespace Tests { namespace BoneDiff {
     inline std::string Line(const std::string& name) {
         const Acc& a = g_acc;
         if (!g_on && !a.samples) return {};
-        char b[1024];
+        char b[1536];
         int hn = a.head.n;
         snprintf(b, sizeof(b),
                  "[bonediff] %s: %s; %d samples, %d at the networked tick (net miss %d, fail %d, mismatch %d, server bones stale %d) | "
                  "client - server, net tick: head %.2f/%.2f neck %.2f/%.2f pelvis %.2f/%.2f (avg/max) | best within +-%d t: head %.2f/%.2f at %+.1f t | live head %.2f | "
                  "head offset in the bot's frame fwd %+.2f right %+.2f up %+.2f | client head centre in the server head capsule %d/%d (worst %.2f outside) | "
-                 "eye diff pitch %.2f/%.2f yaw %.2f/%.2f | server eye pitch %.1f yaw_rel %.1f, head %.1f above origin",
+                 "eye diff pitch %.2f/%.2f yaw %.2f/%.2f | server eye pitch %.1f yaw_rel %.1f, head %.1f above origin | "
+                 "head capsule centre: old %.2f/%.2f, tick pose %.2f/%.2f | tick pose (%d, fail %d, miss %d, age %.1f t): head %.2f/%.2f, "
+                 "in the server capsule %d/%d, best %.2f at %+.1f t",
                  name.c_str(), g_ready ? "server ok" : g_why, a.samples, hn, a.netMiss, a.fail, a.mismatch, a.stale,
                  a.head.Avg(), a.head.Max(), a.neck.Avg(), a.neck.Max(), a.pelvis.Avg(), a.pelvis.Max(),
                  kBestWindow, a.best.Avg(), a.best.Max(), a.lag.Avg(), a.live.Avg(),
                  hn ? a.fwd / hn : 0.0, hn ? a.right / hn : 0.0, hn ? a.up / hn : 0.0, a.capIn, a.capN, a.outCap.Max(),
-                 a.eyePitch.Avg(), a.eyePitch.Max(), a.eyeYaw.Avg(), a.eyeYaw.Max(), a.svPitch.Avg(), a.svYawRel.Avg(), a.svHeadH.Avg());
+                 a.eyePitch.Avg(), a.eyePitch.Max(), a.eyeYaw.Avg(), a.eyeYaw.Max(), a.svPitch.Avg(), a.svYawRel.Avg(), a.svHeadH.Avg(),
+                 a.cap.Avg(), a.cap.Max(), a.tpCap.Avg(), a.tpCap.Max(), a.tpN, a.tpFail, a.tpMiss, a.tpAge.Avg(),
+                 a.tpHead.Avg(), a.tpHead.Max(), a.tpIn, a.tpCap.n, a.tpBest.Avg(), a.tpLag.Avg());
         return b;
     }
 
@@ -366,6 +429,8 @@ namespace Tests { namespace BoneDiff {
         "bd_head_fwd", "bd_head_right", "bd_head_up", "bd_head_in_pct", "bd_head_out_max",
         "bd_eye_pitch_diff_avg", "bd_eye_pitch_diff_max", "bd_eye_yaw_diff_avg", "bd_eye_yaw_diff_max",
         "bd_sv_pitch", "bd_sv_yaw_rel", "bd_sv_head_height",
+        "bd_cap_avg", "bd_cap_max", "bd_tp_ok", "bd_tp_n", "bd_tp_fail", "bd_tp_miss", "bd_tp_head_avg", "bd_tp_head_max",
+        "bd_tp_cap_avg", "bd_tp_cap_max", "bd_tp_head_in_pct", "bd_tp_best_head_avg", "bd_tp_lag_avg", "bd_tp_age_avg",
     };
     inline bool Known(const std::string& m) { for (auto* k : kMetrics) if (m == k) return true; return false; }
 
@@ -404,6 +469,20 @@ namespace Tests { namespace BoneDiff {
         else if (m == "bd_sv_pitch") v = a.svPitch.Avg();
         else if (m == "bd_sv_yaw_rel") v = a.svYawRel.Avg();
         else if (m == "bd_sv_head_height") v = a.svHeadH.Avg();
+        else if (m == "bd_cap_avg") v = a.cap.Avg();
+        else if (m == "bd_cap_max") v = a.cap.Max();
+        else if (m == "bd_tp_ok") v = TickPose::g_ok ? 1.0 : 0.0;
+        else if (m == "bd_tp_n") v = a.tpN;
+        else if (m == "bd_tp_fail") v = a.tpFail;
+        else if (m == "bd_tp_miss") v = a.tpMiss;
+        else if (m == "bd_tp_head_avg") v = a.tpHead.Avg();
+        else if (m == "bd_tp_head_max") v = a.tpHead.Max();
+        else if (m == "bd_tp_cap_avg") v = a.tpCap.Avg();
+        else if (m == "bd_tp_cap_max") v = a.tpCap.Max();
+        else if (m == "bd_tp_head_in_pct") v = a.tpCap.n ? 100.0 * a.tpIn / a.tpCap.n : nan;
+        else if (m == "bd_tp_best_head_avg") v = a.tpBest.Avg();
+        else if (m == "bd_tp_lag_avg") v = a.tpLag.Avg();
+        else if (m == "bd_tp_age_avg") v = a.tpAge.Avg();
         else return false;
         return true;
     }

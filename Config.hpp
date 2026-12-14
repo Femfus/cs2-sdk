@@ -132,7 +132,9 @@ struct Config {
 
     // ---- Ragebot backtrack (features/Records.hpp) ----
     bool  rage_backtrack    = true;   // shoot older records of a target (server lag compensation)
-    int   rage_bt_ms        = 200;    // how far back, ms (1-200; the server's sv_maxunlag also limits it)
+    int   rage_bt_ms        = 1000;   // how far back, ms (1-1000; the server's sv_maxunlag also limits it)
+    bool  rage_tickpose     = false;  // aim at the game's per-tick hitbox poses (features/TickPose.hpp) instead of the rendered bones
+    int   rage_tp_timing    = 0;      // with rage_tickpose: shot timing 0 = the frame's captured history timing, 1 = render tick sim tick + 1, fraction 0
 
     // ---- Online log (features/OnlineLog.hpp) ----
     bool  online_log        = true;   // [olog] lines in log.txt: every ragebot shot + outcome, summaries, camera under anti-aim, bhop

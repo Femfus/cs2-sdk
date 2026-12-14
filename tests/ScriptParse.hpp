@@ -195,6 +195,9 @@ namespace Tests { namespace Script {
         "loss_n", "loss_worst",
         // backtrack (features/Records.hpp; tests/ScriptBacktrack.hpp, tests/scripts/rage_backtrack.txt)
         "bt_on", "bt_presses", "bt_live_presses", "bt_shots", "bt_hits", "bt_misses", "bt_hitrate", "bt_age_min", "bt_age_max", "bt_age_avg", "bt_nolive", "bt_picks", "bt_applied", "bt_apply_fail", "bt_check_moved", "bt_teleports", "bt_still", "bt_evals", "bt_traces", "bt_age_seen", "bt_records", "bt_truth_n", "bt_lc_head_max", "bt_lc_pos_max", "bt_lc_fallback", "live_lc_head_max",
+        "live_lc_head_avg", "live_truth_n", "live_shots", "live_hits", "live_hitrate",
+        "bt_tp_on", "bt_tp_ok", "bt_tp_captures", "bt_tp_stale", "bt_tp_gaps", "bt_tp_fail", "bt_tp_timed", "bt_tp_live_shots",
+        "bt_prio_picks", "bt_aw", "bt_aw_hits", "bt_ovr_sets", "bt_ovr_busy", "bt_render_diff",
         // counters (tests/ScriptCounters.hpp)
         "ground0_pct", "jump_cancels", "user_strips", "seed_tick_diff", "fb_traces", "gate_dropped", "gate_unfixable", "truth_other",
         "aa_ticks", "aa_active_pct", "aa_yield_ticks", "aa_fires", "aa_fire_fake",

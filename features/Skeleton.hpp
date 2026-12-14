@@ -523,12 +523,26 @@ namespace Skeleton {
     struct CapsOverride { uintptr_t pawn = 0; int n = 0; const Capsule* caps = nullptr; };
     inline CapsOverride g_capsOverride{};
 
+    // Tick poses (rage_tickpose, features/Records.hpp + TickPose.hpp): while g_livePoseOn, a
+    // pawn's capsules for the ragebot (tick >= 0) are its newest tick record's instead of the
+    // rendered bones. Set per decision tick by Records::Capture, game thread only.
+    inline CapsOverride g_livePose[65]{};
+    inline bool         g_livePoseOn = false;
+
     // HitboxPoints through the cache. tick < 0: no caching.
     inline int HitboxPointsAt(uintptr_t pawn, int tick, Capsule* out, int cap) {
         if (tick >= 0 && pawn && pawn == g_capsOverride.pawn && g_capsOverride.caps) {
             int n = g_capsOverride.n < cap ? g_capsOverride.n : cap;
             memcpy(out, g_capsOverride.caps, sizeof(Capsule) * (size_t)(n > 0 ? n : 0));
             return n;
+        }
+        if (tick >= 0 && pawn && g_livePoseOn) {
+            for (const CapsOverride& lp : g_livePose) {
+                if (lp.pawn != pawn || !lp.caps) continue;
+                int n = lp.n < cap ? lp.n : cap;
+                memcpy(out, lp.caps, sizeof(Capsule) * (size_t)(n > 0 ? n : 0));
+                return n;
+            }
         }
         if (tick < 0 || !pawn) return HitboxPoints(pawn, out, cap);
         uintptr_t bones = BoneArray(Node(pawn));

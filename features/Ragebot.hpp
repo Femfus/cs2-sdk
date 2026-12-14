@@ -2404,7 +2404,10 @@ namespace Ragebot {
     // Skeleton::g_capsOverride) and the press's history entry gets its timing
     // (Records::ApplyShot). Tests: Records::g_dbgForce (dbg.bt_force): any record point wins;
     // Records::g_dbgPeek (dbg.bt_peek): the live result is dropped (only records are shot).
-    // No autowall on records (the engine's bullet would meet the pawn where it is now).
+    // Autowall on a record only while the engine's hitbox override shows it (tick poses,
+    // Records::Override true): otherwise the engine's bullet would meet the pawn where it is
+    // now. Tick poses also bring priority records (the target fired / pitched up, Records::Pick):
+    // looked at first, even with the live head visible, and winning a tie with the live point.
     constexpr int kBtTraces = 6, kBtPerRec = 2, kBtCands = 2;
     inline volatile LONG g_btChosen = 0;   // decisions that went to an older record
 
@@ -2453,7 +2456,7 @@ namespace Ragebot {
         const Result live = Records::g_dbgPeek ? Result{} : liveIn;
         if (!g_cfg.rage_backtrack || Records::g_liveTick != g_tick) return live;
         bool force = Records::g_dbgForce;   // tests: a record whenever one has a point (oldest first)
-        if (!force && live.found && !live.wall && live.hitbox == HbHead) return live;
+        if (!force && live.found && !live.wall && live.hitbox == HbHead && !Records::HasPriority(live.slot)) return live;
         if (!live.found || live.wall) InterlockedIncrement(&Records::g_noLive);
         PROFILE_ZONE_PER("rage backtrack", "game", DecideZone());
         struct Tg { int slot; float fov; };
@@ -2474,24 +2477,43 @@ namespace Ragebot {
         int used = 0;
         Point pts[kMaxPoints];
         for (int ti = 0; ti < nt && ti < kBtCands && used < kBtTraces; ++ti) {
-            const Records::Record* recs[2];
+            const Records::Record* recs[Records::kPick];
             int nr = Records::Pick(ts[ti].slot, recs);
             for (int k = 0; k < nr && used < kBtTraces; ++k) {
                 const Records::Record* rec = recs[k];
-                Records::Override(rec);
+                bool engineSees = Records::Override(rec);   // engine traces hit the record (tick poses)
+                bool prio = rec->tp && rec->Priority() > 0;
                 InterlockedIncrement(&Records::g_evals);
                 int np = BuildPoints(rec->pawn, eye, false, pts, kMaxPoints, g_tick);
                 for (int j = 0, per = 0; j < np && per < kBtPerRec && used < kBtTraces; ++j) {
                     const Point& p = pts[j];
-                    if (best.found && !best.wall && p.hitbox >= best.hitbox) break;   // nothing better left here
+                    // nothing better left here (a priority record also takes a tie with a live point)
+                    if (best.found && !best.wall && (p.hitbox > best.hitbox || (p.hitbox == best.hitbox && (!prio || bestRec)))) break;
                     float dmg = -1.f; int hg = p.group;
                     if (!GroupOk(rec->pawn, eye, p, hg)) continue;   // analytic: before the trace
                     ++per;
                     int t0 = traces;
+                    // (RecordPointVisible also with the engine override: a stop on the pawn
+                    // counts only on the record's capsules, right whether or not the trace
+                    // reads the override)
                     bool vis = RecordPointVisible(local, eye, p.pos, rec->pawn, *rec, traces);
                     used += traces - t0;
                     if (!vis) {
                         if (!Trace::Ok()) { Records::Override(nullptr); return live; }
+                        // a wallbang on the record: only with the engine seeing it, and only
+                        // where the live result has no visible point
+                        if (engineSees && g_awTick && (!best.found || best.wall) && used + kAwCost <= kBtTraces &&
+                            g_awCalls < kAwPerTick && !WallSkip(rec->pawn, eye, p)) {
+                            int walls = 0;
+                            used += kAwCost; traces += kAwCost;
+                            InterlockedIncrement(&Records::g_btAw);
+                            if (WallDamageOk(rec->pawn, eye, p, dmg, walls) && (!best.found || p.hitbox < best.hitbox)) {
+                                InterlockedIncrement(&Records::g_btAwHits);
+                                best = { true, ts[ti].slot, rec->pawn, p.pos, p.hitbox, p.index, true, dmg, walls };
+                                bestRec = rec;
+                                break;
+                            }
+                        }
                         continue;
                     }
                     if (!VisibleDamageOk(rec->pawn, eye, p, dmg, hg)) continue;
@@ -2755,7 +2777,7 @@ namespace Ragebot {
             Profile::Scope zDecide(DecideZone());
             int64_t q0 = Profile::Now();
             g_tick = tick;
-            Records::Tick(ctx, g_cfg.rage_backtrack, g_cfg.rage_team_check);   // backtrack records of this tick
+            Records::Tick(ctx, g_cfg.rage_backtrack || g_cfg.rage_tickpose, g_cfg.rage_team_check);   // records of this tick (backtrack / tick poses)
             g_pressPrev = g_pressNow; g_scopePrev = g_scopeNow;
             // turned off with a press held and back on within its release tick: let go here
             if (g_offRel.tick == tick) { g_pressPrev |= g_offRel.attack; g_scopePrev |= g_offRel.attack2; }
@@ -2795,6 +2817,7 @@ namespace Ragebot {
                 int nCands = 0;
                 Result r = Scan(local, eye, view, traces, reused, budget, &nCands);
                 r = BacktrackPick(local, eye, view, r, traces);   // an older record of a target instead (backtrack)
+                if (r.found) Records::SelectLive(g_tick, r.slot);  // tick poses: the live target's own tick record (its timing)
                 g_lastCands = nCands;
                 InterlockedIncrement(&g_scans);
                 g_traces = traces; g_reused = reused;

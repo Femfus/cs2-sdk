@@ -542,6 +542,7 @@ namespace Hooks {
         SchemaTable::Apply();      // field offsets by class/field name
         Ragebot::Resolve();        // weapon / tick base / scope / immunity fields
         Skeleton::Init();          // CModel bone-name offsets, checked against the game's accessors
+        TickPose::Init();          // hitbox history / override offsets from the game's code (rage_tickpose)
         Trace::Resolve();          // engine trace (camera collision + visibility)
         AimPunch::Resolve();       // recoil: the game's aim punch function (ragebot recoil compensation)
         ShotLog::Resolve();        // server hit counter (shot log / tests)

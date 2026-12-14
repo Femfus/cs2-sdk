@@ -1168,6 +1168,24 @@ inside the server's head capsule), `bd_head_out_max` (the farthest it lay outsid
 (server head bone above its origin: a sanity check that the server bones are world-space). The case's
 `[bonediff]` line has all of them.
 
+Tick poses (T76, `features/TickPose.hpp`): every bonediff sample also reads the enemy pawn's own
+hitbox history (the game's per-sim-tick hitbox transforms, newest entry) and compares it with the
+server snapshot of that entry's tick: `bd_tp_n` / `bd_tp_fail` / `bd_tp_miss`, `bd_tp_head_avg` /
+`_max` (head bone), `bd_tp_cap_avg` / `_max` (head capsule centre; `bd_cap_avg` / `_max` is the same
+for the old rendered pose at the networked tick: the like-for-like pair), `bd_tp_head_in_pct`,
+`bd_tp_best_head_avg` / `bd_tp_lag_avg` (closest server snapshot within +-8 ticks and its offset:
+non-zero = the history key is off), `bd_tp_age_avg` (networked tick - entry tick), `bd_tp_ok`.
+
+Tick-pose ragebot metrics (`rage_tickpose`, `rage_tp_timing`; `tests/ScriptBacktrack.hpp`, A/B cases
+`tp_*` in `rage_backtrack.txt` and `f_tp*_t*` in `rage_aa_target.txt`): `bt_tp_on` / `bt_tp_ok`,
+`bt_tp_captures`, `bt_tp_stale`, `bt_tp_gaps`, `bt_tp_fail`, `bt_tp_timed` (presses with render tick =
+sim tick + 1, fraction 0), `bt_tp_live_shots` (live presses at the target's own tick record),
+`bt_prio_picks` (records where the target fired / pitched up), `bt_aw` / `bt_aw_hits` (record
+autowall, engine override on), `bt_ovr_sets` / `bt_ovr_busy`, `bt_render_diff` (render time - the
+sv_interp0 interp time of our history entries), and for the live presses `live_shots`, `live_hits`,
+`live_hitrate`, `live_truth_n`, `live_lc_head_avg` (next to `live_lc_head_max`). Test switch
+`dbg.tp_override 0` keeps the engine hitbox override off (traces meet the rendered pose).
+
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument
 check in `Expander::Check`, its action in `Script::Exec`, its timeout in `TimeoutOf`. ShotLog

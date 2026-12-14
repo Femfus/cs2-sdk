@@ -16,7 +16,9 @@
 # of head / neck / pelvis at the client's networked tick (avg / max), the best match within +-8
 # ticks and its tick offset, the head offset in the bot's frame (fwd / right / up, client minus
 # server), whether the client head capsule centre lies inside the server's head capsule, and the
-# eye angles (client vs server). Metrics bd_* (tests/README.md "bonediff").
+# eye angles (client vs server). Metrics bd_* (tests/README.md "bonediff"). T76: every case also
+# compares the TICK pose (the game's hitbox history entry, features/TickPose.hpp) with the server
+# snapshot of its tick: bd_tp_* next to the old (rendered) pose's bd_cap_* / bd_head_in_pct.
 # The checks only make sure the measurement ran (server reader up, samples at the networked tick,
 # the pose the case wants on the server); the distances are the result, not pass / fail (yet).
 # Run:  python tests/run.py scripts/bonediff.txt [dist=800] [hold=4] [jit=60]
@@ -53,6 +55,16 @@ expect bd_mismatch == 0
 expect bd_sv_head_height >= 30
 expect bd_sv_head_height <= 80
 expect bd_head_avg >= 0   # informational: the result
+expect bd_tp_ok == 1      # T76: the hitbox history offsets verified (features/TickPose.hpp)
+expect bd_tp_n >= 32      # tick-pose samples paired with the server snapshot of their tick
+expect bd_tp_lag_avg >= -0.5   # the history key is the server's sim tick (closest snapshot at offset 0)
+expect bd_tp_lag_avg <= 0.5
+show bd_cap_avg           # old pose (rendered bones): head capsule centre vs the server's, units
+show bd_tp_cap_avg        # tick pose: the same, at the entry's own tick
+show bd_head_in_pct
+show bd_tp_head_in_pct
+show bd_tp_head_max
+show bd_tp_age_avg
 expect bd_sv_yaw_rel <= 30
 expect bd_sv_pitch <= 10
 expect bd_sv_pitch >= -10
@@ -78,6 +90,16 @@ expect bd_mismatch == 0
 expect bd_sv_head_height >= 30
 expect bd_sv_head_height <= 80
 expect bd_head_avg >= 0   # informational: the result
+expect bd_tp_ok == 1      # T76: the hitbox history offsets verified (features/TickPose.hpp)
+expect bd_tp_n >= 32      # tick-pose samples paired with the server snapshot of their tick
+expect bd_tp_lag_avg >= -0.5   # the history key is the server's sim tick (closest snapshot at offset 0)
+expect bd_tp_lag_avg <= 0.5
+show bd_cap_avg           # old pose (rendered bones): head capsule centre vs the server's, units
+show bd_tp_cap_avg        # tick pose: the same, at the entry's own tick
+show bd_head_in_pct
+show bd_tp_head_in_pct
+show bd_tp_head_max
+show bd_tp_age_avg
 expect bd_sv_yaw_rel >= 150
 expect bd_sv_pitch <= 10
 expect bd_sv_pitch >= -10
@@ -103,6 +125,16 @@ expect bd_mismatch == 0
 expect bd_sv_head_height >= 30
 expect bd_sv_head_height <= 80
 expect bd_head_avg >= 0   # informational: the result
+expect bd_tp_ok == 1      # T76: the hitbox history offsets verified (features/TickPose.hpp)
+expect bd_tp_n >= 32      # tick-pose samples paired with the server snapshot of their tick
+expect bd_tp_lag_avg >= -0.5   # the history key is the server's sim tick (closest snapshot at offset 0)
+expect bd_tp_lag_avg <= 0.5
+show bd_cap_avg           # old pose (rendered bones): head capsule centre vs the server's, units
+show bd_tp_cap_avg        # tick pose: the same, at the entry's own tick
+show bd_head_in_pct
+show bd_tp_head_in_pct
+show bd_tp_head_max
+show bd_tp_age_avg
 expect bd_sv_yaw_rel <= 30
 expect bd_sv_pitch >= 80
 
@@ -127,6 +159,16 @@ expect bd_mismatch == 0
 expect bd_sv_head_height >= 30
 expect bd_sv_head_height <= 80
 expect bd_head_avg >= 0   # informational: the result
+expect bd_tp_ok == 1      # T76: the hitbox history offsets verified (features/TickPose.hpp)
+expect bd_tp_n >= 32      # tick-pose samples paired with the server snapshot of their tick
+expect bd_tp_lag_avg >= -0.5   # the history key is the server's sim tick (closest snapshot at offset 0)
+expect bd_tp_lag_avg <= 0.5
+show bd_cap_avg           # old pose (rendered bones): head capsule centre vs the server's, units
+show bd_tp_cap_avg        # tick pose: the same, at the entry's own tick
+show bd_head_in_pct
+show bd_tp_head_in_pct
+show bd_tp_head_max
+show bd_tp_age_avg
 expect bd_sv_yaw_rel >= 150
 expect bd_sv_pitch >= 80
 
@@ -151,6 +193,16 @@ expect bd_mismatch == 0
 expect bd_sv_head_height >= 30
 expect bd_sv_head_height <= 80
 expect bd_head_avg >= 0   # informational: the result
+expect bd_tp_ok == 1      # T76: the hitbox history offsets verified (features/TickPose.hpp)
+expect bd_tp_n >= 32      # tick-pose samples paired with the server snapshot of their tick
+expect bd_tp_lag_avg >= -0.5   # the history key is the server's sim tick (closest snapshot at offset 0)
+expect bd_tp_lag_avg <= 0.5
+show bd_cap_avg           # old pose (rendered bones): head capsule centre vs the server's, units
+show bd_tp_cap_avg        # tick pose: the same, at the entry's own tick
+show bd_head_in_pct
+show bd_tp_head_in_pct
+show bd_tp_head_max
+show bd_tp_age_avg
 expect bd_sv_yaw_rel >= 60
 expect bd_sv_yaw_rel <= 120
 
@@ -175,6 +227,16 @@ expect bd_mismatch == 0
 expect bd_sv_head_height >= 30
 expect bd_sv_head_height <= 80
 expect bd_head_avg >= 0   # informational: the result
+expect bd_tp_ok == 1      # T76: the hitbox history offsets verified (features/TickPose.hpp)
+expect bd_tp_n >= 32      # tick-pose samples paired with the server snapshot of their tick
+expect bd_tp_lag_avg >= -0.5   # the history key is the server's sim tick (closest snapshot at offset 0)
+expect bd_tp_lag_avg <= 0.5
+show bd_cap_avg           # old pose (rendered bones): head capsule centre vs the server's, units
+show bd_tp_cap_avg        # tick pose: the same, at the entry's own tick
+show bd_head_in_pct
+show bd_tp_head_in_pct
+show bd_tp_head_max
+show bd_tp_age_avg
 expect bd_sv_yaw_rel >= 60
 expect bd_sv_yaw_rel <= 120
 expect bd_sv_pitch >= 80
@@ -198,6 +260,16 @@ expect bd_mismatch == 0
 expect bd_sv_head_height >= 30
 expect bd_sv_head_height <= 80
 expect bd_head_avg >= 0   # informational: the result
+expect bd_tp_ok == 1      # T76: the hitbox history offsets verified (features/TickPose.hpp)
+expect bd_tp_n >= 32      # tick-pose samples paired with the server snapshot of their tick
+expect bd_tp_lag_avg >= -0.5   # the history key is the server's sim tick (closest snapshot at offset 0)
+expect bd_tp_lag_avg <= 0.5
+show bd_cap_avg           # old pose (rendered bones): head capsule centre vs the server's, units
+show bd_tp_cap_avg        # tick pose: the same, at the entry's own tick
+show bd_head_in_pct
+show bd_tp_head_in_pct
+show bd_tp_head_max
+show bd_tp_age_avg
 expect bd_sv_pitch >= 80
 
 case mv_facing facing us, pitch 0, moving: the bot copies us walking left / right
@@ -223,6 +295,16 @@ expect bd_mismatch == 0
 expect bd_sv_head_height >= 30
 expect bd_sv_head_height <= 80
 expect bd_head_avg >= 0   # informational: the result
+expect bd_tp_ok == 1      # T76: the hitbox history offsets verified (features/TickPose.hpp)
+expect bd_tp_n >= 32      # tick-pose samples paired with the server snapshot of their tick
+expect bd_tp_lag_avg >= -0.5   # the history key is the server's sim tick (closest snapshot at offset 0)
+expect bd_tp_lag_avg <= 0.5
+show bd_cap_avg           # old pose (rendered bones): head capsule centre vs the server's, units
+show bd_tp_cap_avg        # tick pose: the same, at the entry's own tick
+show bd_head_in_pct
+show bd_tp_head_in_pct
+show bd_tp_head_max
+show bd_tp_age_avg
 expect bd_sv_pitch <= 10
 
 case mv_back_down its back to us, pitch down, moving: the bot copies us walking left / right
@@ -248,6 +330,16 @@ expect bd_mismatch == 0
 expect bd_sv_head_height >= 30
 expect bd_sv_head_height <= 80
 expect bd_head_avg >= 0   # informational: the result
+expect bd_tp_ok == 1      # T76: the hitbox history offsets verified (features/TickPose.hpp)
+expect bd_tp_n >= 32      # tick-pose samples paired with the server snapshot of their tick
+expect bd_tp_lag_avg >= -0.5   # the history key is the server's sim tick (closest snapshot at offset 0)
+expect bd_tp_lag_avg <= 0.5
+show bd_cap_avg           # old pose (rendered bones): head capsule centre vs the server's, units
+show bd_tp_cap_avg        # tick pose: the same, at the entry's own tick
+show bd_head_in_pct
+show bd_tp_head_in_pct
+show bd_tp_head_max
+show bd_tp_age_avg
 expect bd_sv_pitch >= 80
 
 case walk the bot walking its own route, no anti-aim
@@ -265,6 +357,16 @@ expect bd_mismatch == 0
 expect bd_sv_head_height >= 30
 expect bd_sv_head_height <= 80
 expect bd_head_avg >= 0   # informational: the result
+expect bd_tp_ok == 1      # T76: the hitbox history offsets verified (features/TickPose.hpp)
+expect bd_tp_n >= 32      # tick-pose samples paired with the server snapshot of their tick
+expect bd_tp_lag_avg >= -0.5   # the history key is the server's sim tick (closest snapshot at offset 0)
+expect bd_tp_lag_avg <= 0.5
+show bd_cap_avg           # old pose (rendered bones): head capsule centre vs the server's, units
+show bd_tp_cap_avg        # tick pose: the same, at the entry's own tick
+show bd_head_in_pct
+show bd_tp_head_in_pct
+show bd_tp_head_max
+show bd_tp_age_avg
 
 bonediff off
 set aa_yaw_offset 0
