@@ -135,7 +135,10 @@ namespace ESP {
                 bool fresh = now - s_seen[i] > 200 ||
                              fabsf(p[0] - bx) > width || fabsf(p[1] - by) > height ||
                              fabsf(p[3] - height) > height * 0.5f;
-                const float k = fresh ? 1.f : 0.45f;
+                // time-based: the same 0.45 per frame as before at 144 fps, independent of fps
+                float dt = ImGui::GetIO().DeltaTime;
+                dt = dt > 0.f ? (dt < 0.1f ? dt : 0.1f) : 1.f / 144.f;
+                const float k = fresh ? 1.f : 1.f - expf(-86.f * dt);
                 p[0] += (bx - p[0]) * k;  p[1] += (by - p[1]) * k;
                 p[2] += (width - p[2]) * k; p[3] += (height - p[3]) * k;
                 s_seen[i] = now;

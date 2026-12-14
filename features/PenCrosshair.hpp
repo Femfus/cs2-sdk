@@ -59,11 +59,13 @@ namespace PenCrosshair {
                           float rangeMod, int team, PenOut* out) {
             using namespace Autowall::detail;
             out->records = 0; out->firstSolid = -1; out->walls = 0; out->dmg = 0.f; out->after = -1;
+            volatile bool built = false;   // the trace data was initialised: a fault after it still runs its destructor
             __try {
                 uint8_t* td = g_td;
                 uint8_t* f  = g_filter;
                 memset(f, 0, sizeof(g_filter));
                 fInitTraceData(td);
+                built = true;
                 fInitFilter(f, reinterpret_cast<void*>(skip), Trace::kMaskShot, 3, 0x0F);
                 f[o_fOrByte] |= v_fOrByte;
                 *reinterpret_cast<uint64_t*>(f + o_fOrQword) |= v_fOrQword;
@@ -84,9 +86,13 @@ namespace PenCrosshair {
                 if (out->firstSolid >= 0 && out->after < 0 && n - 1 > out->firstSolid) { out->after = n - 1; --out->walls; }
                 if (out->after >= 0 && recs)
                     out->dmg = *reinterpret_cast<float*>(recs + (size_t)out->after * kEntryStride + 8);
+                built = false;
                 fDtor(td);
                 return 1;
             } __except (EXCEPTION_EXECUTE_HANDLER) {
+                // the chain faulted part way: release what the trace data holds (its own guard: the
+                // half-built state may fault again) before the shared buffer is initialised over it
+                if (built) { __try { fDtor(g_td); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
                 return -1;
             }
         }

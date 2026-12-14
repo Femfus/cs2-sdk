@@ -408,6 +408,16 @@ namespace Chams {
             }
         }
 
+        // Hook statistics (tests / debug): many render job threads run the hook at once, so the
+        // shared counters are only touched in test builds (no cache-line traffic per draw otherwise).
+        inline void Count(std::atomic<long>& c) {
+#if SDK_TESTS
+            c.fetch_add(1, std::memory_order_relaxed);
+#else
+            (void)c;
+#endif
+        }
+
         inline void DrawWith(void* desc, void* ctx, uint8_t* e, void* view, void* layer, void* a7, void* a8,
                              uintptr_t mat, uint32_t col) {
             uintptr_t oldMat = Read<uintptr_t>((uintptr_t)e + kMat);
@@ -426,7 +436,7 @@ namespace Chams {
                 return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);
             const uint32_t mode = LayerMode(layer);
             if (mode != kModeCsgoForward) return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);   // depth / shadow / ...: not ours
-            g_calls.fetch_add(1, std::memory_order_relaxed);
+            Count(g_calls);
             int np = g_passN.load(std::memory_order_acquire);
             int no = g_ovN.load(std::memory_order_acquire);
             if (np < 0 || np > kMaxPass || no < 0 || no > kMaxPass || (np == 0 && no == 0))
@@ -454,29 +464,31 @@ namespace Chams {
                     g_probeBudget.fetch_sub(1, std::memory_order_relaxed) > 0) Probe(e);
                 int kind = Classify(e);
                 if (!kind) continue;
-                g_ownerOk.store(true, std::memory_order_relaxed);
+                if (!g_ownerOk.load(std::memory_order_relaxed)) g_ownerOk.store(true, std::memory_order_relaxed);
                 if (!ColorVerified(e)) continue;
+#if SDK_TESTS
                 NoteSeen(g_layerSeen, g_layerN, (uintptr_t)layer, mode);
                 NoteSeen(g_viewSeen, nullptr, (uintptr_t)view);
+#endif
                 if (i > start) oDrawArray(desc, ctx, arr + (size_t)start * kStride, i - start, view, layer, a7, a8);
                 if (xqz) {
                     for (int p = 0; p < np; ++p) DrawWith(desc, ctx, e, view, layer, a7, a8, mat[p][1], col[p][1]);
-                    g_xqzDraws.fetch_add(1, std::memory_order_relaxed);
+                    Count(g_xqzDraws);
                 }
                 if (oxqz) {
                     for (int p = 0; p < no; ++p) DrawWith(desc, ctx, e, view, layer, a7, a8, omat[p][1], ocol[p][1]);
-                    g_ovXqzDraws.fetch_add(1, std::memory_order_relaxed);
+                    Count(g_ovXqzDraws);
                 }
                 if (np > 0) for (int p = 0; p < np; ++p) DrawWith(desc, ctx, e, view, layer, a7, a8, mat[p][0], col[p][0]);
                 else {   // chams off, overlay on: the model as the game draws it, the overlay over it
                     oDrawArray(desc, ctx, e, 1, view, layer, a7, a8);
-                    g_origDraws.fetch_add(1, std::memory_order_relaxed);
+                    Count(g_origDraws);
                 }
                 if (no > 0) {
                     for (int p = 0; p < no; ++p) DrawWith(desc, ctx, e, view, layer, a7, a8, omat[p][0], ocol[p][0]);
-                    g_ovDraws.fetch_add(1, std::memory_order_relaxed);
+                    Count(g_ovDraws);
                 }
-                (kind == 1 ? g_enemyDraws : g_teamDraws).fetch_add(1, std::memory_order_relaxed);
+                Count(kind == 1 ? g_enemyDraws : g_teamDraws);
                 start = i + 1;
             }
             if (start < n) oDrawArray(desc, ctx, arr + (size_t)start * kStride, n - start, view, layer, a7, a8);
@@ -1091,7 +1103,10 @@ namespace Chams {
     }
 
     // The colour of a pass with this role at time t; base = the visible or the hidden colour.
-    inline uint32_t RoleColor(int role, const float base[4], double t) {
+    // hiddenTint (the style's through-walls copy): the roles that do not follow `base` (secondary,
+    // sparkles, rainbow, rim) are multiplied by it, so the hidden colour shows on every style
+    // (a white hidden colour leaves them as they are).
+    inline uint32_t RoleColor(int role, const float base[4], double t, const float* hiddenTint = nullptr) {
         const Config& c = g_cfg;
         float o[4] = { base[0], base[1], base[2], base[3] };
         double ph = t * c.chams_anim_speed, oph = t * c.chams_ov_speed;
@@ -1131,6 +1146,10 @@ namespace Chams {
             o[3] = c.chams_ov_col[3];
             break;
         default: break;
+        }
+        if (hiddenTint && (role == RSec || role == RStar || role == RRainbow || role == RRimPulse)) {
+            for (int k = 0; k < 3; ++k) o[k] *= hiddenTint[k];
+            o[3] = base[3];   // the hidden colour's alpha (RStar / RRainbow had it already)
         }
         return Pack(o);
     }
@@ -1243,21 +1262,26 @@ namespace Chams {
         // Only usable materials (every texture loaded) are published; the style and the overlay
         // each on their own (one unavailable: the other still draws).
         auto publish = [&](const StyleDef* d, std::atomic<uintptr_t> (*pm)[2], std::atomic<uint32_t> (*pc)[2],
-                           std::atomic<int>& pn, const float* vis, const float* hid) {
+                           std::atomic<int>& pn, const float* vis, const float* hid, const float* hidTint) {
             if (!DefReady(d)) { pn.store(0, std::memory_order_release); return 0; }
             for (int p = 0; p < d->n; ++p)
                 for (int z = 0; z < 2; ++z) {
                     pm[p][z].store(g_live[d->p[p].mat].mat[z], std::memory_order_relaxed);
-                    pc[p][z].store(RoleColor(d->p[p].role, z ? hid : vis, now), std::memory_order_relaxed);
+                    pc[p][z].store(RoleColor(d->p[p].role, z ? hid : vis, now, z ? hidTint : nullptr), std::memory_order_relaxed);
                 }
             pn.store(d->n, std::memory_order_release);
             return d->n;
         };
-        int np = publish(sd, g_passMat, g_passCol, g_passN, g_cfg.chams_col_vis, g_cfg.chams_col_xqz);
-        int no = publish(od, g_ovMat, g_ovCol, g_ovN, g_cfg.chams_ov_col, g_cfg.chams_ov_col);
+        int np = publish(sd, g_passMat, g_passCol, g_passN, g_cfg.chams_col_vis, g_cfg.chams_col_xqz, g_cfg.chams_col_xqz);
+        int no = publish(od, g_ovMat, g_ovCol, g_ovN, g_cfg.chams_ov_col, g_cfg.chams_ov_col, nullptr);
         g_passes = np;
         g_ovPasses = no;
+#if SDK_TESTS
+        // a full texture-binding walk: only for the test metric chams_textures_ok
         g_texturesOk = (np || no) && (!sd || np) && (!od || no) && PassesTexOk(sd) && PassesTexOk(od) ? 1 : 0;
+#else
+        g_texturesOk = (np || no) && (!sd || np) && (!od || no) ? 1 : 0;
+#endif
 
         if (np) {
             uint32_t shown = 0; bool shownSet = false;

@@ -31,10 +31,12 @@
 //   - damage:    the health drop of every other player per tick (exact damage; a drop to 0
 //                or the pawn leaving the alive list = kill, damage = the health it had left).
 //   - pairing:   credits and drops wait up to kWindow ticks for each other (the two fields
-//                can arrive in different snapshots); when both exist, every waiting drop is
-//                ours and the credits are spent. Drops from others (teammates, falls,
-//                grenades) never get a credit and expire. Without the counter: drops within
-//                kWindow ticks of our own shot (weapon's next attack tick moved forward).
+//                can arrive in different snapshots); each credit releases one waiting drop,
+//                the ragebot's target first, then the drop whose pawn lies closest to our
+//                shot line. Only enemies' drops are kept (teammates are never credited).
+//                Drops nobody claims (others' hits, falls, grenades) expire. Without the
+//                counter: every enemy drop within kWindow ticks of our own shot (weapon's
+//                next attack tick moved forward).
 //   - position:  the ragebot's aimed point when its last shot went to that target, else the
 //                point on the target's hitbox capsules closest to the line of our last shot
 //                (eye + view angles + aim punch). Headshot = that capsule is hitgroup 1 (or
@@ -123,7 +125,9 @@ namespace HitFx {
         }
 
         // Where on `pawn` the shot along eye/ang most likely landed; head = hitgroup 1.
-        inline Vector3 HitPoint(uintptr_t pawn, const Vector3& eye, const Vector3& ang, bool& head) {
+        // `miss` (optional): how far the shot line passes outside the closest capsule (<= 0 = through
+        // it); 1e30 when the pawn has no readable hitboxes.
+        inline Vector3 HitPoint(uintptr_t pawn, const Vector3& eye, const Vector3& ang, bool& head, float* miss = nullptr) {
             head = false;
             Skeleton::Capsule caps[Skeleton::kMaxBoxes];
             int n = Skeleton::HitboxPoints(pawn, caps, Skeleton::kMaxBoxes);
@@ -143,6 +147,7 @@ namespace HitFx {
                     head = caps[i].group == 1;
                 }
             }
+            if (miss) *miss = best;
             if (best < 1e29f && std::isfinite(out.x) && std::isfinite(out.z)) return out;
             return GetAbsOrigin(pawn) + Vector3(0.f, 0.f, 48.f);   // no hitboxes: chest height
         }
@@ -154,11 +159,25 @@ namespace HitFx {
             ReleaseSRWLockExclusive(&g_lock);
         }
 
+        inline bool RageOwns(const Drop& d, const TickContext& ctx) {
+            bool rageLast = ctx.tick - g_rageTick <= kShotAge && g_rageTick >= g_fireTick - ShotLog::kFireTicks;
+            return rageLast && g_rage.slot == d.slot && g_rage.pawn == d.pawn;
+        }
+
+        // How well a drop matches our last shot (lower = better): the ragebot's target first,
+        // then the distance from the shot line to the pawn's hitboxes.
+        inline float MatchScore(const Drop& d, const TickContext& ctx) {
+            if (RageOwns(d, ctx)) return -1e30f;
+            bool recent = ctx.tick - g_fireTick <= kShotAge, head = false;
+            float miss = 1e30f;
+            HitPoint(d.pawn, recent ? g_fireEye : ctx.eye, recent ? g_fireAng : ctx.view, head, &miss);
+            return std::isfinite(miss) ? miss : 1e30f;
+        }
+
         inline void Emit(const Drop& d, const TickContext& ctx) {
             Event e{};
             e.slot = d.slot; e.dmg = d.dmg; e.kill = d.kill;
-            bool rageLast = ctx.tick - g_rageTick <= kShotAge && g_rageTick >= g_fireTick - ShotLog::kFireTicks;
-            if (rageLast && g_rage.slot == d.slot && g_rage.pawn == d.pawn) {
+            if (RageOwns(d, ctx)) {
                 e.pos = g_rage.point; e.head = g_rage.hitbox == Ragebot::HbHead; e.exact = true;
             } else {
                 bool recent = ctx.tick - g_fireTick <= kShotAge;
@@ -172,8 +191,9 @@ namespace HitFx {
                       e.exact ? "rage point" : "shot line");
         }
 
-        inline void AddDrop(int slot, uintptr_t pawn, int dmg, bool kill) {
+        inline void AddDrop(int slot, uintptr_t pawn, int dmg, bool kill, int localTeam) {
             if (dmg <= 0) return;
+            if (!GameState::IsEnemyTeam(Read<uint8_t>(pawn + EO::m_iTeamNum), localTeam)) return;   // never credit teammates
             if (g_nDrops == (int)(sizeof(g_drops) / sizeof(g_drops[0]))) {
                 memmove(g_drops, g_drops + 1, sizeof(Drop) * (g_nDrops - 1)); --g_nDrops;
             }
@@ -205,21 +225,22 @@ namespace HitFx {
         LONG seq = Ragebot::g_shotSeq;
         if (seq != g_seenShotSeq) { g_seenShotSeq = seq; g_rage = Ragebot::g_shot; g_rageTick = tick; }
 
-        // health drops of every other player
+        // health drops of every other player (enemies only, see AddDrop)
+        int localTeam = Read<uint8_t>(ctx.pawn + EO::m_iTeamNum);
         for (int i = 1; i <= 64; ++i) {
             uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
             if (!pawn) {
                 if (g_pawn[i]) {   // left the alive list since last tick: died now, or went dormant
                     int hp = Read<int32_t>(g_pawn[i] + EO::m_iHealth);
                     if ((hp <= 0 || !IsAlive(g_pawn[i])) && g_hp[i] > 0)
-                        AddDrop(i, g_pawn[i], g_hp[i], true);   // dead: the damage is what it had left
+                        AddDrop(i, g_pawn[i], g_hp[i], true, localTeam);   // dead: the damage is what it had left
                 }
                 g_pawn[i] = 0;
                 continue;
             }
             int hp = Read<int32_t>(pawn + EO::m_iHealth);
             if (g_pawn[i] == pawn && hp < g_hp[i] && g_hp[i] > 0)
-                AddDrop(i, pawn, g_hp[i] - (hp > 0 ? hp : 0), hp <= 0);
+                AddDrop(i, pawn, g_hp[i] - (hp > 0 ? hp : 0), hp <= 0, localTeam);
             g_pawn[i] = pawn; g_hp[i] = hp;
         }
 
@@ -229,12 +250,25 @@ namespace HitFx {
             if (g_lastHits >= 0 && hits > g_lastHits) { g_credits += hits - g_lastHits; g_creditAge = 0; }
             g_lastHits = hits;   // a drop (new round, respawn) just resyncs
         } else if (g_nDrops && tick - g_fireTick <= kWindow) {
-            g_credits = 1; g_creditAge = 0;   // no counter: drops right after our own shot
+            g_credits = g_nDrops; g_creditAge = 0;   // no counter: every drop right after our own shot
         }
 
+        // each credit releases one drop, best match to our shot first; unspent credits and
+        // unclaimed drops keep waiting (the other half can arrive a snapshot later)
         if (g_credits > 0 && g_nDrops > 0) {
-            for (int i = 0; i < g_nDrops; ++i) Emit(g_drops[i], ctx);
-            g_nDrops = 0; g_credits = 0;
+            int n = g_credits < g_nDrops ? g_credits : g_nDrops;
+            if (n < g_nDrops) {
+                float score[16];
+                for (int i = 0; i < g_nDrops; ++i) score[i] = MatchScore(g_drops[i], ctx);
+                for (int a = 0; a < n; ++a) {   // partial selection sort: best n to the front
+                    int b = a;
+                    for (int i = a + 1; i < g_nDrops; ++i) if (score[i] < score[b]) b = i;
+                    std::swap(score[a], score[b]); std::swap(g_drops[a], g_drops[b]);
+                }
+            }
+            for (int i = 0; i < n; ++i) Emit(g_drops[i], ctx);
+            memmove(g_drops, g_drops + n, sizeof(Drop) * (g_nDrops - n));
+            g_nDrops -= n; g_credits -= n;
         }
 
         // expire what found no partner
