@@ -12,6 +12,7 @@
 #include "../engine/Trace.hpp"
 #include "../offsets/offsets.hpp"
 #include "ScenariosRobust.hpp"   // T42: sanity, perf, legit, life_probe, cfg_roundtrip's migrate steps
+#include "SpotCheck.hpp"         // Spot, kNukeSpot, the "on the spot" check (map, height, ground, floor)
 
 namespace Tests {
 
@@ -21,13 +22,14 @@ namespace Tests {
     inline float   Dist2D(const Vector3& a, const Vector3& b) { float dx = a.x - b.x, dy = a.y - b.y; return sqrtf(dx * dx + dy * dy); }
 
     // Free distance from `from` along yaw/pitch 0 (world, bullet mask), up to `max`.
+    // -1 when the trace did not run (never "clear": Trace::Ray gives 1 then).
     inline float FreeDist(uintptr_t local, const Vector3& from, float yaw, float max) {
         if (!Trace::Ok()) return -1.f;
         const float kDeg = 0.017453292f;
         Vector3 end = from + Vector3(cosf(yaw * kDeg), sinf(yaw * kDeg), 0.f) * max;
-        uintptr_t hit = 0;
-        float f = Trace::Ray(local, from, end, Trace::kMaskShot, 3, 0.f, hit);
-        return f * max;
+        uintptr_t hit = 0; bool traced = false;
+        float f = Trace::Ray(local, from, end, Trace::kMaskShot, 3, 0.f, hit, traced);
+        return traced ? f * max : -1.f;
     }
 
     // Calls fn(weapon, def) for each weapon we carry; returns the entity index of the first
@@ -179,10 +181,7 @@ namespace Tests {
     // (a bot still settling after a respawn) <= 2 (measured at most 2 per case).
     inline constexpr int kRageSetupMisses = 2;
 
-    // de_nuke, Outside: a flat line of sight of ~1,775 units at eye and knee height
-    // (found with the "probe" scenario). spot=here uses where you stand instead.
-    struct Spot { float x, y, z, yaw; };
-    inline const Spot kNukeSpot = { 1485.f, -672.f, -416.f, -72.7f };
+    // Spot, kNukeSpot: tests/SpotCheck.hpp
 
     struct RageState {
         std::vector<const RageCase*> cases;
@@ -311,7 +310,7 @@ namespace Tests {
             for (auto* c : st->cases) need = c->dist > need ? c->dist : need;
             if (st->mapAt) {
                 // waiting for the map we asked for: CreateMove pauses while it loads
-                if (GetTickCount64() - st->mapAt < 8000 || !r.local || !IsAlive(r.local)) return Wait;
+                if (GetTickCount64() - st->mapAt < 8000 || !GameState::MapIs("de_nuke") || !r.local || !IsAlive(r.local)) return Wait;
                 st->mapAt = 0;
                 r.Goto(0);                       // set up again on the new map
                 return Wait;
@@ -321,20 +320,23 @@ namespace Tests {
                     Vector3 o = GetAbsOrigin(r.local);
                     st->spot = { o.x, o.y, o.z, ViewAngles(r.client).y };
                 } else st->spot = kNukeSpot;
+                Res gate;                        // kNukeSpot on another map: de_nuke first (SpotCheck.hpp)
+                if (SpotMapGate(r, st->spot, st->mapTried, st->mapAt, gate)) return gate;
                 r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", st->spot.x, st->spot.y, st->spot.z, st->spot.yaw);
                 return Wait;
             }
             if (r.StepMs() < 400) return Wait;
             Vector3 o = GetAbsOrigin(r.local);
+            Stand stand = StandAt(r.local, st->spot);   // 3D, grounded, a floor under the feet
             // mp_warmup_start may respawn us after the first setpos: put us back
-            if (Dist2D(o, Vector3(st->spot.x, st->spot.y, 0.f)) >= 24.f && r.StepMs() < 2000 && (r.tick % 16) == 0)
+            if (!stand.ok && r.StepMs() < 2000 && (r.tick % 16) == 0)
                 r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", st->spot.x, st->spot.y, st->spot.z, st->spot.yaw);
             Vector3 eye = EyePos(r.local);
             float free = FreeDist(r.local, eye, st->spot.yaw, need + 64.f);
             // feet-level line too (the bot's legs): 40 units above the floor
             Vector3 low = o; low.z += 40.f;
             float freeLow = FreeDist(r.local, low, st->spot.yaw, need + 64.f);
-            bool at = Dist2D(o, Vector3(st->spot.x, st->spot.y, 0.f)) < 24.f;
+            bool at = stand.ok;
             if (at && free >= need + 32.f && freeLow >= need + 32.f) {
                 r.Out("spot (%.0f %.0f %.0f) yaw %.0f: clear for %.0f units", o.x, o.y, o.z, st->spot.yaw, free);
                 return Next;
@@ -347,8 +349,10 @@ namespace Tests {
                 st->mapAt = GetTickCount64();
                 return Wait;
             }
-            return r.Failf("spot (%.0f %.0f) yaw %.0f not usable: at=%d, clear %.0f / %.0f of %.0f units",
-                           st->spot.x, st->spot.y, st->spot.yaw, at, free, freeLow, need);
+            char sb[192];
+            r.envFail = true;                    // the spot / map, not the project
+            return r.Failf("spot (%.0f %.0f %.0f) yaw %.0f not usable: at=%d (%s), clear %.0f / %.0f of %.0f units",
+                           st->spot.x, st->spot.y, st->spot.z, st->spot.yaw, at, stand.Text(sb, sizeof(sb)), free, freeLow, need);
         }, 90000 });
 
         // 2 bots: exactly one enemy bot (SetEnemyBots)
@@ -823,7 +827,8 @@ namespace Tests {
     struct AaState {
         Vector3 start{}; float yaw = 0.f;
         size_t  ci = 0;
-        ULONGLONG t0 = 0, still = 0, movedMs = 0;   // movedMs: sent to the rage spot (nothing open here)
+        ULONGLONG t0 = 0, still = 0;
+        OpenStart open;                             // the known start first (SpotCheck.hpp, review M7)
         Vector3 o0{};
         int     ticks = 0, aaTicks = 0;
         float   minDiff = 999.f, maxDiff = 0.f;
@@ -840,7 +845,8 @@ namespace Tests {
             if (!Trace::Ok()) return r.Failf("engine trace unavailable");
             TestConfig(r);
             if (r.First()) r.Cmd("sv_cheats 1; engine_no_focus_sleep 0");
-            if (st->movedMs && GetTickCount64() - st->movedMs < 500) return Wait;   // the setpos lands
+            Res start = GoOpenStart(r, st->open);   // de_nuke: the rage spot; else here, on the floor
+            if (start != Next) return start;
             Vector3 o = GetAbsOrigin(r.local), eye = EyePos(r.local), low = o; low.z += 40.f;
             float view = ViewAngles(r.client).y;
             // the whole hull's path (32 units wide: rays at the sides too), not only its centre line:
@@ -862,16 +868,9 @@ namespace Tests {
                     return Next;
                 }
             }
-            if (!st->movedMs) {
-                // nothing open where the last test left us (bhop's end: every hull path blocked):
-                // the rage spot (de_nuke; open along its yaw), once
-                st->movedMs = GetTickCount64();
-                r.Out("no direction with 400 units clear at (%.0f %.0f %.0f): trying the rage spot", o.x, o.y, o.z);
-                r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", kNukeSpot.x, kNukeSpot.y, kNukeSpot.z, kNukeSpot.yaw);
-                return Wait;
-            }
-            return r.Failf("no direction with 400 units clear here: stand somewhere open");
-        }, 2000 });
+            r.envFail = true;                    // the place, not the project
+            return r.Failf("no direction with 400 units clear at (%.0f %.0f %.0f): stand somewhere open", o.x, o.y, o.z);
+        }, 6000 });
         // 1 place: back to the start, facing the walk direction, standing still
         r.steps.push_back({ "place", [st](Run& r) -> Res {
             if (r.First()) {
@@ -1024,6 +1023,7 @@ namespace Tests {
         int     gave = 0;
         size_t  ci = 0;
         ULONGLONG still = 0;
+        OpenStart open;                       // the known start first (SpotCheck.hpp, review M7)
         float   vmax = 0.f, thr = 0.f, pre = 0.f;
         std::vector<float> sp;
         int     air = 0;
@@ -1052,6 +1052,8 @@ namespace Tests {
             if (!r.local || !IsAlive(r.local)) return r.Failf("no live local player: join a map first");
             if (!Trace::Ok()) return r.Failf("engine trace unavailable");
             if (Ragebot::g_stopFail) return r.Failf("auto-stop is off in this build (see the [ragebot] auto-stop line at injection)");
+            Res start = GoOpenStart(r, st->open);   // de_nuke: the rage spot; else here, on the floor
+            if (start != Next) return start;
             TestConfig(r);
             r.Cmd("sv_cheats 1; engine_no_focus_sleep 0; host_timescale 1");
             st->dropped0 = UserCmd::g_stepsDropped; st->made0 = StepAlloc::g_made;
@@ -1066,8 +1068,9 @@ namespace Tests {
                     return Next;
                 }
             }
-            return r.Failf("no facing with 300 units clear to the left here: stand somewhere open");
-        }, 1000 });
+            r.envFail = true;                    // the place, not the project
+            return r.Failf("no facing with 300 units clear to the left at (%.0f %.0f %.0f): stand somewhere open", o.x, o.y, o.z);
+        }, 6000 });
         r.steps.push_back({ "weapon", [st, wn](Run& r) -> Res { return SelectWeapon(r, wn->item, wn->def, st->gave); }, 4000 });
         // 2 place: back to the start, still
         r.steps.push_back({ "place", [st](Run& r) -> Res {
@@ -2408,8 +2411,25 @@ namespace Tests {
         // used for the check (StepAlloc::g_dbgNoRef) nor as spares (dbg.no_spares, without the
         // dbg mouse step a key could fall back onto). W held 64 ticks must walk, every key step
         // on a new object, and the RTTI vtable must be the one of the game's own step objects.
-        struct Fr { void* vt0 = nullptr; LONG made0 = 0, drop0 = 0, rtti0 = 0, nc0 = 0; int t0 = -1; Vector3 o0; bool game = false; void* gameVt = nullptr; };
+        struct Fr { void* vt0 = nullptr; LONG made0 = 0, drop0 = 0, rtti0 = 0, nc0 = 0; int t0 = -1; Vector3 o0; bool game = false; void* gameVt = nullptr; OpenStart open; };
         auto fr = std::make_shared<Fr>();
+        // place: the walk must not start against a wall (review M7, T61: as the third run in a row
+        // it walked 0 units). The known start (SpotCheck.hpp), then a facing with 200 units clear.
+        r.steps.push_back({ "place", [fr](Run& r) -> Res {
+            Res start = GoOpenStart(r, fr->open);
+            if (start != Next) return start;
+            Vector3 o = GetAbsOrigin(r.local), eye = EyePos(r.local), low = o; low.z += 40.f;
+            float view = ViewAngles(r.client).y;
+            for (int k = 0; k < 8; ++k) {
+                float yaw = Aimbot::AngleDiff(view + k * 45.f, 0.f);
+                if (FreeDist(r.local, eye, yaw, 200.f) < 199.f || FreeDist(r.local, low, yaw, 200.f) < 199.f) continue;
+                if (k) r.Cmd("setang 0 %.1f 0", yaw);
+                r.Out("fresh: walking from (%.0f %.0f %.0f) along yaw %.0f", o.x, o.y, o.z, yaw);
+                return Next;
+            }
+            r.envFail = true;
+            return r.Failf("fresh: no direction with 200 units clear at (%.0f %.0f %.0f): stand somewhere open", o.x, o.y, o.z);
+        }, 6000 });
         r.steps.push_back({ "fresh", [fr](Run& r) -> Res {
             if (r.First()) {
                 fr->vt0 = StepAlloc::g_vtable;

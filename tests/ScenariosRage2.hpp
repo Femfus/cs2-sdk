@@ -1042,7 +1042,7 @@ namespace Rage2 {
                 p += len; if (*p == ',') ++p;
             }
         }
-        r.cleanup = { "bot_mimic 0; bot_mimic_yaw_offset 0; bot_knives_only 0", "net_fakelag 0; net_fakeloss 0" };
+        r.cleanup = { "bot_mimic 0; bot_mimic_yaw_offset 180; bot_knives_only 0", "net_fakelag 0; net_fakeloss 0" };   // 180: the default (the pin)
         // 0 setup + one enemy bot
         r.steps.push_back({ "setup", [as](Run& r) -> Res {
             if (r.First()) {
@@ -1248,7 +1248,7 @@ namespace Rage2 {
         }, 20000 });
         r.steps.push_back({ "next", [as](Run& r) -> Res {
             if (++as->ci < as->cases.size()) { r.Goto(2); return Wait; }
-            r.Cmd("net_fakelag 0; net_fakeloss 0; bot_mimic 0; bot_mimic_yaw_offset 0; bot_knives_only 0");
+            r.Cmd("net_fakelag 0; net_fakeloss 0; bot_mimic 0; bot_mimic_yaw_offset 180; bot_knives_only 0");
             return Next;
         }, 0 });
     }

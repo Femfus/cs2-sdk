@@ -16,6 +16,7 @@
 # Params: wpn (ssg08), ns (0 spread with hit chance $hc, 1 nospread), half (shots per half, 2
 # halves a case), wait (timeout of a half, s).
 # Run:  python tests/run.py scripts/rage_aa_neck.txt [ns=1] [half=5] --timeout=600
+# timeout: 600 (seconds; run.py, unless --timeout=S)
 param wpn ssg08
 param ns 0
 param hc 60

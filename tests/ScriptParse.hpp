@@ -24,7 +24,7 @@ namespace Tests { namespace Script {
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
         VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint,
-        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VCount
+        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VShow, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -62,6 +62,7 @@ namespace Tests { namespace Script {
         { "arena",        "arena [radius 64..4000, default 600] [reach along its open direction] | arena off (an open flat floor, re-centred while moving; tests/Arena.hpp)" },
         { "mate",         "mate <dist> [side] (a team-mate bot, added if there is none, put dist units in front of the spot)" },
         { "turn",         "turn <deg per tick, -45..45> | turn off (the view yaw turns every tick: setang)" },
+        { "show",         "show <metric> (prints its value, [INFO]: no check, never counted as a pass)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -108,7 +109,7 @@ namespace Tests { namespace Script {
     // Metrics for expect (per case; Script.hpp computes them).
     inline const char* kMetrics[] = {
         "presses", "shots", "hits", "misses", "nofire", "pending", "head", "killed", "hitrate", "headrate", "latency_max", "latency_min",
-        "misses.occlusion", "misses.moved", "misses.recoil", "misses.spread", "misses.resolver", "misses.unknown",
+        "misses.occlusion", "misses.moved", "misses.recoil", "misses.spread", "misses.resolver", "misses.unknown", "misses.wall",
         "air_presses", "speed_at_press_max", "speed_at_press_avg", "shot_speed_max", "ticks_to_press_median",
         "ticks_to_press_max", "target_ticks", "rage_ticks", "ticks", "speed", "grounded", "bot_dist", "nofire_rate",
         "view_pitch", "view_yaw", "console_ok", "trace_ok", "aimpunch_ok", "hitcounter",
@@ -455,6 +456,7 @@ namespace Tests { namespace Script {
                     if (n == 1 && a[1] == "off") return true;
                     return n == 2 && a[1] == "on" && Num(a[2], d) && d >= -180.0 && d <= 180.0 ? true : usage();
                 case VExpectAgree: return n == 1 && Int(a[1], iv, 0, 10000) ? true : usage();
+                case VShow: return n == 1 && KnownMetric(a[1]) ? true : usage();
                 case VArena:
                     if (n == 1 && a[1] == "off") return true;
                     if (n > 2) return usage();

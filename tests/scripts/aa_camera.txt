@@ -38,11 +38,11 @@ wait $secs
 move off
 set aa_enabled 0
 expect view_pitch_absmax <= 1
-expect aa_leak_frames >= 0
+show aa_leak_frames
 expect aa_drawn_leaks == 0
 expect aa_drawn_real >= 1
-expect aa_restores >= 0
-expect aa_cam_leaks >= 0
+show aa_restores
+show aa_cam_leaks
 case lag80 anti-aim Backward, W, net_fakelag $lag
 cmd net_fakelag $lag
 wait 1
@@ -56,11 +56,11 @@ wait $secs
 move off
 set aa_enabled 0
 expect view_pitch_absmax <= 1
-expect aa_leak_frames >= 0
+show aa_leak_frames
 expect aa_drawn_leaks == 0
 expect aa_drawn_real >= 1
-expect aa_restores >= 0
-expect aa_cam_leaks >= 0
+show aa_restores
+show aa_cam_leaks
 case lag80_jit anti-aim Jitter 90, bhop + Subtick strafe, net_fakelag $lag
 arena $arena $reach
 set aa_yaw 2
@@ -77,11 +77,11 @@ move off
 set aa_enabled 0
 set strafe_mode 0
 expect view_pitch_absmax <= 1
-expect aa_leak_frames >= 0
+show aa_leak_frames
 expect aa_drawn_leaks == 0
 expect aa_drawn_real >= 1
-expect aa_restores >= 0
-expect aa_cam_leaks >= 0
+show aa_restores
+show aa_cam_leaks
 case lag150_loss anti-aim Spin 30, W, net_fakelag $biglag + net_fakeloss 5
 cmd net_fakelag $biglag; net_fakeloss 5
 wait 1
@@ -97,8 +97,8 @@ move off
 set aa_enabled 0
 cmd net_fakelag 0; net_fakeloss 0
 expect view_pitch_absmax <= 1
-expect aa_leak_frames >= 0
+show aa_leak_frames
 expect aa_drawn_leaks == 0
 expect aa_drawn_real >= 1
-expect aa_restores >= 0
-expect aa_cam_leaks >= 0
+show aa_restores
+show aa_cam_leaks

@@ -29,17 +29,29 @@ edit -> cmake --build build -> python tests/run.py <scenario> [key=value ...]
    `LoadLibraryA` does not return within 10 s or the DLL is not in the game's module list
    afterwards). The DLL is copied to
    `%TEMP%\MollySDK\cs2_internal_<time>.dll` first, so the build output is never locked
-   by the game. If a copy that does not answer is loaded (an old build or a manually
-   mapped one: `log.txt` is live but there is no `loaded.txt`), it stops and asks you to
-   eject it with INSERT (exit code 3);
-3. writes the request to the trigger file, prints the run's `[test]` lines as they come
-   and exits when the `DONE` line appears: 0 = every check passed, 1 = a check failed,
-   4 = timeout, 5 = no check failed but a case ended as `ENV` (an environment problem, see
-   "Open arena").
+   by the game. If a copy that does not answer is loaded (an old build: a `cs2_internal*.dll`
+   in CS2's module list but no `loaded.txt`; when the module list can't be read: `log.txt`
+   written < 3 s ago and no `unloaded.txt` of this CS2 after it), it stops and asks you to
+   eject it with INSERT (exit code 3). An eject is done when the module is gone from CS2's
+   module list (not a fixed wait), so `--eject` and a run right after it don't race;
+3. writes the request to the trigger file (atomically: `run.tmp` renamed over `run.txt`,
+   so the DLL never reads a half-written line), prints the run's `[test]` lines as they come
+   and exits when the `DONE` line appears. Every 2 s it checks that CS2 still runs.
 
-Several runs in one call print one summary at the end (exit code: 4 if one timed out, else
-1 if a check failed, else 5 if a case was ENV, else 0; the summary has a `PASS` / `FAIL` /
-`ENV` label and the env count per run): `python tests/run.py smoke rage_quick scripts/cond.txt`.
+Exit codes: 0 = every check passed, 1 = a check failed, 2 = CS2 not running / not
+`-insecure` / bad usage, 3 = can't inject / another copy loaded / nothing loaded,
+4 = timeout (run.py then sends `abort` itself, so the game doesn't keep running the test and
+refuse the next request; `--abort`: the SDK did not take the request), 5 = no check failed but
+a case ended as `ENV` (an environment problem, see "Open arena"), 6 = CS2 exited (crashed)
+during a run, 7 = a run made no checks at all (0 passed, 0 failed: nothing measured is never a
+PASS), 8 = a run was aborted (F7, `--abort`, or the map it waited for never came),
+9 = `build/bin/cs2_internal.dll` or `sdk_inject.exe` missing (build first), 10 = run.py itself
+failed (a Python error; never reported as "a check failed").
+
+Several runs in one call print one summary at the end (exit code: the worst run's, in the
+order 6, 4, 8, 1, 7, 5, else 0; the summary has a `PASS` / `FAIL` / `ENV` label and the env
+count per run; after a crash or a timeout the remaining runs are skipped):
+`python tests/run.py smoke rage_quick scripts/cond.txt`.
 `key=value` before the first name goes to every run, after a name to that run; a run's own
 key wins over a global one (`run.py shots=10 scripts/a.txt scripts/b.txt shots=30`: a gets
 10, b 30). The DLL also takes the last of equal keys (`Run::Param`, script variables,
@@ -48,13 +60,17 @@ The SDK stays injected afterwards, and it is re-injected only when
 `build/bin/cs2_internal.dll` changed since the loaded copy (sha256 recorded at injection in
 `%TEMP%\MollySDK\injected.txt`), so script and setting changes never reinject.
 
-Options: `--timeout=S` (per run, default 240), `--no-inject` (use what is loaded),
-`--reinject` (always), `--eject` (unload at the end; alone: only unload), `--keep` (the
-default), `--abort` (stop the running test). `python tests/run.py list` lists the C++
+Options: `--timeout=S` (per run; default: the script's own `# timeout: S` header line, else
+240), `--no-inject` (use what is loaded), `--reinject` (always), `--eject` (unload at the end;
+alone: only unload), `--keep` (the default), `--abort` (stop the running test; exit 0 once the
+SDK took the request). A long script declares its time in its header comments:
+`# timeout: 900` (aa_sweep.txt, rage_aa_target.txt, ...). `python tests/run.py list` lists the C++
 scenarios, the scripts and every setting with its type and default (no game needed).
 
-The game must be in a map (offline with bots is fine; `rage` loads `de_nuke` itself when
-its spot isn't usable). CS2 does not need to be focused: while a test runs, the per-tick
+The game must be in a map (offline with bots is fine). `spot nuke` (the `rage` scenarios, most
+rage scripts) and any spot at its coordinates need de_nuke: on another map it loads de_nuke
+before the `setpos` (once; then the run ends as ENV), never teleports there on another map
+(those coordinates are outside it: the player fell through the void). CS2 does not need to be focused: while a test runs, the per-tick
 features run unfocused and `engine_no_focus_sleep 0` keeps the frame rate up (every run
 sends it when it starts and puts the game's default, 50, back at the end). Commands
 that go through the game's input (`slot1`, `use`, `drop`) do nothing while unfocused, so
@@ -127,7 +143,8 @@ What keeps the harness from touching a real game or the player's own setup:
   (or the next run's setup) sets them again, and runs back to back skip a 10-20 s setup each time.
 - **ENV, not PASS**: a check that could not be made (no hidden spot, the bot never dormant, a frame
   cap, a map that is missing, no lag effect on loopback) counts as `[ENV] ...` with `env` + 1, never as
-  a silent pass. A script metric with nothing measured behind it fails as `metric unavailable (0 samples)`.
+  a silent pass. A script metric with nothing measured behind it fails as `metric unavailable (0 samples)`
+  (every average, maximum, rate and fraction with a sample count: see "Metrics"), whatever the operator.
 
 Verification of these (in game, T44):
 
@@ -173,7 +190,8 @@ Load greyed), eject from the main menu during an `aa_server` run (`net_fakelag 0
   is still unsent (`[test] not sent ...`) (T44 A2).
 - A run whose game ticks stop (main menu, a failed map load) is aborted after 30 s, or
   after the current step's own timeout + 5 s if that is longer (`map` / `spot` allow 90 s
-  for a map load). Its cleanup lines go out with the next game tick.
+  for a map load). Its cleanup lines are queued at once through the window thread
+  (`Console::Queue`, as above).
 - A run starts only once the player can move (`Tests::StartBlocker`; `cmd` never waits):
   - right after a map load (the request waited for it, or the map is < 60 s old): until the
     local player is alive, `jointeam 2 1` every 3 s while unassigned / spectating (up to 20 s
@@ -458,7 +476,8 @@ bolt is done. The "2 presses, 1 shot" measured before was the case's last press,
 
 ### `stop_phys`
 
-Stands where you are (a facing with 300 units clear to the left), takes the AK (`weapon=ak47|deagle|m4a1|awp|ssg08|glock`),
+Starts on the same known spot as `antiaim` (de_nuke: the `rage` spot; `spot=here` or another map: where you
+stand, on the floor), then a facing with 300 units clear to the left (none: ENV), takes the AK (`weapon=ak47|deagle|m4a1|awp|ssg08|glock`),
 then per case: still, A held to full speed, then off = A let go (friction), Quick / Full = A still held and the
 ragebot's auto-stop forced through `Tests::ApplyMove` (`g_forceStop`: the real `Ragebot::StopPre / StopDecide /
 StopApply`, as if a target held the shot back; the ragebot itself is off, no bot). Speed after k commands, k = 0..16.
@@ -522,7 +541,9 @@ never touched). Checks: the allocator resolved, and per command all six added, t
 passes with them, the list is intact before and after (every object up to `allocated_size` there once) and keeps
 every object it had.
 
-Then `fresh`: the state of a CS2 that has had no keyboard / mouse input since it started, whose commands carry no
+Then `place` + `fresh`: the walk starts on the same known spot as `antiaim` (de_nuke: the `rage` spot;
+`spot=here` / another map: where you stand, on the floor) facing a direction with 200 units clear (none: ENV),
+so it never walks into a wall left by the run before (T61). `fresh`: the state of a CS2 that has had no keyboard / mouse input since it started, whose commands carry no
 step object at all (before T56 held keys then got no step and walked 0.0 units, "step objects made 0", until someone
 pressed a key in CS2). Forced: the learned vtable is forgotten, the command's own objects are used neither to check a
 new object's class (`StepAlloc::g_dbgNoRef`) nor as spares (`dbg.no_spares`, no dbg mouse step), and W is held 64
@@ -549,6 +570,9 @@ Standing jumps land too slowly for the jump at the landing itself, so measured
 
 ### `antiaim`
 
+Starts on a known spot, not where the last test left the player (T61, review M7): on de_nuke the `rage`
+spot facing its yaw (`spot=here`: where you stand); on any map the player must stand on the map's floor
+(`tests/SpotCheck.hpp` `GoOpenStart`), else ENV. No direction open there: ENV ("stand somewhere open").
 Finds a direction with 400 units clear (the view yaw first, then 45 deg steps), then per
 case: `setpos` / `setang` back to the start, standing still, W held through the command
 (button + forward 1.0) for 0.7 s. Checks: anti-aim off walked 20-220 units (the speed
@@ -692,8 +716,8 @@ player's own settings.
 |---|---|
 | `param <name> <default>` | a variable's default (`key=value` in the request wins) |
 | `repeat <n> ... end` / `for <var> <v1> <v2> ... end` | the block n times (`$i` = 1..n) / once per value (`$var`); unrolled when the run starts |
-| `map <name>` | loads the map, waits until the player is alive (8 s at least) |
-| `spot nuke \| here \| <x> <y> <z> <yaw>` | stand there (`nuke`: the `rage` spot, checks the line of sight for the farthest `place`, loads de_nuke once and starts the script again if not usable) |
+| `map <name>` | loads the map, waits until that map is in (`GameState`) and the player is alive (8 s at least) |
+| `spot nuke \| here \| <x> <y> <z> <yaw>` | stand there (`nuke`: the `rage` spot, checks the line of sight for the farthest `place`, loads de_nuke once and starts the script again if not usable). A spot at kNukeSpot's coordinates (`nuke`, or its numbers typed out) on another map loads de_nuke first, never a `setpos` there. "There" is 3D (`tests/SpotCheck.hpp`): within 24 units in 2D and 40 in height, grounded, world geometry within 64 units under the feet; else after 3 s the run ends as ENV (a spot in the void or in a wall, not a project failure). A trace that did not run never counts as a clear line of sight |
 | `setup` | the rage scenarios' server: `sv_cheats`, endless warmup, respawn, no spawn immunity, `bot_stop`, `bot_dont_shoot`, infinite ammo, damage x0.05 / x0.02, ShotLog on (reset); the damage scales restored at the end (the rest: "Safety", session state). Bots already there stay. Then waits out the warmup restart `mp_warmup_start` causes: 1.5 s at least, until its freeze time is over and the local pawn is alive (T44 R1-9; at most 40 s, then the run fails), and at least `setupwait=S` (default 5, 0 = only the freeze / pawn wait), so no script needs its own wait |
 | `cmd <console line>` / `cleanup <console line>` | send now / send at the end of the run (also after a failure) |
 | `set <field> <value>` | any setting (as `cfg.`), e.g. `set rage_enabled 1` |
@@ -717,6 +741,7 @@ player's own settings.
 | `expect <metric> <op> <value>` | a check on the current case (`< <= > >= == !=`) |
 | `expect_binom hits <p> [alpha]` | hits >= the binomial floor for the case's shots at rate p, false-fail chance alpha (default 0.001). p is a fraction `0 < p <= 1` (`0.62`; `1` = 100 %) or a percentage with `%` (`62%`); a plain number above 1 is an error. Fails when the case fired no shots |
 | `print <text>` | a line in the output |
+| `show <metric>` | prints the metric's value (`[INFO] case: metric = v`): no check, not counted as a pass. For values that are only of interest (counters that can't go below 0); never `expect <metric> >= 0` |
 | `mark` | the case's per-tick samples (ticks, speed, air / duck / walking, takeoffs, the bot's, model error, visuals) start again; presses and shots stay the case's |
 | `wallspot thin\|thick [min] [max] [yaw]` | from the spot, the first direction (from `yaw`, 2 deg steps either way) with a flat wall `min`..`max` units away (default 150-900) at eye, head-top, chest, pelvis and knee height: thin 0.5-14 units, thick 32-160 (traced front and back faces), open and floored behind, the bot's width covered. The spot turns to it and prints the values to pin it |
 | `aim bot head\|chest`, `aim sky\|down\|wall` | `setang` at the bot's head / chest centre, straight up / down, the spot's yaw |
@@ -753,9 +778,17 @@ damage / the hit chance can't pass), `hc_eq_max`, `hc_eq_n` (2D vs 3D hit chance
 `misses.<nofire|seed|accuracy|eye|lagcomp_time|pose_angle|pose_position|pose_anim|predicted|hitbox>`.
 Why (tests/Diag.hpp, "Why a check failed"): `nofire.<freeze|wait_no_attack|revolver|deploy|reload|anim|burst|cooldown|detect|credit|unread|attack_gate|cancelled|server_reject|unknown>`,
 `missdiag.<seed|lagcomp|punch|anim|resolver|lag>`, `loss.<landing|ground_tick|misfit|step_alloc|aa_key_remap|yaw_budget|wish_clamp|off|unknown>`,
-`loss_n`, `loss_worst`. A metric with nothing measured behind it (`loss.*`, `loss_n`, `loss_worst` with
-no sampled tick; `nofire.*` with no press; `latency_min` with no hit) fails its `expect` as
-`metric unavailable (0 samples)` instead of reading as 0 (T44 R1-5); `set_from` from one fails too.
+`loss_n`, `loss_worst`. A metric with nothing measured behind it fails its `expect` as
+`metric unavailable (0 samples)` instead of reading as 0 / -1 / -9999 (T44 R1-5, review M6), whatever the
+operator: `loss.*`, `loss_n`, `loss_worst` with no sampled tick; `nofire.*` and `nofire_rate` with no
+press; `latency_min` with no hit; `aw_err_avg|max`, `aw_signed_avg` with `aw_err_n` 0; `model_err_avg|max`
+with `model_err_n` 0; `dec_us_avg`, `rage_aw_per_dec` with no decision; `speed_avg`, `air_frac`,
+`duck_frac`, `walking_frac` with no alive tick; `headrate` with no non-kill hit; `speed_at_press_avg|max`
+with no press; `along_speed_avg`, `dir_err_avg|max` with `dir_n` 0; `bot_duck_frac`, `bot_air_frac` with
+no bot sample; `strafe_model_err_max`, `strafe_segs_avg|min` with no strafe tick; `air_dir_err_*`,
+`vg_speed_err_max`, `ground_ticks_*`, `dv2_air_*`, `jump_gain_avg`, `vg_gain_*` with no such sample;
+`lc_*` (head / pos / ang) with `lc_checked` 0 (tests/Script.hpp `kSampleReqs`). `set_from` from one
+fails too.
 Open arena: `arena_on`, `arena_ok` (on and found with the radius asked for), `arena_clear` (its smallest
 clearance), `arena_reach` (along its open direction), `arena_resets` (re-centres in the case),
 `env_retries` (environment retries in the run so far).

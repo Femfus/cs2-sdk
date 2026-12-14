@@ -582,9 +582,6 @@ namespace Diag {
     }
     // Any miss with a diagnosis (the [why] miss line is printed only then).
     inline bool MissDiagnosed(const Counts& c) { for (int i = 1; i < MdCount; ++i) if (c.md[i]) return true; return false; }
-    inline bool NoFireKnown(const std::string& s) { for (auto* n : kNoFireNames) if (s == n) return true; return false; }
-    inline bool MissKnown(const std::string& s)   { for (auto* n : kMissNames) if (s == n) return true; return false; }
-    inline bool LossKnown(const std::string& s)   { for (auto* n : kLossNames) if (s == n) return true; return false; }
     inline int  NameIndex(const char* const* names, int count, const std::string& s) {
         for (int i = 0; i < count; ++i) if (s == names[i]) return i;
         return -1;
@@ -592,7 +589,6 @@ namespace Diag {
 
     // ---- probe (the diag scenario) ----
     inline void ProbeArm() { g_probeArm = 1; }
-    inline bool ProbeBusy() { return g_probeArm || g_probeTick >= 0; }
     // The deploy label came through the m_nDeployTick path alone (not the switch-tick or
     // deploy-animation shortcuts): the press is > kSwitchTicks after the switch, no switch
     // after it, and the weapon was not ready with no shot since its deploy tick (T44 R1-4).

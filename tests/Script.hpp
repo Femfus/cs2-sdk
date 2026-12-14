@@ -691,7 +691,71 @@ namespace Tests { namespace Script {
     constexpr ULONGLONG kSetupWaitMaxMs = 40000;   // "setup": the warmup freeze time + a live pawn, at most (VSetup)
     inline const double kNoSamples = std::numeric_limits<double>::quiet_NaN();
     inline bool NoSamples(double v) { return std::isnan(v); }
+    // Averages, maxima, rates and fractions mean nothing with no samples behind them (review M6,
+    // README "metric unavailable"): MetricRaw gives 0 / -1 / -9999 then, which an upper bound
+    // ("dir_err_avg <= 9.5", "lc_head_max <= 0.25") passed. Metric reads kNoSamples for them when
+    // their sample count is 0, so expect fails "metric unavailable" whatever the operator.
+    enum SampleSrc { SsPresses, SsAw, SsErr, SsDec, SsAlive, SsHits, SsSpN, SsDir, SsBot, SsStTicks, SsAdir,
+                     SsVg, SsGround, SsLc, SsDv2, SsGain, SsVgGain };
+    struct SampleReq { const char* metric; SampleSrc src; };
+    inline const SampleReq kSampleReqs[] = {
+        { "nofire_rate", SsPresses },
+        { "aw_err_avg", SsAw }, { "aw_err_max", SsAw }, { "aw_signed_avg", SsAw },
+        { "model_err_avg", SsErr }, { "model_err_max", SsErr },
+        { "dec_us_avg", SsDec }, { "rage_aw_per_dec", SsDec },
+        { "speed_avg", SsAlive }, { "air_frac", SsAlive }, { "duck_frac", SsAlive }, { "walking_frac", SsAlive },
+        { "headrate", SsHits },
+        { "speed_at_press_avg", SsSpN }, { "speed_at_press_max", SsSpN },
+        { "along_speed_avg", SsDir }, { "dir_err_avg", SsDir }, { "dir_err_max", SsDir },
+        { "bot_duck_frac", SsBot }, { "bot_air_frac", SsBot },
+        { "strafe_model_err_max", SsStTicks }, { "strafe_segs_avg", SsStTicks }, { "strafe_segs_min", SsStTicks },
+        { "air_dir_err_avg", SsAdir }, { "air_dir_err_max", SsAdir },
+        { "vg_speed_err_max", SsVg },
+        { "ground_ticks_max", SsGround }, { "ground_ticks_avg", SsGround },
+        { "lc_head_max", SsLc }, { "lc_head_p95", SsLc }, { "lc_pos", SsLc }, { "lc_pos_max", SsLc }, { "lc_pos_p95", SsLc },
+        { "lc_ang", SsLc }, { "lc_ang_max", SsLc }, { "lc_ang_p95", SsLc },
+        { "dv2_air_avg", SsDv2 }, { "dv2_air_min", SsDv2 },
+        { "jump_gain_avg", SsGain },
+        { "vg_gain_avg", SsVgGain }, { "vg_gain_min", SsVgGain },
+    };
+    // The sample count behind metric m (-1: not a metric that needs one).
+    inline double MetricSamples(const State& S, const std::string& m) {
+        const SampleReq* q = nullptr;
+        for (const auto& k : kSampleReqs) if (m == k.metric) { q = &k; break; }
+        if (!q) return -1.0;
+        const CaseRun& c = S.cur;
+        switch (q->src) {
+        case SsErr:     return c.errN;
+        case SsDec:     return (double)(Ragebot::g_decN - S.cur.dec0);
+        case SsAlive:   return c.aliveTicks;
+        case SsDir:     return c.dirN;
+        case SsBot:     return c.botSamples;
+        case SsStTicks: return c.st.ticks;
+        case SsAdir:    return c.st.adirN;
+        case SsVg:      return c.st.vgN;
+        case SsGround:  return c.st.groundN;
+        case SsDv2:     return c.st.dv2N;
+        case SsGain:    return c.st.gainN;
+        case SsVgGain:  return c.st.vgGainN;
+        default: break;
+        }
+        Stats x = Compute(S);
+        switch (q->src) {
+        case SsPresses: return x.presses;
+        case SsAw:      return x.awN;
+        case SsHits:    return x.hits - x.killed;
+        case SsSpN:     return x.spN;
+        case SsLc:      return x.lcChecked;
+        default:        return -1.0;
+        }
+    }
+    inline bool MetricRaw(const State& S, const Run& r, const std::string& m, double& v);
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
+        if (!MetricRaw(S, r, m, v)) return false;
+        if (!NoSamples(v) && MetricSamples(S, m) == 0.0) v = kNoSamples;
+        return true;
+    }
+    inline bool MetricRaw(const State& S, const Run& r, const std::string& m, double& v) {
         if (MetricArenaPool(S, m, v)) return true;
         if (MetricChams(S, m, v)) return true;
         if (Bt::Metric(S, r.local, m, v)) return true;
@@ -2081,7 +2145,7 @@ namespace Tests { namespace Script {
         // stand on the spot first (a respawn may have moved us)
         if (r.First()) { r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw); return Wait; }
         if (r.StepMs() < 300) return Wait;
-        if (Dist2D(o, Vector3(sp.x, sp.y, 0.f)) > 24.f || !Grounded(r.local)) {
+        if (!StandAt(r.local, sp).ok) {                  // 3D, grounded, a floor under the feet (SpotCheck.hpp)
             if ((r.tick % 32) == 0) r.Cmd("setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw);
             return r.StepMs() > 3000 ? r.Failf("wallspot: not on the spot after 3 s (at %.0f %.0f %.0f, spot %.0f %.0f %.0f, %s)", o.x, o.y, o.z, sp.x, sp.y, sp.z, Grounded(r.local) ? "grounded" : "not grounded") : Wait;
         }
@@ -2160,6 +2224,16 @@ namespace Tests { namespace Script {
     }
 
     // ---- the verbs ----
+    // "show <metric>": the value for the log, no check ([INFO], not in the pass / fail counts).
+    inline Res ShowMetric(Run& r, State& S, const Instr& in) {
+        double v = 0.0;
+        if (S.cur.idx >= 0) StabFreeze(S.cur);
+        if (!Metric(S, r, in.a[1], v)) return r.Failf("metric %s unavailable", in.a[1].c_str());
+        if (NoSamples(v)) r.Out("[INFO] %s: %s: unavailable (0 samples) [line %d]", S.cur.name.c_str(), in.a[1].c_str(), in.line);
+        else r.Out("[INFO] %s: %s = %g [line %d]", S.cur.name.c_str(), in.a[1].c_str(), v, in.line);
+        return Next;
+    }
+
     inline Res Exec(Run& r, State& S, const Instr& in) {
         const auto& a = in.a;
         size_t n = a.size() - 1;
@@ -2178,7 +2252,8 @@ namespace Tests { namespace Script {
                 }
                 r.Cmd("%s", MapCmd(a[1]).c_str()); S.mapAt = now; S.joinAt = 0; return Wait;
             }
-            if (now - S.mapAt < 8000) return Wait;
+            // the old map's live pawn is not the new map's: wait for the name too (review L9)
+            if (now - S.mapAt < 8000 || !GameState::MapIs(a[1].c_str())) return Wait;
             if (!r.local || !IsAlive(r.local)) {
                 // unassigned / spectator (team select after a map load): join T, every 3 s until alive
                 uintptr_t ctl = r.ctx ? r.ctx->controller : 0;
@@ -2209,12 +2284,14 @@ namespace Tests { namespace Script {
                 else { double v[4]; for (int k = 0; k < 4; ++k) Num(a[k + 1], v[k]); sp = { (float)v[0], (float)v[1], (float)v[2], (float)v[3] }; }
                 S.haveSpot = true;
                 S.spotKicked = false;                    // bots stay unless they block the line of sight (below)
+                Res gate;                                // kNukeSpot on another map: de_nuke first (SpotCheck.hpp)
+                if (SpotMapGate(r, sp, S.mapTried, S.mapAt, gate)) return gate;
                 r.Cmd("sv_cheats 1; setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw);
                 return Wait;
             }
             if (S.mapAt) {
                 // the map we asked for: CreateMove pauses while it loads; then the script again
-                if (now - S.mapAt < 8000 || !r.local || !IsAlive(r.local)) return Wait;
+                if (now - S.mapAt < 8000 || !GameState::MapIs("de_nuke") || !r.local || !IsAlive(r.local)) return Wait;
                 S.mapAt = 0;
                 ResetForRestart(S);
                 // the checks and result lines so far are the first pass's: the rerun makes its own
@@ -2228,12 +2305,16 @@ namespace Tests { namespace Script {
             }
             if (r.StepMs() < 400) return Wait;
             Vector3 o = GetAbsOrigin(r.local);
-            bool at = Dist2D(o, Vector3(sp.x, sp.y, 0.f)) < 24.f;
+            Stand stand = StandAt(r.local, sp);          // 3D, grounded, a floor under the feet (SpotCheck.hpp)
+            bool at = stand.ok;
+            char sb[192];
             if (!at && r.StepMs() < 2000 && (r.tick % 16) == 0)
                 r.Cmd("sv_cheats 1; setpos %.1f %.1f %.1f; setang 0 %.1f 0", sp.x, sp.y, sp.z, sp.yaw);
             if (a[1] != "nuke") {
                 if (at) { r.Out("spot (%.0f %.0f %.0f) yaw %.0f", o.x, o.y, o.z, sp.yaw); return Next; }
-                return r.StepMs() > 3000 ? r.Failf("not on the spot (%.0f %.0f) after 3 s", sp.x, sp.y) : Wait;
+                if (r.StepMs() <= 3000) return Wait;
+                r.envFail = true;                        // the spot / map, not the project
+                return r.Failf("not on the spot (%.0f %.0f %.0f) after 3 s: %s", sp.x, sp.y, sp.z, stand.Text(sb, sizeof(sb)));
             }
             if (!Trace::Ok()) return r.Failf("engine trace unavailable");
             float need = S.prog.need;
@@ -2258,7 +2339,8 @@ namespace Tests { namespace Script {
                 S.mapAt = now;
                 return Wait;
             }
-            return r.Failf("spot (%.0f %.0f) yaw %.0f not usable: at=%d, clear %.0f / %.0f of %.0f units", sp.x, sp.y, sp.yaw, at, free, freeLow, need);
+            r.envFail = true;
+            return r.Failf("spot (%.0f %.0f %.0f) yaw %.0f not usable: at=%d (%s), clear %.0f / %.0f of %.0f units", sp.x, sp.y, sp.z, sp.yaw, at, stand.Text(sb, sizeof(sb)), free, freeLow, need);
         }
 
         case VSetup:
@@ -2797,7 +2879,7 @@ namespace Tests { namespace Script {
 
         case VMimic:
             if (a[1] == "off") {
-                r.Cmd("bot_mimic 0; bot_mimic_yaw_offset 0");
+                r.Cmd("bot_mimic 0; bot_mimic_yaw_offset 180");   // 180: the default (the pin)
                 S.mimic = false;
                 RefreshCase(S);
                 return Next;
@@ -2805,7 +2887,7 @@ namespace Tests { namespace Script {
             // the bot copies our commands (angles + yaw offset, movement, buttons): knives only,
             // so the copied attack does not shoot (resolver/NOTES.txt sec. 3b)
             r.Cmd("bot_knives_only 1; bot_mimic 1; bot_mimic_yaw_offset %s", a[2].c_str());
-            if (!S.mimicClean) { S.mimicClean = true; r.cleanup.push_back("bot_mimic 0; bot_mimic_yaw_offset 0; bot_knives_only 0"); }
+            if (!S.mimicClean) { S.mimicClean = true; r.cleanup.push_back("bot_mimic 0; bot_mimic_yaw_offset 180; bot_knives_only 0"); }
             S.mimic = true;
             RefreshCase(S);
             return Next;
@@ -2818,6 +2900,8 @@ namespace Tests { namespace Script {
                        S.cur.name.c_str(), x.agree, x.predN, dis, iv, in.line);
             return Next;
         }
+
+        case VShow: return ShowMetric(r, S, in);
 
         default:
             return r.Failf("verb %d not implemented", (int)in.v);

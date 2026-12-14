@@ -91,6 +91,12 @@ namespace MoveVis {
         if (GoMoveSpot(r, lane.spotState, lane.spotAt) == Wait) return Wait;
         if (movedAt && GetTickCount64() - movedAt < 600) return Wait;   // the setpos lands
         Vector3 o = GetAbsOrigin(r.local);
+        if (!OnWorldFloor(r.local)) {
+            // every trace of the void is "clear": no lane outside the map (tests/SpotCheck.hpp)
+            if (r.StepMs() < 1500 || (movedAt && GetTickCount64() - movedAt < 2500)) return Wait;   // landing (a jump, a setpos)
+            r.envFail = true;
+            return r.Failf("lane: not standing on the map's floor at (%.0f %.0f %.0f) (in the air, or outside the map): stand somewhere open", o.x, o.y, o.z);
+        }
         float view = ViewAngles(r.client).y, bestYaw = view, best = -1.f;
         // 72 absolute directions (5 deg; was 16 from the view: the move spot's best lane is narrow,
         // T43 measured 997-1,136 units there depending on the view the setpos left)

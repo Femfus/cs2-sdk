@@ -1,5 +1,7 @@
-# Online check on someone else's server (no server commands, no map, no setpos, no bots):
-# only SDK settings (set) and the player's own keys. Anti-aim camera, bhop, auto-strafe.
+# Online-style movement check, run on the LOCAL server like every test (Tests.hpp refuses any
+# other server: LocalServerBlocker). It uses what an online game would allow - no server commands,
+# no map, no setpos, no bots: only SDK settings (set) and the player's own keys. Anti-aim camera,
+# bhop, auto-strafe. The "show" lines print a value without a check ([INFO], not counted).
 # The player should stand somewhere open and keep hands off for ~40 s. Turns left a little
 # per case (W held + strafe from the view) so the run doesn't head straight into a wall.
 # Run: python tests/run.py scripts/online_move.txt
@@ -20,9 +22,9 @@ set aa_enabled 0
 expect view_pitch_absmax <= 1
 expect aa_drawn_leaks == 0
 expect aa_drawn_real >= 1
-expect aa_leak_frames >= 0
-expect aa_restores >= 0
-expect aa_cam_leaks >= 0
+show aa_leak_frames
+show aa_restores
+show aa_cam_leaks
 case bhop_only bhop + W, strafe off
 move w
 bhop on
@@ -46,11 +48,11 @@ move off
 set strafe_mode 0
 expect jumps >= 2
 expect ground_ticks_max <= 1
-expect strafe_classic_ticks >= 0
+show strafe_classic_ticks
 expect dv2_air_avg > 0
-expect speed_max >= 0
+show speed_max
 expect stab_gain_pct >= 0
-expect stab_stable >= 0
+show stab_stable
 case strafe_sub bhop + W, strafe Subtick
 set strafe_mode 2
 move w
@@ -62,10 +64,10 @@ bhop off
 move off
 set strafe_mode 0
 expect jumps >= 2
-expect strafe_classic_ticks >= 0
+show strafe_classic_ticks
 expect dv2_air_avg > 0
-expect speed_max >= 0
-expect stab_stable >= 0
+show speed_max
+show stab_stable
 case aa_bhop anti-aim Jitter 40 + bhop + Subtick strafe (camera + strafe together)
 set aa_yaw 2
 set aa_jitter 40
@@ -83,7 +85,7 @@ set strafe_mode 0
 expect view_pitch_absmax <= 1
 expect aa_drawn_leaks == 0
 expect aa_drawn_real >= 1
-expect aa_leak_frames >= 0
+show aa_leak_frames
 expect jumps >= 2
 expect dv2_air_avg > 0
-expect speed_max >= 0
+show speed_max
