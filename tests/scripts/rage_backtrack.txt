@@ -13,6 +13,13 @@
 #                        ~12 ticks back = ~45 units behind a walking bot): every hit proves the
 #                        server rewound to the record (the live pose is far off).
 #   bt_ms50              the same with rage_bt_ms 50: no record older than 50 ms (3 ticks).
+#   (walk_force / bt_ms50: "fire" turns the ragebot off whenever the bot stops walking (it stops
+#   after being hit, at route corners), and records are only taken while it runs: the first press
+#   after it comes back finds no usable record yet and goes to the live pose. How often that
+#   happens depends on the bot's route: per-press logging showed every live press of these
+#   cases (35 of 100 over two runs) had no usable record, 1 had records with no visible
+#   point; record presses were 10..24 of 30 and 8..14 of 20 from run to run. So the record
+#   press counts are low bounds, the hit rate on record presses is the real check.)
 #   peek_strafe          dbg.bt_peek: the live pose counts as hidden (as if the bot had just
 #                        stepped behind cover; the bot strafes, bot_strafe 1): only records are
 #                        shot, and they hit.
@@ -77,13 +84,13 @@ botmove off
 set dbg.bt_force 0
 expect bot_speed_max >= 80
 expect bt_age_seen >= 4
-expect bt_presses >= 20
+expect bt_presses >= 8
 expect bt_age_max >= 4
 expect bt_age_max <= 13
 expect bt_apply_fail == 0
-expect bt_applied >= 20
-expect bt_check_moved >= 20
-expect bt_truth_n >= 20
+expect bt_applied >= 8
+expect bt_check_moved >= 8
+expect bt_truth_n >= 8
 expect bt_lc_fallback == 0
 expect bt_lc_head_max <= 1.0
 expect bt_lc_pos_max <= 0.5
@@ -100,7 +107,7 @@ fire 20 $wait
 botmove off
 set dbg.bt_force 0
 set rage_bt_ms 200
-expect bt_presses >= 10
+expect bt_presses >= 6
 expect bt_age_max <= 3
 expect bt_lc_fallback == 0
 expect bt_hitrate >= 90

@@ -2570,7 +2570,6 @@ namespace Ragebot {
         g_predTick = -1;
         PlanEnd();
         StopEnd();
-        Records::ClearAll();   // stale once nobody captures (the shot ring stays: the log still resolves presses)
         g_pressCancelled = false; g_userStrip = false;
     }
 

@@ -208,20 +208,37 @@ namespace GameState {
             if (d < 0x10000) return -1;
             return Read<uint8_t>(d + 0x58) ? 1 : 0;
         }
-        // A float cvar registers as
+        // A float cvar registers in one of three shapes (by what the call needs set up):
         //   movss xmm2, [<default>] ; lea rdx, "<name>" ; xor ecx, ecx ; ... ; lea rcx, <handle> ; call
-        // (sv_airaccelerate: client+0xD81DA, the handle lea 66 bytes after the name's). The
-        // movement code reads it as mov rax,[handle+8] ; movss xmm0,[rax+58h] (client+0x8E5ED0,
+        //     (sv_airaccelerate: client+0xD81DA, the handle lea 66 bytes after the name's;
+        //      sv_accelerate, sv_maxspeed, sv_air_max_wishspeed)
+        //   movss xmm2, [<default>] ; lea rdx, "<name>" ; xor eax, eax ; lea rcx, <handle> ; ... ; call
+        //     (the handle right after the name, rcx kept to the call; these also pass change
+        //      callbacks: sv_gravity client+0x6BAFA, sv_friction, sv_stopspeed,
+        //      sv_jump_spam_penalty_time; build 2000951)
+        //   movss xmm2, [<default>] ; lea rdx, "<name>" ; mov [rsp+28h], rax ; lea rcx, <handle> ; ...
+        //     (a cvar with bounds, its min / max set up before: sv_maxunlag client+0xB877E)
+        // The movement code reads it as mov rax,[handle+8] ; movss xmm0,[rax+58h] (client+0x8E5ED0,
         // the air acceleration; build 2000951).
         inline uintptr_t FindFloatCvar(const char* name) {
             Pattern::Range img = Pattern::Image("client.dll");
             if (!img.begin) return 0;
             size_t len = strlen(name) + 1;
             uintptr_t h = 0;
-            Pattern::ForEach("client.dll", "F3 0F 10 15 ? ? ? ? 48 8D 15 ? ? ? ? 33 C9", [&](uintptr_t a) {
+            Pattern::ForEach("client.dll", "F3 0F 10 15 ? ? ? ? 48 8D 15", [&](uintptr_t a) {
                 uintptr_t s = Pattern::Rel(a + 8);
                 if (s < img.begin || s + len > img.end) return true;
                 if (memcmp(reinterpret_cast<const void*>(s), name, len) != 0) return true;
+                const uint8_t* x = reinterpret_cast<const uint8_t*>(a + 15);
+                if (x[0] == 0x33 && x[1] == 0xC0) {   // xor eax, eax ; lea rcx, <handle>
+                    if (x[2] == 0x48 && x[3] == 0x8D && x[4] == 0x0D) h = Pattern::Rel(a + 17);
+                    return false;
+                }
+                if (x[0] == 0x48 && x[1] == 0x89 && x[2] == 0x44 && x[3] == 0x24 && x[4] == 0x28) {   // mov [rsp+28h], rax ; lea rcx, <handle>
+                    if (x[5] == 0x48 && x[6] == 0x8D && x[7] == 0x0D) h = Pattern::Rel(a + 20);
+                    return false;
+                }
+                if (x[0] != 0x33 || x[1] != 0xC9) return true;   // xor ecx, ecx: the handle lea right before the call
                 for (uintptr_t p = a + 15; p < a + 15 + 0x80 && p + 8 < img.end; ++p) {
                     const uint8_t* b = reinterpret_cast<const uint8_t*>(p);
                     if (b[0] == 0x48 && b[1] == 0x8D && b[2] == 0x0D && b[7] == 0xE8) { h = Pattern::Rel(p); break; }

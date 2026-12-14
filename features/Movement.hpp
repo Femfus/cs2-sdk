@@ -76,9 +76,9 @@ namespace Movement {
         g_cvGravity    = GameState::detail::FindFloatCvar("sv_gravity");
         g_cvSpamTime   = GameState::detail::FindFloatCvar("sv_jump_spam_penalty_time");
         g_cvLegacyJump = GameState::detail::FindBoolCvar("sv_legacy_jump");
-        Log::Info("[bhop] server cvars: sv_gravity %s, sv_jump_spam_penalty_time %s, sv_legacy_jump %s (not found: the default)",
-                  g_cvGravity ? "found" : "default 800", g_cvSpamTime ? "found" : "default 0.015625",
-                  g_cvLegacyJump ? "found" : "default 0");
+        Log::Info("[bhop] server cvars: sv_gravity %s, sv_jump_spam_penalty_time %s, sv_legacy_jump %s",
+                  g_cvGravity ? "found" : "not found (using 800)", g_cvSpamTime ? "found" : "not found (using 0.015625)",
+                  g_cvLegacyJump ? "found" : "not found (using 0)");
     }
     inline float ServerGravity() {
         if (!g_bhopCvTried) FindBhopCvars();

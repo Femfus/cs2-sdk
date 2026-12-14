@@ -45,7 +45,8 @@ arena 300 864
 place bot $dist
 bhop on
 mark
-fire $shots $wait
+# 24 shots: 6 end inside the first jump (~50 ticks, 1 takeoff), too short for takeoffs >= 3
+fire 24 $wait
 bhop off
 expect takeoffs >= 3
 expect takeoff_presses == 0
