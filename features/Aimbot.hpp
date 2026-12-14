@@ -136,6 +136,8 @@ namespace Aimbot {
         for (int i = 1; i <= 64; ++i) {
             uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
             if (!pawn || pawn == local_pawn || !IsAlive(pawn)) continue;
+            // dormant: its pose is frozen where it left our view (EntityList: never targeted)
+            if (IsDormant(pawn)) continue;
             // team check: off by itself on a deathmatch / FFA server (mp_teammates_are_enemies 1)
             if (g_cfg.aimbot_team_check && !GameState::IsEnemyTeam(Read<uint8_t>(pawn + EO::m_iTeamNum), localTeam)) continue;
             // behind a wall: skip. Unknown (no trace / stale) still aims, like before.

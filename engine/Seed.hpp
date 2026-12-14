@@ -106,11 +106,14 @@ namespace Seed {
         static constexpr int kNDiv = 1 + (kIM - 1) / kNTab;
         int idum = 0, iy = 0, iv[kNTab] = {};
 
+        // INT_MIN stays as it is (s < 0); the game's -idum on it wraps to INT_MIN (< 1 -> 1):
+        // the negation goes through unsigned here so it is the same without signed overflow.
         void SetSeed(int s) { idum = s < 0 ? s : -s; iy = 0; }
+        static int Neg(int v) { return (int)(0u - (uint32_t)v); }
         int Next() {
             int j, k;
             if (idum <= 0 || !iy) {
-                if (-idum < 1) idum = 1; else idum = -idum;
+                if (Neg(idum) < 1) idum = 1; else idum = Neg(idum);
                 for (j = kNTab + 7; j >= 0; --j) {
                     k = idum / kIQ;
                     idum = kIA * (idum - k * kIQ) - kIR * k;
@@ -140,7 +143,8 @@ namespace Seed {
     struct Draws { float r1, a1, r2, a2; };
     inline Draws Draw(int32_t seed) {
         Rng r;
-        r.SetSeed(seed + 1);   // the game seeds the spread stream with seed + 1 (measured, see the top)
+        // the game seeds the spread stream with seed + 1 (measured, see the top); wraps at INT32_MAX
+        r.SetSeed((int32_t)((uint32_t)seed + 1u));
         Draws d;
         d.r1 = r.Float(0.f, 1.f);
         d.a1 = r.Float(0.f, 6.2831853f);

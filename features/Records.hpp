@@ -166,7 +166,23 @@ namespace Records {
     }
 
     inline void Clear(Track& tr) { tr.pawn = 0; tr.next = 0; tr.count = 0; }
-    inline void ClearAll() { for (Track& tr : g_track) Clear(tr); g_sel = {}; g_liveTick = -1; }
+    // Every track and this tick's choice (Ragebot::Reset: the ragebot off, dead; map change).
+    inline void ClearAll() { for (Track& tr : g_track) Clear(tr); g_sel = {}; g_liveTick = -1; Skeleton::g_capsOverride = {}; }
+
+    // A new map / reconnect (GameState::MapEpoch): ticks start again, so the tracks and the
+    // shot ring (ShotAtTick looks up by tick number) are dropped. Every CreateMove call of the
+    // ragebot (cheap: one compare).
+    inline int g_epoch = -1;
+    inline volatile LONG g_epochClears = 0;
+    inline void CheckEpoch() {
+        int e = GameState::MapEpoch();
+        if (e == g_epoch) return;
+        bool first = g_epoch < 0;
+        g_epoch = e;
+        ClearAll();
+        for (Shot& s : g_shots) s = Shot{};
+        if (!first) InterlockedIncrement(&g_epochClears);
+    }
 
     // i = 0 the newest record, 1 the one before, ...; nullptr past the count
     inline const Record* At(int slot, int i) {
@@ -202,7 +218,9 @@ namespace Records {
                 if (last.tick == tick) continue;   // this tick has its record
                 if ((org - last.origin).Length() > kTeleport) { Clear(tr); tr.pawn = pawn; InterlockedIncrement(&g_teleports); }
             }
-            Record& r = tr.rec[tr.next];
+            // built aside: the slot at tr.next is the oldest live record when the ring is full,
+            // and a capture without capsules must not overwrite it (or count as a record)
+            Record r;
             r.n = Skeleton::HitboxPointsAt(pawn, tick, r.caps, Skeleton::kMaxBoxes);
             if (r.n <= 0) continue;
             r.tick = tick; r.pawn = pawn; r.origin = org;
@@ -211,6 +229,7 @@ namespace Records {
             r.flags = Read<uint32_t>(pawn + Movement::m_fFlags);
             r.simTime = m_flSimulationTime ? Read<float>(pawn + m_flSimulationTime) : 0.f;
             r.t = live;    // ok = false without a history entry: never used for a shot
+            tr.rec[tr.next] = r;
             tr.next = (tr.next + 1) % kMax;
             if (tr.count < kMax) ++tr.count;
             InterlockedIncrement(&g_captures);

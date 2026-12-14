@@ -1,0 +1,39 @@
+# Rage key Mouse 1 with the attack held (features/Ragebot.hpp M2: StripUserAttack).
+# NEEDS the test switch dbg.rage_mouse1 (Ragebot::g_dbgMouse1: the rage key counts as Mouse 1,
+# held) in tests/Tests.hpp DbgSet / DbgReset; until then this script fails at its first "set".
+# The run unfocuses CS2, so the real key never reads down: the switch stands in for it, and
+# "move attack" holds IN_ATTACK in every command as the player's own button.
+#   m1_gate: AK, head only, hc 100 at 1500 units (never reached): the ragebot holds, and the
+#     held attack is taken out while it has the target, so nothing leaves: no press, no damage
+#     to the bot. Before the fix the held attack fired (aimed at the head by the silent aim).
+#   m1_refire: Deagle (semi-auto), hc 0, attack held: the ragebot's press / release cycle still
+#     fires every ready tick (the held button no longer blocks the re-press).
+# Run: python tests/run.py scripts/rage_review_m1.txt [shots=4 wait=15]
+param shots 4
+param wait 15
+spot nuke
+setup
+bots 1
+set dbg.rage_mouse1 1
+
+case m1_gate Mouse 1 held, hc 100 unreachable: nothing fires
+weapon ak47
+set rage_hitchance 100
+place bot 1500
+move attack
+mark
+fire 1 4
+move off
+expect presses == 0
+expect bot_dmg == 0
+expect target_ticks >= 64
+
+case m1_refire Mouse 1 held, Deagle, hc 0: the ragebot keeps firing
+weapon deagle
+set rage_hitchance 0
+place bot 800
+move attack
+fire $shots $wait
+move off
+expect shots >= $shots
+expect nofire_rate <= 25
