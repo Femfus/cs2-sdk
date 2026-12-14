@@ -940,6 +940,14 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
   damage), `hitfx_dmg_diff` (vs `bot_dmg`), `hitfx_multi`; `pen_state` (0 hidden, 1 red, 2 yellow,
   3 green), `pen_dmg`, `pen_walls`, `pen_runs`, `pen_<state>_ticks`, `pen_vs_aw_chest`; `tp_zoom`,
   `tp_zoom_min` / `_max`, `tp_leaving`, `tp_leaving_ticks`;
+- skins (`features/Skins.hpp`, `tests/ScriptSkins.hpp`, script `skins.txt`): `skins_ready`, `skins_sigs` /
+  `skins_sigs_total` (signatures that matched exactly once / needed), `skins_knife_ok`, `skins_gloves_ok`,
+  `skins_mask_ok`, `skins_econ_ok` + `skins_kits` (paint kits read from the econ schema); read back now:
+  `skins_active_def`, `skins_active_kit` (paint kit attribute 6 of the active weapon's item view, -1 none),
+  `skins_active_fallback` (its m_nFallbackPaintKit), `skins_knife_def` / `skins_knife_kit`,
+  `skins_glove_def` / `skins_glove_kit`; since the injection: `skins_applies`, `skins_knife_applies`,
+  `skins_glove_applies`, `skins_faults` (exceptions caught), `skins_runs`. Per-gun skins are one text
+  setting: `set skin_weapons 7:282:0.01:0;61:504:0.05:12;` (`<def>:<kit>:<wear>:<seed>;`).
 - chams (`features/Chams.hpp`): draw entries drawn with our material since the case start / `mark`:
   `chams_enemy_draws`, `chams_team_draws`, `chams_xqz_draws` (the through-walls pass); now:
   `chams_draws_frame` (entries in the last frame), `chams_hooked`, `chams_material_ok` (1 made, -1 failed,

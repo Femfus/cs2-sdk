@@ -12,9 +12,10 @@
 // much longer than that.
 namespace InFlight {
 
-    enum Id : int { Present, ResizeBuffers, WndProc, RawInput, SetRelMouse, HideCursor, CreateMove, OverrideView, SceneDraw, SceneLight, kCount };
+    enum Id : int { Present, ResizeBuffers, WndProc, RawInput, SetRelMouse, HideCursor, CreateMove, OverrideView, SceneDraw, SceneLight, FrameStage, kCount };
     inline const char* kNames[kCount] = { "Present", "ResizeBuffers", "WndProc", "GetRawInputData",
-                                          "SDL_SetRelativeMouseMode", "SDL_HideCursor", "CreateMove", "OverrideView", "SceneDraw", "SceneLight" };
+                                          "SDL_SetRelativeMouseMode", "SDL_HideCursor", "CreateMove", "OverrideView", "SceneDraw", "SceneLight",
+                                          "FrameStageNotify" };
 
     // Set by the eject thread (Hooks::Shutdown). Hooks pass straight to the game once it is
     // set: features stop at once instead of running on until the hooks are disabled.

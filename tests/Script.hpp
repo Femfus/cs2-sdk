@@ -36,6 +36,7 @@
 #include "ScriptBacktrack.hpp"   // bt_* metrics (backtrack, features/Records.hpp)
 #include "ScriptCounters.hpp"    // ground0_pct, jump_cancels, gate_* ... (counter metrics)
 #include "ScriptWorld.hpp"       // world_* metrics (features/World.hpp)
+#include "ScriptSkins.hpp"
 
 namespace Tests { namespace Script {
 
@@ -763,6 +764,7 @@ namespace Tests { namespace Script {
         if (Bt::Metric(S, r.local, m, v)) return true;
         if (Ctr::Metric(S, m, v)) return true;
         if (Wld::Metric(m, v)) return true;
+        if (MetricSkins(r.client, r.local, m, v)) return true;
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
         // autowall now

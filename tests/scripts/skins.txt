@@ -1,0 +1,155 @@
+# Skin changer (features/Skins.hpp): paint kits on guns, knife model + paint, gloves.
+# Checked by reading the item back (tests/ScriptSkins.hpp): the paint kit attribute (6) in the
+# item view's attribute list and the weapon's m_nFallbackPaintKit, the knife's item def index,
+# the pawn's glove item def index + paint kit attribute. Visuals (does it LOOK right, HUD
+# copy, legacy-model kits) are not measured: check them by eye once.
+#   load:     the feature resolved (signatures each matched once, schema fields, attribute
+#             layout matches the game's setter, hook), no faults
+#   guns:     AK-47 + USP-S get their kits, read back from the active weapon
+#   knife:    the knife becomes a Karambit (def 507) with its kit
+#   gloves:   the pawn's gloves become Sport Gloves (5030) with their kit
+#   restart:  round restart (new weapon entities): still applied
+#   drop:     AK dropped and picked up / re-given: still applied
+#   off:      skins off: no faults
+# Eject / reinject survival: run it twice with --reinject (python tests/run.py --reinject
+# scripts/skins.txt), then --eject: the game must keep running (tests/README.md "Feature scripts").
+# The log's "[skins] signatures resolved N/M" line is the signature count.
+#   live:     the AK's kit changed while it is held applies within 1 s (round 2 bug 1)
+#   glovekit: a new glove paint kit applies: item, the manager's composite path, world gloves
+#   gloves (where it stops): request taken (skins_glove_consumed), default gloves hidden
+#             (skins_glove_default 0), world gloves exist, their composite built (pending 0),
+#             the HUD arms have a glove copy (skins_glove_hud, assumed class: see Skins.hpp)
+# Per-wrapper fault metrics: skins_fault_<site>[_code|_addr|_obj], site regen build flag setmodel
+# subclass mask attr shown body (tests/ScriptSkins.hpp). If a gloves check fails, read the others of
+# that case: consumed 0 = the think never took the flag; default 1 = the hide did not hold;
+# world 0 with respawns climbing = the manager will not build them (kit / definition).
+# Run: python tests/run.py scripts/skins.txt [ak=282 ak2=180 usp=504 kkit=38 gkit=10037 gkit2=10038]
+param ak 282
+param ak2 180
+param usp 504
+param kkit 38
+param gkit 10037
+param gkit2 10038
+map de_nuke
+cmd sv_cheats 1
+spot nuke
+setup
+
+case load feature resolved, signatures unique, no faults
+wait 0.5
+expect skins_ready == 1
+expect skins_sigs >= 11            # FrameStageNotify, RegenerateWeaponSkin, SetModel, UpdateSubClass, SetMeshGroupMask, 2x SetOrAddAttributeValueByName, weapon skin refresh, glove manager, DefaultGlovesShown, SetGloveBodygroup, GetEconItemSystem
+expect skins_sigs_total == 12
+expect skins_build_ok == 1
+expect skins_body_ok == 1
+expect skins_knife_ok == 1
+expect skins_gloves_ok == 1
+expect skins_runs > 0
+expect skins_faults == 0
+
+case guns AK-47 and USP-S get their paint kits
+set skins_enabled 1
+set skin_weapons 7:${ak}:0.01:0;61:${usp}:0.05:12;
+weapon ak47
+wait 1
+expect skins_active_def == 7
+expect skins_active_kit == $ak
+expect skins_active_fallback == $ak
+weapon usp_silencer
+wait 1
+expect skins_active_def == 61
+expect skins_active_kit == $usp
+expect skins_active_fallback == $usp
+expect skins_applies > 0
+expect skins_builds > 0
+expect skins_type_skips == 0
+expect skins_faults == 0
+
+case live kit change on the held AK applies within 1 s
+weapon ak47
+wait 1
+expect skins_active_kit == $ak
+set skin_weapons 7:${ak2}:0.01:0;61:${usp}:0.05:12;
+wait 1
+expect skins_want_kit == $ak2
+expect skins_active_kit == $ak2
+expect skins_active_fallback == $ak2
+set skin_weapons 7:${ak}:0.01:0;61:${usp}:0.05:12;
+wait 1
+expect skins_active_kit == $ak
+expect skins_parses >= 3
+expect skins_faults == 0
+
+case knife Karambit with its paint kit
+set skin_knife 507
+set skin_knife_kit $kkit
+set skin_knife_wear 0.02
+weapon knife
+wait 1
+expect skins_knife_def == 507
+expect skins_knife_kit == $kkit
+expect skins_knife_applies > 0
+expect skins_faults == 0
+
+case gloves Sport Gloves with their paint kit
+set skin_glove 5030
+set skin_glove_kit $gkit
+wait 1
+expect skins_glove_def == 5030
+expect skins_glove_kit == $gkit
+expect skins_glove_applies > 0
+wait 1
+expect skins_glove_reapply == 0
+expect skins_glove_consumed > 0
+expect skins_glove_default == 0
+expect skins_glove_world == 1
+expect skins_glove_built_kit == $gkit
+expect skins_glove_pending <= 0
+expect skins_glove_hud >= 1
+expect skins_faults == 0
+
+case glovekit a new glove paint kit applies
+set skin_glove_kit $gkit2
+wait 2
+expect skins_glove_kit == $gkit2
+expect skins_glove_built_kit == $gkit2
+expect skins_glove_world == 1
+expect skins_glove_default == 0
+expect skins_faults == 0
+set skin_glove_kit $gkit
+wait 2
+expect skins_glove_kit == $gkit
+expect skins_glove_built_kit == $gkit
+
+case restart round restart: new weapon entities still get their skins
+cmd mp_restartgame 1
+wait 4
+weapon ak47
+wait 1
+expect skins_active_def == 7
+expect skins_active_kit == $ak
+expect skins_knife_def == 507
+expect skins_glove_def == 5030
+expect skins_faults == 0
+
+case drop AK dropped and picked up (or given again): still applied
+weapon ak47
+aim down
+cmd drop
+wait 1
+hold w 0.5
+wait 0.5
+weapon ak47
+wait 1
+expect skins_active_def == 7
+expect skins_active_kit == $ak
+expect skins_active_fallback == $ak
+expect skins_faults == 0
+
+case off skins off: nothing is restored, the game keeps running, no faults
+set skins_enabled 0
+wait 1
+weapon ak47
+wait 1
+expect skins_ready == 1
+expect skins_faults == 0

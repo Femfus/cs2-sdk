@@ -36,6 +36,7 @@
 #include "../features/HitFx.hpp"
 #include "../features/PenCrosshair.hpp"
 #include "../features/VelocityGraph.hpp"
+#include "../features/Skins.hpp"
 #include "../tests/Tests.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -637,6 +638,8 @@ namespace Hooks {
         if (!Chams::Install()) Log::Warn("chams unavailable");
         if (!World::Install()) Log::Warn("world visuals unavailable");
         if (World::g_lightReady) NoteHook(World::detail::g_target, (void*)&World::detail::hkLight, "SceneLight");
+        if (!Skins::Install()) Log::Warn("skins unavailable");
+        else NoteHook(Skins::detail::g_target, (void*)&Skins::detail::hkFrameStageNotify, "FrameStageNotify");
         st = MH_EnableHook(MH_ALL_HOOKS);
         cleanupTmp();
         if (st != MH_OK) {
