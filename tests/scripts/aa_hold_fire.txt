@@ -1,0 +1,249 @@
+# Anti-aim and the auto-strafer while Mouse 1 / Mouse 2 is HELD (features/AttackTick.hpp).
+# Bug report: holding M1 or M2 while moving turned anti-aim off for as long as the button was down
+# and stopped the Subtick / Directional strafer (AntiAim::Run and Movement::Strafe both checked
+# UserCmd::Cmd::Presses(IN_ATTACK | IN_ATTACK2), true while the button is held). Now they step
+# aside only on ticks where a shot / hit / throw / use can actually go out (AttackTick::Acts).
+#
+# Anti-aim Backward + pitch Down in the open arena, the view level. Every case holds the button
+# from before its `mark`, so a gun's one shot on the first tick (AWP / Deagle: the press) falls
+# before the measured part; after it the gun cycles (AWP bolt) or waits for a new click
+# (semi-automatic, m_iShotsFired), and M2 only scopes / zooms / toggles the silencer.
+#   control_bhop   AWP, W + bhop + Subtick strafe, no button: the reference numbers (shown)
+#   awp_m1_walk    AWP, W + attack held: anti-aim on >= $aa % of the ticks
+#   awp_m1_bhop    AWP, W + attack held + bhop + Subtick strafe: anti-aim on, strafer STABLE
+#   awp_m1_dir     the same with the Directional strafer
+#   knife_m1_walk  knife, W + attack held: slashes every ~0.5 s, anti-aim steps aside only on
+#                  those ticks (>= $aaknife %)
+#   aug_m2_walk    AUG, W + attack2 held (scope): anti-aim on, no tick stepped aside
+#   aug_m2_bhop    AUG, attack2 held + bhop + Subtick strafe: anti-aim on, strafer STABLE
+#   usp_m2_bhop    USP-S, attack2 held (silencer toggle) + bhop + Subtick strafe
+#   deagle_m1_bhop Deagle, attack held after its shot + bhop + Subtick strafe
+# Every case: no fire with anti-aim applied around it (aa_fire_fake == 0: a shot at the fake
+# angles), the camera never moved (view_pitch_absmax <= 1, aa_drawn_leaks == 0).
+# Metrics: aa_active_pct, aa_ticks, aa_yield_ticks, aa_fires, aa_fire_fake (tests/ScriptCounters.hpp).
+# Run: python tests/run.py scripts/aa_hold_fire.txt [secs=4 aa=90]
+param secs 4
+param skip 60t
+param steps 8
+param aa 90                    # % of ticks anti-aim applied while a button is held (no shot possible)
+param aaknife 75               # knife: a slash every ~32 ticks, anti-aim aside 1-2 ticks for each
+param gain 95
+param kept 95
+param lost 5
+param drop 20
+param arena 360
+param reach 1000
+spot nuke
+setup
+leash 0
+set aa_enabled 0
+set aa_pitch 1
+set aa_yaw 1
+set aa_yaw_offset 0
+set strafe_mode 0
+weapon awp
+arena $arena $reach
+wait 1
+
+case control_bhop AWP, W + bhop + Subtick strafe, no button (reference)
+arena $arena $reach
+weapon awp
+set strafe_mode 2
+set strafe_steps $steps
+set aa_enabled 1
+move w
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+show aa_active_pct
+show stab_gain_pct
+show strafe_ticks
+show strafe_yields
+expect aa_active_pct >= 95
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0
+
+case awp_m1_walk AWP, W + attack held
+arena $arena $reach
+weapon awp
+set aa_enabled 1
+move w+attack
+wait 1
+mark
+wait $secs
+move off
+set aa_enabled 0
+show aa_ticks
+show aa_yield_ticks
+show aa_fires
+expect aa_active_pct >= $aa
+expect aa_fire_fake == 0
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0
+
+case awp_m1_bhop AWP, W + attack held, bhop + Subtick strafe
+arena $arena $reach
+weapon awp
+set strafe_mode 2
+set strafe_steps $steps
+set aa_enabled 1
+move w+attack
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+show aa_yield_ticks
+show aa_fires
+show strafe_yields
+expect aa_active_pct >= $aa
+expect aa_fire_fake == 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_kept_pct >= $kept
+expect stab_lost_pct <= $lost
+expect stab_drop_max <= $drop
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0
+
+case awp_m1_dir AWP, W + attack held, bhop + Directional strafe
+arena $arena $reach
+weapon awp
+set strafe_mode 1
+set aa_enabled 1
+move w+attack
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+show strafe_yields
+expect aa_active_pct >= $aa
+expect aa_fire_fake == 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_lost_pct <= $lost
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0
+
+case knife_m1_walk knife, W + attack held (slashing)
+arena $arena $reach
+weapon knife
+set aa_enabled 1
+move w+attack
+wait 0.5
+mark
+wait $secs
+move off
+set aa_enabled 0
+show aa_ticks
+show aa_yield_ticks
+show aa_fires
+expect aa_active_pct >= $aaknife
+expect aa_yield_ticks >= 1
+expect aa_fire_fake == 0
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0
+
+case aug_m2_walk AUG, W + attack2 held (scoped)
+arena $arena $reach
+weapon aug
+set aa_enabled 1
+move w+attack2
+wait 0.5
+mark
+wait $secs
+move off
+set aa_enabled 0
+expect aa_active_pct >= 95
+expect aa_yield_ticks == 0
+expect aa_fire_fake == 0
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0
+
+case aug_m2_bhop AUG, attack2 held (scoped), W + bhop + Subtick strafe
+arena $arena $reach
+weapon aug
+set strafe_mode 2
+set strafe_steps $steps
+set aa_enabled 1
+move w+attack2
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+show strafe_yields
+expect aa_active_pct >= 95
+expect aa_yield_ticks == 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_kept_pct >= $kept
+expect stab_lost_pct <= $lost
+expect stab_drop_max <= $drop
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0
+
+case usp_m2_bhop USP-S, attack2 held (silencer), W + bhop + Subtick strafe
+arena $arena $reach
+weapon usp_silencer
+set strafe_mode 2
+set strafe_steps $steps
+set aa_enabled 1
+move w+attack2
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+show strafe_yields
+expect aa_active_pct >= 95
+expect aa_yield_ticks == 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_lost_pct <= $lost
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0
+
+case deagle_m1_bhop Deagle, attack held after its shot, W + bhop + Subtick strafe
+arena $arena $reach
+weapon deagle
+set strafe_mode 2
+set strafe_steps $steps
+set aa_enabled 1
+move w+attack
+bhop on
+wait $skip
+mark
+wait $secs
+bhop off
+move off
+set aa_enabled 0
+set strafe_mode 0
+show aa_yield_ticks
+show aa_fires
+show strafe_yields
+expect aa_active_pct >= $aa
+expect aa_fire_fake == 0
+expect strafe_ticks >= 100
+expect stab_gain_pct >= $gain
+expect stab_lost_pct <= $lost
+expect view_pitch_absmax <= 1
+expect aa_drawn_leaks == 0

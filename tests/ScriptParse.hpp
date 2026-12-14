@@ -186,6 +186,7 @@ namespace Tests { namespace Script {
         "bt_on", "bt_presses", "bt_live_presses", "bt_shots", "bt_hits", "bt_misses", "bt_hitrate", "bt_age_min", "bt_age_max", "bt_age_avg", "bt_nolive", "bt_picks", "bt_applied", "bt_apply_fail", "bt_check_moved", "bt_teleports", "bt_still", "bt_evals", "bt_traces", "bt_age_seen", "bt_records", "bt_truth_n", "bt_lc_head_max", "bt_lc_pos_max", "bt_lc_fallback", "live_lc_head_max",
         // counters (tests/ScriptCounters.hpp)
         "ground0_pct", "jump_cancels", "user_strips", "seed_tick_diff", "fb_traces", "gate_dropped", "gate_unfixable", "truth_other",
+        "aa_ticks", "aa_active_pct", "aa_yield_ticks", "aa_fires", "aa_fire_fake",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>

@@ -2821,6 +2821,7 @@ namespace Tests { namespace Script {
             c.slowStreak = c.slowSpTicks = 0; c.slowSpMax = 0.f;
             c.dirN = 0; c.dirMax = 0.f; c.dirSum = c.alongSum = 0.0;
             StrafeBaseline(c);
+            Ctr::Mark();
             c.marked = true;
             return Next;
         }

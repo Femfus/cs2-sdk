@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include "../features/Ragebot.hpp"
+#include "../features/AttackTick.hpp"
 #include "../features/ShotLog.hpp"
 #include "../engine/UserCmd.hpp"
 
@@ -21,10 +22,23 @@
 //   gate_dropped     subtick steps the step gate (Cmd::EnforceGate) dropped (UserCmd::g_gateDropped)
 //   gate_unfixable   commands the step gate could not fix (UserCmd::g_gateUnfixable)
 //   truth_other      server records fired by another player, skipped (ShotLog::g_truthOther; truth on)
+// Anti-aim vs the attack buttons (features/AttackTick.hpp), since the case start or its `mark`:
+//   aa_ticks         finished ticks with anti-aim enabled (alive)
+//   aa_active_pct    % of them sent with anti-aim applied; unavailable with no such tick
+//   aa_yield_ticks   ticks anti-aim stepped aside because attack / attack2 / use acted (a shot could go out)
+//   aa_fires         fires seen with anti-aim enabled (the weapon's next primary attack tick moved forward)
+//   aa_fire_fake     fires with anti-aim applied on the fire's tick and the 2 before (a shot at the fake angles)
 namespace Tests { namespace Script { namespace Ctr {
 
     struct Base { long jumpCancels = 0, userStrips = 0, seedTickDiff = 0, fbTraces = 0, gateDropped = 0, gateUnfixable = 0; };
     inline Base g_base{};
+    struct AaBase { long ticks = 0, active = 0, yields = 0, fires = 0, fake = 0; };
+    inline AaBase g_aa{};
+    // `mark` (and the case start): the anti-aim counters start again
+    inline void Mark() {
+        g_aa.ticks = AttackTick::g_aaTicks; g_aa.active = AttackTick::g_aaActiveTicks;
+        g_aa.yields = AttackTick::g_aaYieldTicks; g_aa.fires = AttackTick::g_fires; g_aa.fake = AttackTick::g_fireFake;
+    }
 
     inline void CaseStart() {
         g_base.jumpCancels   = Ragebot::g_jumpCancels;
@@ -33,6 +47,7 @@ namespace Tests { namespace Script { namespace Ctr {
         g_base.fbTraces      = Ragebot::g_fbTraces;
         g_base.gateDropped   = UserCmd::g_gateDropped;
         g_base.gateUnfixable = UserCmd::g_gateUnfixable;
+        Mark();
     }
 
     template<class St> bool Metric(const St& S, const std::string& m, double& v) {
@@ -52,6 +67,18 @@ namespace Tests { namespace Script { namespace Ctr {
         if (m == "gate_dropped")   { v = (double)(UserCmd::g_gateDropped - g_base.gateDropped); return true; }
         if (m == "gate_unfixable") { v = (double)(UserCmd::g_gateUnfixable - g_base.gateUnfixable); return true; }
         if (m == "truth_other")    { v = (double)ShotLog::g_truthOther; return true; }
+        if (m.compare(0, 3, "aa_") == 0) {
+            long t = AttackTick::g_aaTicks - g_aa.ticks;
+            if (m == "aa_ticks")       { v = (double)t; return true; }
+            if (m == "aa_active_pct")  {
+                v = t > 0 ? 100.0 * (double)(AttackTick::g_aaActiveTicks - g_aa.active) / (double)t
+                          : std::numeric_limits<double>::quiet_NaN();   // metric unavailable
+                return true;
+            }
+            if (m == "aa_yield_ticks") { v = (double)(AttackTick::g_aaYieldTicks - g_aa.yields); return true; }
+            if (m == "aa_fires")       { v = (double)(AttackTick::g_fires - g_aa.fires); return true; }
+            if (m == "aa_fire_fake")   { v = (double)(AttackTick::g_fireFake - g_aa.fake); return true; }
+        }
         return false;
     }
 

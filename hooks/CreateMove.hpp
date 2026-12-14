@@ -10,6 +10,7 @@
 #include "../features/AntiAim.hpp"
 #include "../features/Aimbot.hpp"
 #include "../features/Ragebot.hpp"
+#include "../features/AttackTick.hpp"
 #include "../features/HitFx.hpp"
 #include "../features/PenCrosshair.hpp"
 #include "../features/VelocityGraph.hpp"
@@ -83,7 +84,7 @@ namespace CreateMove {
         // Post-original: edit the finished command (buttons, angles, movement) through
         // ctx.cmd; the CRC is refreshed once at the end (ctx.cmd.Finish).
         // Bhop first: it only touches the jump button, which anti-aim's movement fix keeps.
-        // Aimbot before anti-aim: anti-aim skips ticks where attack is pressed, so shots keep the aim.
+        // Aimbot before anti-aim: anti-aim skips ticks where a shot goes out, so shots keep the aim.
         { Profile::Scope z(pzBhop); Movement::OnCreateMove(ctx); }
         bool silentAimed = false;
         // Ragebot (when enabled) instead of the legit aimbot: Aimbot::Allowed is false then.
@@ -98,10 +99,15 @@ namespace CreateMove {
         Tests::ApplyCmd(ctx);
         if (!g_cfg.rage_enabled && g_camWritable)
         { Profile::Scope z(pzAim); silentAimed = Aimbot::OnCreateMove(ctx) && g_cfg.aimbot_silent; }
+        // Does attack / attack2 / use act on this tick (a shot can go out, a knife hit, a throw, a
+        // use)? Anti-aim steps aside and the strafer yields only then, not while a button is
+        // merely held (features/AttackTick.hpp). After the ragebot: its presses / strips count.
+        int acts = AttackTick::Acts(ctx);
         {
             Profile::Scope z(pzAA);
-            if (ctx.active && g_camWritable) AntiAim::Run(ctx);
+            if (ctx.active && g_camWritable) AntiAim::Run(ctx, acts != AttackTick::None, AttackTick::kWhyNames[acts]);
             else AntiAim::g_active = false;
+            AttackTick::Note(ctx, acts);
             // movement keys not rotated this tick: undo the last rotated command's keys
             if (!silentAimed && !AntiAim::g_active) ctx.cmd.SyncKeys();
         }
@@ -117,7 +123,8 @@ namespace CreateMove {
                 uintptr_t ms = Read<uintptr_t>(ctx.pawn + Ragebot::m_pMovementServices);
                 if (ms) fric = Read<float>(ms + Ragebot::m_flSurfaceFriction);
             }
-            Movement::Strafe(ctx, rageOwns, fric, [&](float& v) { return Ragebot::MaxSpeed(ctx.weapon, v); });
+            bool attackActs = acts != AttackTick::None && acts != AttackTick::Use;   // use: the strafer never yielded to it
+            Movement::Strafe(ctx, rageOwns, attackActs, fric, [&](float& v) { return Ragebot::MaxSpeed(ctx.weapon, v); });
         }
         // One CRC refresh for every edit above. Each edit sets the dirty flag before its
         // first write, so an edit a fault cut short is covered too.

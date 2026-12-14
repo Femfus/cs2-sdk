@@ -405,8 +405,11 @@ namespace AntiAim {
     inline float g_spin = 0.f, g_spinSpeed = 0.f;
     inline bool  g_spinSel = false;
 
-    // Called from hkCreateMove after the original (while active).
-    inline void Run(TickContext& ctx) {
+    // Called from hkCreateMove after the original (while active). `buttonsAct`: the command's
+    // attack / attack2 / use acts on this tick (features/AttackTick.hpp: a shot can go out, a
+    // knife hit, alt fire, use), `actsWhy` the debug line for it (a string literal: SetWhy
+    // compares pointers).
+    inline void Run(TickContext& ctx, bool buttonsAct, const char* actsWhy) {
         g_active = false;
         bool spinWas = g_spinSel;
         g_spinSel = g_cfg.aa_enabled && !g_stop && g_cfg.aa_yaw == YawSpin;
@@ -417,8 +420,10 @@ namespace AntiAim {
         if (!ctx.pawn || !ctx.alive) { SetWhy("inactive: dead / no pawn"); return; }
         if (!LocalCanAA(ctx)) { SetWhy(IsGrenadeDef(ctx.weaponDef) ? "inactive: grenade out" : (g_waterLevel > kWaterSkip || ctx.tick == g_waterTick) ? "inactive: in water" : "inactive: noclip / ladder / observer"); return; }
 
-        // never while shooting or using: those must go where you actually look
-        if (ctx.cmd.Presses(UserCmd::IN_ATTACK | UserCmd::IN_ATTACK2 | UserCmd::IN_USE)) { SetWhy("inactive: attack / use pressed"); return; }
+        // never on a tick a shot / hit / use goes out: those must go where you actually look.
+        // Only those ticks: a button merely held (an AWP cycling its bolt, an empty clip, M2 for
+        // the scope) used to turn anti-aim off for as long as it was down (Presses = held).
+        if (buttonsAct) { SetWhy(actsWhy ? actsWhy : "inactive: attack / use acts this tick"); return; }
 
         // ---- pitch ----
         float pitch = NAN;

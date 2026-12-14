@@ -1010,13 +1010,16 @@ namespace Movement {
     //   rageOwns: the ragebot drives the movement this tick (auto-stop, air stop, slow walk)
     //   fric:     the movement services' surface friction (<= 0: unknown)
     //   vmaxFn(float&): the weapon's max speed, false if unknown
+    //   attackActs: a shot / hit / throw goes out this tick (features/AttackTick.hpp): the strafer
+    //     yields so the tick keeps the real view. Not merely a held button (it used to skip every
+    //     tick attack or attack2 was held: an AWP cycling its bolt, M2 for the scope, an empty clip).
     //
     // The command is edited only for a plan that fits: it is saved first (UserCmd::StepSnap)
     // and put back as it was when no plan fits (before, the keys were already forced and the
     // mouse steps stripped then, so the tick went out with the side key held and no angle
     // step: a sideways push; review finding 2).
     template<typename VmaxFn>
-    inline void Strafe(TickContext& ctx, bool rageOwns, float fric, VmaxFn&& vmaxFn) {
+    inline void Strafe(TickContext& ctx, bool rageOwns, bool attackActs, float fric, VmaxFn&& vmaxFn) {
         if (ctx.tick < 0) return;
         {   // the base yaw this call's command goes out with (anti-aim ran before us), and the last tick's
             Vector3 va{};
@@ -1034,11 +1037,11 @@ namespace Movement {
             if (g_sOn && std::isfinite(fric) && fric > 0.01f && fric <= 1.f) g_sFric = fric;
         }
         if (!g_sOn) {
-            if (g_sNeutral && !rageOwns && !ctx.cmd.Presses(UserCmd::IN_ATTACK | UserCmd::IN_ATTACK2)) StrafeClassicNeutral(ctx);
+            if (g_sNeutral && !rageOwns && !attackActs) StrafeClassicNeutral(ctx);
             return;
         }
         UserCmd::Cmd& cmd = ctx.cmd;
-        if (rageOwns || cmd.Presses(UserCmd::IN_ATTACK | UserCmd::IN_ATTACK2)) {
+        if (rageOwns || attackActs) {
             g_strafeWhy = rageOwns ? "rage" : "shot";
             StrafeSkip(ctx.tick, g_strafeYields);
             return;
