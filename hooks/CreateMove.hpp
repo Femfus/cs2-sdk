@@ -46,8 +46,6 @@ namespace CreateMove {
         InterlockedIncrement(&g_ticks);
         // Present refreshes the players; if it stopped, their pointers may be freed by now
         if (!EntityCache::Fresh()) EntityCache::ClearSlots();
-        // undo fake angles the game copied into the camera (0: bookkeeping only, no write)
-        AntiAim::RestoreView(g_camWritable ? Offsets::ClientBase() : 0, cmd);
         // profiler (ROADMAP O1): "tick" = our own work per CreateMove, the game's excluded
         PROFILE_ZONE_PTR(pzTick, "tick",      "game");
         PROFILE_ZONE_PTR(pzBhop, "bhop",      "game");
@@ -59,8 +57,11 @@ namespace CreateMove {
         PROFILE_ZONE_PTR(pzPen,  "pencross",  "game");
         PROFILE_ZONE_PTR(pzVg,   "velgraph",  "game");
 
-        // our work before + after the original, recorded as one sample (so max is per tick)
+        // our work before + after the original, recorded as one sample (so max is per tick):
+        // "pre" is what runs before the original (the camera restore)
         int64_t t0 = pzTick ? Profile::Now() : 0;
+        // undo fake angles the game copied into the camera (0: bookkeeping only, no write)
+        AntiAim::RestoreView(g_camWritable ? Offsets::ClientBase() : 0, cmd);
         int64_t pre = pzTick ? Profile::Now() - t0 : 0;
         void* ret = oCreateMove(input, slot, cmd);
         int64_t t1 = pzTick ? Profile::Now() : 0;

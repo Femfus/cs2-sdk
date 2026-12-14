@@ -54,7 +54,7 @@ namespace VelocityGraph {
         inline int    g_head = 0, g_count = 0;     // next write index, samples held
         inline float  g_takeoffSp = 0.f, g_landSp = 0.f;
         inline bool   g_haveJump = false;          // a takeoff -> landing pair to show
-        inline int    g_mode = 0;                  // strafe mode at the last sample
+        inline int    g_mode = 0;                  // strafe mode at the last sample (3: classic)
         inline bool   g_acted = false;             // the strafer applied a plan on the tick before the last sample
         inline const char* g_why = "off";          // Movement::g_strafeWhy (string literals only)
         // game thread only
@@ -138,7 +138,9 @@ namespace VelocityGraph {
         g_ring[g_head] = { ctx.tick, sp, fl };
         g_head = (g_head + 1) % kCap;
         if (g_count < kCap) ++g_count;
-        g_mode = g_cfg.strafe_mode;
+        // classic (sv_subtick_movement_view_angles 0, or the test hook) runs instead of the chosen
+        // mode there: shown as its own mode (3), the way OnlineLog::StrafeName names it
+        g_mode = (g_cfg.strafe_mode != 0 && Movement::g_sClassic) ? 3 : g_cfg.strafe_mode;
         g_acted = acted;
         g_why = Movement::g_strafeWhyDone ? Movement::g_strafeWhyDone : "-";
         ReleaseSRWLockExclusive(&g_lock);
@@ -233,8 +235,8 @@ namespace VelocityGraph {
             snprintf(buf, sizeof(buf), "%.0f -> %.0f (%+.0f)", takeoffSp, landSp, g);
             ShadowText(dl, font, 13.f, tx, ty, g >= 0.f ? IM_COL32(77, 242, 115, 230) : IM_COL32(255, 77, 77, 230), buf);
         } else ShadowText(dl, font, 13.f, tx, ty, IM_COL32(200, 200, 200, 160), "no jump yet");
-        static const char* kModes[] = { "off", "directional", "subtick" };
-        const char* m = (mode >= 0 && mode < 3) ? kModes[mode] : "?";
+        static const char* kModes[] = { "off", "directional", "subtick", "classic" };
+        const char* m = (mode >= 0 && mode < 4) ? kModes[mode] : "?";
         if (mode == 0) snprintf(buf, sizeof(buf), "strafe off");
         else snprintf(buf, sizeof(buf), "strafe %s: %s", m, acted ? "on" : (why ? why : "-"));
         ShadowText(dl, font, 13.f, tx, ty + 16.f, acted ? IM_COL32(110, 180, 255, 230) : IM_COL32(200, 200, 200, 180), buf);

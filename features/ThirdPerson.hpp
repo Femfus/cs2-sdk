@@ -51,14 +51,9 @@
 
 namespace ThirdPerson {
 
-    // ---- anti-aim hook point ----------------------------------------------------
-    // Called on the game thread from the OverrideView hook while third person is
-    // active. If you set it and it returns true, `out` (pitch, yaw, roll) is the
-    // angle the local model should show. Example (later):
-    //   ThirdPerson::g_modelAnglesProvider = [](Vector3& a) {
-    //       if (!g_cfg.aa_enabled) return false; a = AntiAim::g_sentAngles; return true; };
-    // ApplyModelAngles() below is where it gets used. It is a stub for now.
-    inline bool (*g_modelAnglesProvider)(Vector3& out) = nullptr;
+    // (Showing anti-aim's angles on the local model is not done: the model pose comes from
+    // the animation graph, and writing m_angEyeAngles is not enough. The unused hook point
+    // for it was removed.)
 
     // Called on the game thread at the start of every OverrideView call (third person on or
     // off), before the view is set up from the camera angles: anti-aim puts the camera back
@@ -186,12 +181,6 @@ namespace ThirdPerson {
             f = { cp * cy, cp * sy, -sp };
         }
 
-        // ---- anti-aim integration stub ----
-        // TODO(anti-aim): show `ang` on the local model. Not done yet because nothing
-        // here is verified: the local model pose comes from the animation graph, and
-        // writing m_angEyeAngles from here is not enough. Do it once AntiAim::g_sentAngles exists.
-        inline void ApplyModelAngles(uintptr_t /*pawn*/, const Vector3& /*ang*/) {}
-
         inline void TurnOff(uintptr_t pawn) {
             g_leaving = false;
             Write<uint8_t>(g_input + o_inTP, 0);
@@ -250,11 +239,6 @@ namespace ThirdPerson {
             Write<float>(g_input + o_camAng + 0, va.x);
             Write<float>(g_input + o_camAng + 4, va.y);
             Write<float>(g_input + o_camAng + 8, d);
-
-            if (g_modelAnglesProvider) {
-                Vector3 a;
-                if (g_modelAnglesProvider(a)) ApplyModelAngles(pawn, a);
-            }
         }
 
         inline void __fastcall hkOverrideView(void* clientMode, void* viewSetup) {

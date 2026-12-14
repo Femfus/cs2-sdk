@@ -9,6 +9,7 @@
 #include "../engine/Trace.hpp"
 #include "../engine/UserCmd.hpp"
 #include "../engine/TickContext.hpp"
+#include "../engine/GameState.hpp"
 #include "../memory/Pattern.hpp"
 #include "../debug/Log.hpp"
 #include "AntiAim.hpp"
@@ -60,13 +61,57 @@ namespace Movement {
     // the bhop release the jump (review finding 1); the callers look kLandHorizon ahead.
     constexpr float kLandBias    = 0.1f;   // ticks: the game lands this much before the prediction
     constexpr float kLandHorizon = 1.3f;   // ticks the callers look ahead
+
+    // ---- the server's jump / gravity cvars (replicated: the client's copy follows the server) ----
+    // Found once by their registration in client.dll (GameState::detail, the same sites the
+    // strafer's sv_airaccelerate comes from); not found / out of range: the defaults below, the
+    // values the bhop was measured with. The tick interval stays 1/64 (CS2 runs 64 ticks; the
+    // SDK has no reader for the interval).
+    constexpr float kGravityDefault  = 800.f;          // sv_gravity
+    constexpr float kSpamTimeDefault = 1.f / 64.f;     // sv_jump_spam_penalty_time (s)
+    inline uintptr_t g_cvGravity = 0, g_cvSpamTime = 0, g_cvLegacyJump = 0;
+    inline bool      g_bhopCvTried = false;
+    inline void FindBhopCvars() {
+        g_bhopCvTried = true;
+        g_cvGravity    = GameState::detail::FindFloatCvar("sv_gravity");
+        g_cvSpamTime   = GameState::detail::FindFloatCvar("sv_jump_spam_penalty_time");
+        g_cvLegacyJump = GameState::detail::FindBoolCvar("sv_legacy_jump");
+        Log::Info("[bhop] server cvars: sv_gravity %s, sv_jump_spam_penalty_time %s, sv_legacy_jump %s (not found: the default)",
+                  g_cvGravity ? "found" : "default 800", g_cvSpamTime ? "found" : "default 0.015625",
+                  g_cvLegacyJump ? "found" : "default 0");
+    }
+    inline float ServerGravity() {
+        if (!g_bhopCvTried) FindBhopCvars();
+        float v = GameState::detail::ReadFloatCvar(g_cvGravity);
+        if (!(v > 0.f && v <= 10000.f)) v = kGravityDefault;
+        static float s_last = -1.f;
+        if (v != s_last) { if (s_last >= 0.f || v != kGravityDefault) Log::Info("[bhop] sv_gravity %.1f", v); s_last = v; }
+        return v;
+    }
+    // The spam penalty in ticks + a 2/64 margin (SpamFree).
+    inline float SpamTicks() {
+        if (!g_bhopCvTried) FindBhopCvars();
+        float v = GameState::detail::ReadFloatCvar(g_cvSpamTime);
+        if (!(v >= 0.f && v <= 1.f)) v = kSpamTimeDefault;
+        static float s_last = -1.f;
+        if (v != s_last) { if (s_last >= 0.f || v != kSpamTimeDefault) Log::Info("[bhop] sv_jump_spam_penalty_time %.4f", v); s_last = v; }
+        return v * 64.f + 2.f / 64.f;
+    }
+    // sv_legacy_jump 1: no jump window around the landing (the modern jump below), so no air press.
+    inline bool LegacyJump() {
+        if (!g_bhopCvTried) FindBhopCvars();
+        int v = GameState::detail::ReadBoolCvar(g_cvLegacyJump);
+        static int s_last = -2;
+        if (v != s_last) { if (s_last != -2 || v == 1) Log::Info("[bhop] sv_legacy_jump %d%s", v, v == 1 ? ": no air presses" : ""); s_last = v; }
+        return v == 1;
+    }
     // lift: the time the feet come within this many units of the ground instead (the cube is
     // swept that much lower; already that close: 0).
     inline float PredictLandFrac(uintptr_t pawn, float horizon = 1.f, float lift = 0.f) {
         if (!Trace::Ok()) return -1.f;
         Vector3 o = GetAbsOrigin(pawn);
         Vector3 v = Read<Vector3>(pawn + m_vecAbsVelocity);
-        const float dt = 1.f / 64.f, g = 800.f, half = 15.9f;
+        const float dt = 1.f / 64.f, g = ServerGravity(), half = 15.9f;
         // cube centred half a hull above the feet (its bottom just above the origin)
         Vector3 a{ o.x, o.y, o.z + half + 0.1f - lift };
         float vz = v.z;
@@ -117,39 +162,147 @@ namespace Movement {
     // The jump at L needs speed (kBhopAirMinSpeed): below it the air press only used up the
     // press. And the jump spam penalty (sv_jump_spam_penalty_time, 0.015625 s = 1 tick by
     // default): a press one tick or less after the last press is taken as no press at all, so
-    // the repress goes at least kSpamTicks after the air press (SpamFree). Measured (T46, the
+    // the repress goes at least SpamTicks() after the air press (SpamFree). Measured (T46, the
     // standing bhop, 0 u/s): with landings early in a tick (air press at 0.12) the repress at 0 of
     // the next tick, 0.88 tick after it, was ignored, and every landing then stayed 5 ticks on the
     // ground (the release / press fallback below); which phase a run got depended on its first
     // jump, so it looked like map state ("fails on a fresh map, passes after rage_quick").
-    enum Mode : int { Release = 0, PressGround, PressAir, Repress };
-    inline int   g_tick = -1;
+    //
+    // Placing a press (review 2026-12, findings 3 / 4 / 8): every press goes at or after SpamFree.
+    //   - On the ground with the last press too recent for this tick (SpamFree past kPressLast, e.g.
+    //     an air press at 0.97 of the last tick): jump is let go for this tick and pressed on the
+    //     next one at SpamFree - 1. (It used to be clamped to 0.99 here: a press the server ignored,
+    //     and the next grounded tick's dedupe press on a held key was no press either, so the jump
+    //     came on the 4th grounded tick.)
+    //   - On the ground with jump still held from the last command (an air press, or a ground press
+    //     that did not jump): a release at 0 and a press at SpamFree (at least kRepressGap after
+    //     the release), a real release + press, never a dedupe press on a held key.
+    //   - An air press on the tick after an air press: when the earlier press already lies inside
+    //     the new landing's window it is kept (HoldAir: held, no steps); otherwise the new press
+    //     goes at SpamFree, or none (Release) if that is past the window or the tick.
+    // Ticks are counted in commands (CmdSeq: the command number, else client_tick), and the press
+    // memory is forgotten on a reset (bhop off, death, map change) and for another tick base.
+    enum Mode : int { Release = 0, PressGround, PressAir, Repress, HoldAir };
+    inline int   g_tick = -1;            // the command the decision was made for (CmdSeq)
     inline int   g_mode = Release;
     inline float g_when = 0.f;
-    inline bool  g_airPressed = false;   // last tick pressed in the air for a predicted landing
+    inline bool  g_airPressed = false;   // last tick pressed in the air for a predicted landing (or held that press)
     inline bool  g_airRepress = false;   // PressAir with the last tick's air press still held: release at 0 first
+    inline bool  g_releaseStep = false;  // Release with our press still held: a release step at 0 (the press on the next tick is then a tick after it)
     constexpr float kBhopAirPress = 1.2f; // ticks: press in this air tick when the landing is predicted before this
+    constexpr float kPressLast  = 0.99f;  // the latest press time in a tick
+    constexpr float kRepressGap = 1.f / 64.f;   // a press after a release in the same command: at least this later
+    constexpr float kJumpWindow = 0.25f;  // ticks: the jump at L takes a press in [L - this, L + this)
     inline int   g_groundPresses = 0;    // grounded ticks in a row that pressed jump
-    inline int   g_lastPressTick = -1;   // the last press we sent (tick, when), for the spam penalty
+    inline int   g_lastPressTick = -1;   // the last press we sent (CmdSeq, when), for the spam penalty
     inline float g_lastPressWhen = 0.f;
-    constexpr float kSpamTicks = 1.f + 2.f / 64.f;   // sv_jump_spam_penalty_time (1 tick) + 2/64 margin
     // Horizontal speed below which no air press is made (the landing tick presses instead).
     // Measured with the knife (T46): air presses at 30-168 u/s never jumped at L (0 of 13), at
     // 194 u/s and up they did (all of 60+ with Directional / Subtick). Kept above the gap.
+    // (A measured constant, not a server cvar.)
     constexpr float kBhopAirMinSpeed = 200.f;
 
-    // The earliest time in tick `tick` at or after `want` for a press the spam penalty doesn't eat.
-    inline float SpamFree(int tick, float want) {
+    // The earliest time in command `seq` at or after `want` for a press the spam penalty doesn't
+    // eat. No press remembered, one from another tick base (the sequence went back: map change,
+    // reconnect) or long ago: `want`.
+    inline float SpamFree(int seq, float want) {
         if (g_lastPressTick < 0) return want;
-        float min = g_lastPressWhen + kSpamTicks - (float)(tick - g_lastPressTick);
+        int d = seq - g_lastPressTick;
+        if (d < 0 || d > 64) return want;
+        float min = g_lastPressWhen + SpamTicks() - (float)d;
         return want > min ? want : min;
+    }
+
+    // ---- command identity (review finding 6) ----
+    // Online, clock correction can give two commands the same client_tick (or skip one): a new
+    // command would then pass as a later call of the last one and repeat its decision. The
+    // command number (CBaseUserCmdPB::legacy_command_number) counts commands. It is used when it
+    // behaves: a later call of the same command object with the same client_tick keeps its
+    // number, and a new client_tick brings a new number. Anything else (the number set only
+    // after CreateMove, or never) falls back to client_tick for good (logged once).
+    inline int       g_seqSrc = -1;          // 1: command number, 0: client_tick, -1: none yet
+    inline bool      g_seqBad = false;       // the command number misbehaved: client_tick from now on
+    inline uintptr_t g_seqCmd = 0;           // the last call's command object, number and tick
+    inline int       g_seqNum = 0, g_seqTickSeen = -1;
+    inline volatile LONG g_seqNewSameTick = 0;   // new commands that repeated the last client_tick (finding 6, debug)
+
+    inline int ReadCmdNumber(uintptr_t c) {
+        __try {
+            CBaseUserCmdPB* base = UserCmd::Raw::Base(c);
+            return base ? base->legacy_command_number : 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    }
+
+    // This command's sequence for the bhop's per-command state; `src` 1 = command number, 0 = client_tick.
+    inline int CmdSeq(TickContext& ctx, int& src) {
+        uintptr_t c = ctx.cmd.C();
+        int num = c ? ReadCmdNumber(c) : 0;
+        if (!g_seqBad && g_seqCmd) {
+            bool sameCmd = c == g_seqCmd && ctx.tick == g_seqTickSeen;
+            if ((sameCmd && num != g_seqNum) || (ctx.tick != g_seqTickSeen && num == g_seqNum)) {
+                g_seqBad = true;
+                Log::Warn("[bhop] command number unusable (%d -> %d, client_tick %d -> %d): client_tick used as the command identity",
+                          g_seqNum, num, g_seqTickSeen, ctx.tick);
+            } else if (!sameCmd && ctx.tick == g_seqTickSeen && num != g_seqNum) {
+                InterlockedIncrement(&g_seqNewSameTick);
+            }
+        }
+        g_seqCmd = c; g_seqNum = num; g_seqTickSeen = ctx.tick;
+        src = (!g_seqBad && num > 0) ? 1 : 0;
+        return src ? num : ctx.tick;
+    }
+
+    // ---- the landing time against the command's own tick (review finding 2, debug switch) ----
+    // Every timing decision reads the pawn on the first CreateMove call of a command and takes it
+    // as the state at the START of the command's tick. Nothing checks that: the client predicts the
+    // pawn into the tick between frames (see Apply), and online it also re-predicts from the
+    // server's acknowledged state when a packet arrives. The command itself says which time its
+    // frame's prediction is at: the newest input history entry's player_tick_count +
+    // player_tick_fraction (the shot's time; AimPunch::At matched the server on 550 of 550 shots
+    // with it). With g_dbgLandPhase on, a landing predicted from the pawn read is taken as
+    // measured from that fraction into the tick: f + fraction. Off by default (not verified in
+    // game: whether the pawn read is at the fraction or at the tick start is what the switch tests);
+    // the fraction is recorded either way (g_landPhase*, for the tests / the online log).
+    // Tests: Tests.hpp DbgSet "dbg.bhop_phase" (to be wired; see tests/scripts/bhop_lag.txt).
+    inline bool  g_dbgLandPhase = false;
+    inline float g_landPhase = -1.f;       // the fraction of the last decision's command (-1 unknown)
+    inline float g_landPred = -1.f;        // the last air decision's predicted landing (ticks from the tick start, as used)
+    inline double g_landPhaseSum = 0.0;    // fractions of the decisions with a known one (mean = sum / n)
+    inline int   g_landPhaseN = 0;
+
+    inline bool ReadPlayerFrac(uintptr_t c, float& frac) {
+        __try {
+            CSGOUserCmdPB* pb = UserCmd::Raw::Pb(c);
+            int n = pb->input_history.current_size;
+            auto* rep = pb->input_history.rep;
+            if (!rep || n <= 0 || n > UserCmd::kMaxSteps) return false;
+            CSGOInputHistoryEntryPB* e = rep->elements[n - 1];   // the newest: this frame's
+            if (!e || e->player_tick_count <= 0) return false;
+            frac = e->player_tick_fraction;
+            return std::isfinite(frac) && frac >= 0.f && frac < 1.f;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    // The fraction of the tick the command's frame is predicted at, recorded; the shift to add to
+    // a landing predicted from the pawn read (0 unless g_dbgLandPhase).
+    inline float LandPhaseShift(TickContext& ctx) {
+        float frac = 0.f;
+        bool ok = ctx.cmd.Ok() && ReadPlayerFrac(ctx.cmd.C(), frac);
+        g_landPhase = ok ? frac : -1.f;
+        if (ok) { g_landPhaseSum += frac; ++g_landPhaseN; }
+        return (ok && g_dbgLandPhase) ? frac : 0.f;
     }
 
     // Writes the jump decision into the finished command.
     inline void Apply(TickContext& ctx) {
         UserCmd::Cmd& cmd = ctx.cmd;
         if (ctx.tick < 0) return;   // no readable command
-        if (ctx.tick != g_tick) {
+        int src = 0;
+        int seq = CmdSeq(ctx, src);
+        if (src != g_seqSrc) {   // another sequence: nothing of the old one compares
+            if (g_seqSrc >= 0) { g_tick = -1; g_lastPressTick = -1; }
+            g_seqSrc = src;
+        }
+        if (seq != g_tick) {
             // First tick after bhop was idle (menu just closed, window refocused) with the
             // key already held: the last command was the game's own and held jump, so a
             // press step is no new press. Measured before this: closing the menu with
@@ -159,7 +312,10 @@ namespace Movement {
             // let go for this one tick and pressed on the next (measured: 4 of 4 menu
             // closes jumped 2 ticks later).
             bool heldBefore = g_tick < 0 && (cmd.Buttons() & IN_JUMP) && !cmd.HasStep(IN_JUMP, true);
-            g_tick = ctx.tick;
+            bool wasHeld = g_tick >= 0 && g_press;   // the last command we sent ended with jump held
+            g_tick = seq;
+            g_airRepress = false;
+            g_releaseStep = false;
             if (heldBefore) {
                 g_mode = Release;
                 g_airPressed = false;
@@ -175,36 +331,70 @@ namespace Movement {
                     g_mode = Release;
                     g_groundPresses = 0;
                 } else {
-                    g_mode = g_airPressed ? Repress : PressGround;
-                    if (g_airPressed) { float w = SpamFree(ctx.tick, 0.f); g_when = w > 0.99f ? 0.99f : w; }
-                    ++g_groundPresses;
+                    float w = SpamFree(seq, 0.f);
+                    if (w > kPressLast) {
+                        g_mode = Release;                 // the press goes on the next tick (finding 3)
+                        g_releaseStep = wasHeld;
+                    } else if (wasHeld) {
+                        g_mode = Repress;                 // release at 0 + press: a real edge
+                        g_when = w < kRepressGap ? kRepressGap : w;
+                        ++g_groundPresses;
+                    } else {
+                        g_mode = PressGround;
+                        g_when = w;
+                        ++g_groundPresses;
+                    }
                 }
                 g_airPressed = false;
             } else {
                 g_groundPresses = 0;
                 Vector3 v = Read<Vector3>(ctx.pawn + m_vecAbsVelocity);
                 bool fast = v.x * v.x + v.y * v.y >= kBhopAirMinSpeed * kBhopAirMinSpeed;
-                float f = fast ? PredictLandFrac(ctx.pawn, kLandHorizon) : -1.f;
+                float f = (fast && !LegacyJump()) ? PredictLandFrac(ctx.pawn, kLandHorizon) : -1.f;
+                float shift = LandPhaseShift(ctx);
+                if (f >= 0.f) f += shift;
+                g_landPred = f;
                 if (f >= 0.f && f < kBhopAirPress) {
-                    g_mode = PressAir;
-                    g_when = f - kLandBias < 0.f ? 0.f : (f - kLandBias > 0.99f ? 0.99f : f - kLandBias);
-                    g_airRepress = g_airPressed;
-                    g_airPressed = true;
+                    float land = f - kLandBias;          // the landing L (ticks from this tick's start)
+                    float want = land < 0.f ? 0.f : (land > kPressLast ? kPressLast : land);
+                    // the last tick's air press, still held: kept when it is inside this landing's window (finding 4)
+                    bool keep = false;
+                    if (g_airPressed && wasHeld && g_lastPressTick >= 0 && seq - g_lastPressTick >= 0) {
+                        float last = g_lastPressWhen - (float)(seq - g_lastPressTick);
+                        keep = last >= land - kJumpWindow && last < land + kJumpWindow;
+                    }
+                    if (keep) {
+                        g_mode = HoldAir;
+                    } else {
+                        float w = SpamFree(seq, want);
+                        if (wasHeld && w < kRepressGap) w = kRepressGap;   // after the release at 0
+                        if (w > kPressLast || w >= land + kJumpWindow) {
+                            g_mode = Release;            // no press the server takes inside the window: the ground path
+                            g_releaseStep = wasHeld;
+                            g_airPressed = false;
+                        } else {
+                            g_mode = PressAir;
+                            g_when = w;
+                            g_airRepress = wasHeld;
+                            g_airPressed = true;
+                        }
+                    }
                 } else {
                     g_mode = Release;
                     g_airPressed = false;
                 }
             }
-            if (g_mode != PressAir && g_mode != Repress) g_when = 0.f;   // the others' steps are at 0 (not the last air press's time)
+            if (g_mode != PressAir && g_mode != Repress && g_mode != PressGround) g_when = 0.f;
             bool press = g_mode != Release;
-            if (g_mode == PressAir || g_mode == Repress || (g_mode == PressGround && !g_press)) {
-                g_lastPressTick = ctx.tick; g_lastPressWhen = g_when;
+            if (g_mode == PressAir || g_mode == Repress || g_mode == PressGround) {
+                g_lastPressTick = seq; g_lastPressWhen = g_when;
             }
             if (press && !g_press) ++g_jumps;
             g_press = press;
         }
-        // The button state: held + changed on a press tick, neither otherwise.
-        cmd.SetButtonBits(IN_JUMP, g_press, g_press);
+        // The button state: held + changed on a press tick, neither on a release tick; held only
+        // while an earlier air press is kept (HoldAir).
+        cmd.SetButtonBits(IN_JUMP, g_press, g_press && g_mode != HoldAir);
         // Subtick steps. Measured in game: the movement code starts each tick with the
         // buttons of the previous command and only changes them at the command's subtick
         // steps. Setting IN_JUMP in the button state alone therefore jumped one tick late
@@ -218,8 +408,13 @@ namespace Movement {
         // used up in the air and, with the key held, the landing would never see a fresh
         // press (measured: pressing in the last air tick stopped the bhop for good).
         switch (g_mode) {
-            case PressGround:   // the game's own press counts; else one at the very front (when = 0)
-                cmd.AddStep(IN_JUMP, true, 0.f, UserCmd::StepDedupe | UserCmd::StepFront);
+            case PressGround:
+                if (g_when <= 0.f) {   // the game's own press counts; else one at the very front (when = 0)
+                    cmd.AddStep(IN_JUMP, true, 0.f, UserCmd::StepDedupe | UserCmd::StepFront);
+                } else {               // later for the spam penalty: the game's earlier press would be eaten
+                    cmd.RemoveSteps(IN_JUMP);
+                    cmd.AddStep(IN_JUMP, true, g_when);
+                }
                 break;
             case PressAir:
                 cmd.RemoveSteps(IN_JUMP);
@@ -231,10 +426,17 @@ namespace Movement {
                 cmd.AddStep(IN_JUMP, false, 0.f);
                 cmd.AddStep(IN_JUMP, true, g_when);
                 break;
-            default:
+            default:   // Release, HoldAir: no jump steps (the key stays as the button state says)
                 cmd.RemoveSteps(IN_JUMP);
+                if (g_mode == Release && g_releaseStep) cmd.AddStep(IN_JUMP, false, 0.f);
                 break;
         }
+    }
+
+    // Nothing of the bhop carries over (bhop off, death / respawn, map change).
+    inline void ResetBhop() {
+        g_tick = -1; g_press = false; g_airPressed = false; g_groundPresses = 0;
+        g_lastPressTick = -1; g_lastPressWhen = 0.f;   // finding 8: the spam-penalty memory too
     }
 
     // Called from hkCreateMove after the original, before aimbot / anti-aim (the CRC is
@@ -246,17 +448,10 @@ namespace Movement {
         g_rawKeys = b & UserCmd::kMoveKeys;
         g_rawJump = (b & IN_JUMP) != 0;
         g_bhopOn  = g_cfg.bhop_enabled && ctx.active && (Input::Down(g_cfg.bhop_key) || g_testHold);
-        if (!g_cfg.bhop_enabled || !ctx.active || !ctx.cmd.Ok() || !(Input::Down(g_cfg.bhop_key) || g_testHold)) {
-            g_tick = -1; g_press = false; g_airPressed = false; g_groundPresses = 0;   // the game's own command goes out untouched
-            return;
-        }
-        if (!ctx.pawn || !ctx.alive) {
-            g_tick = -1; g_press = false; g_airPressed = false; g_groundPresses = 0;   // nothing carries over to the respawn
-            return;
-        }
+        // off: the game's own command goes out untouched; no pawn / dead: nothing carries over to the respawn
+        if (!g_bhopOn || !ctx.cmd.Ok() || !ctx.pawn || !ctx.alive) { ResetBhop(); return; }
         Apply(ctx);
     }
-
     // ================================================================================
     // Auto-strafe (in the air, with the bhop held or jump pressed)
     // ================================================================================
@@ -599,6 +794,10 @@ namespace Movement {
         float lf = PredictLandFrac(ctx.pawn, kLandHorizon);
         // (Not for classic: it sends no segment ends inside the tick, one segment to the tick's end.)
         float ls = g_sClassic ? -1.f : PredictLandFrac(ctx.pawn, 1.f, kStrafeSnapLift);
+        if (g_dbgLandPhase) {   // the same shift as the bhop's (LandPhaseShift): the pawn read taken as at the frame's fraction
+            float frac = 0.f;
+            if (ReadPlayerFrac(ctx.cmd.C(), frac)) { if (lf >= 0.f) lf += frac; if (ls >= 0.f) ls += frac; }
+        }
         if (lf >= 0.f || ls >= 0.f) {
             float e = lf >= 0.f ? floorf((lf - kStrafeLandLead) * 64.f) / 64.f : 1.f;
             if (ls >= 0.f) { float es = floorf(ls * 64.f) / 64.f; if (es < e) e = es; }
@@ -705,12 +904,31 @@ namespace Movement {
         return UserCmd::IN_MOVELEFT;
     }
 
+    // Anti-aim on (review finding 10: this tick used to be left to anti-aim's rotated keys, and a
+    // dropped release step could leave the side key held on the ground): anti-aim's yaw stays,
+    // the key set nearest the velocity relative to it is held (within 22.5 deg: no air gain, and
+    // at bhop speeds none on the ground either) when that key change fits the step objects;
+    // otherwise the keys the last command left held stay (no key change to drop).
     inline void StrafeClassicNeutral(TickContext& ctx) {
         Vector3 va{};
-        if (AntiAim::g_active || AntiAim::g_stop || !ctx.cmd.ViewAngles(va) || !std::isfinite(va.y)) return;
-        if (fabsf(AntiAim::AngDiff(va.y, ctx.view.y)) >= 0.01f) return;   // someone else's yaw
+        if (AntiAim::g_stop || !ctx.cmd.ViewAngles(va) || !std::isfinite(va.y)) return;
+        bool aa = AntiAim::g_active;
+        float ref = aa ? AntiAim::g_sentYaw : ctx.view.y;
+        if (fabsf(AntiAim::AngDiff(va.y, ref)) >= 0.01f) return;   // someone else's yaw
         float sp = sqrtf(g_sVx * g_sVx + g_sVy * g_sVy);
         if (sp < 1.f) return;
+        if (aa) {
+            float rel = AntiAim::Normalize(atan2f(g_sVy, g_sVx) / 0.017453292f - va.y);
+            int k = (int)floorf(rel / 45.f + 0.5f);
+            uint64_t keys = kClassicKeys[((k % 8) + 8) % 8];
+            ctx.cmd.StripViewDeltas();
+            int kept = 0, avail = 0, moveSteps = 0, ev = 0;
+            bool budget = ctx.cmd.YawBudget(kept, avail, moveSteps);
+            for (uint64_t d = ((ctx.cmd.PrevSentKeys() & UserCmd::kMoveKeys) ^ keys); d; d &= d - 1) ++ev;
+            if (!budget || ev > avail + moveSteps) { float a = 0.f; keys = ClassicHeldKeys(ctx, a); }
+            if (ClassicSend(ctx, va, va.y, keys, true)) g_strafeWhy = "landing (classic, anti-aim, along the velocity)";
+            return;
+        }
         float ang = 0.f;
         uint64_t keys = ClassicHeldKeys(ctx, ang);
         ctx.cmd.StripViewDeltas();

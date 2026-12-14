@@ -1,0 +1,143 @@
+# Bhop timing under network lag and frame rate (movement review 2026-12, finding 2). Online the
+# share of landings re-jumped on the landing tick itself fell with ping (62 % at ping 0, 26 % at 27,
+# 23 % at 57; 2+ ground ticks 2 % -> 31 %). Suspected: the bhop decides from a pawn read that is not
+# the command's tick-start state (features/Movement.hpp "the landing time against the command's own
+# tick"). This script tries to reproduce that locally: knife, W + bhop + auto-strafe in the open
+# arena, $secs s per case, samples from the first jump on ($skip).
+#   probe_lag$lag: does net_fakelag reach this server? A Deagle (nospread) at a bot $dist away, $shots
+#            shots; the printed latency_min (press -> hit, ticks) must grow with the lag (about
+#            1 + 2 x lag / 15.6 ms ticks). FAKE LAG ON THE LOCAL LISTEN SERVER: an earlier run (T50)
+#            measured latency_min 1 with net_fakelag 50 as without: on loopback net_fakelag does
+#            nothing. The script language has no ENV for a metric (only the arena detectors make a
+#            case ENV), so this is read by hand: latency_min of probe_lag30 / probe_lag60 no higher
+#            than probe_lag0's = the lag cases below ran WITHOUT lag: treat them as [ENV] "fake lag
+#            not applied (loopback)", not as a pass. (Needed for an automatic [ENV]: a verb like
+#            `env_unless latency_min >= 3 fake lag not applied`, tests/Script.hpp.) With a real
+#            remote / dedicated server the lag shows and the cases are meaningful.
+#   <mode>_lag$lag (dir / sub, net_fakelag 0 / 30 / 60): the landing-tick jump rate as
+#            ground_ticks_avg (grounded ticks before each takeoff: 0 on a landing re-jumped at L),
+#            ground_ticks_max, stab_lost_pct (% of jumps grounded 2+ ticks), stab_ground_pct.
+#            (The % of landings with no grounded tick is not a metric yet: wanted as `ground0_pct`
+#            = jumps with groundRun 0 / keptN, tests/Script.hpp; verbose=2 prints each takeoff's
+#            ground run meanwhile.)
+#   <mode>_fps$fps (fps_max 100 / 144, no lag): frames per tick 1.6 / 2.3 instead of the usual
+#            many: the first CreateMove call of a tick then comes later in the tick, so a pawn read
+#            that is partly predicted into the tick shows here even on loopback.
+# Limits (provisional, the stability table's): lost <= $lost %, ground_ticks_avg <= $gavg. Expected
+# to FAIL where the problem reproduces; that is the point of the run (compare the cases' numbers).
+# The debug switch Movement::g_dbgLandPhase (landing taken from the command's player_tick_fraction)
+# needs `dbg.bhop_phase` in tests/Tests.hpp DbgSet first; then uncomment the *_phase cases at the end.
+# Cleanup: net_fakelag 0 (automatic for `cmd net_fakelag`), fps_max $fpsback (CS2's default 400;
+# give yours: fpsback=N).
+# Run: python tests/run.py scripts/bhop_lag.txt [secs=8 dist=800 shots=3 fpsback=400 verbose=2]
+param secs 8
+param skip 60t
+param steps 8
+param lost 5
+param gavg 0.5
+param dist 800
+param shots 3
+param fpsback 400
+param arena 360
+param reach 1000
+spot nuke
+setup
+cmd weapon_accuracy_nospread 1
+cleanup weapon_accuracy_nospread 0
+cleanup net_fakelag 0
+cleanup fps_max $fpsback
+leash 0
+set aa_enabled 0
+bots 1
+
+# ---- does the lag reach the server? (read latency_min by hand, see above) ----
+for lag 0 30 60
+  case probe_lag$lag net_fakelag $lag: press -> hit latency (no higher at 30 / 60 than at 0 = loopback, [ENV])
+  cmd net_fakelag $lag
+  wait 1
+  weapon deagle
+  set aa_enabled 0
+  place bot $dist
+  fire $shots 30
+  expect latency_min >= 1
+end
+cmd net_fakelag 0
+
+# ---- bhop + strafe per lag ----
+weapon knife
+for lag 0 30 60
+  for mode 1 2
+    case m${mode}_lag$lag strafe mode $mode (1 Directional, 2 Subtick $steps), W + bhop, net_fakelag $lag
+    cmd net_fakelag $lag
+    weapon knife
+    arena $arena $reach
+    set strafe_mode $mode
+    set strafe_steps $steps
+    wait 1
+    move w
+    bhop on
+    wait $skip
+    mark
+    wait $secs
+    bhop off
+    move off
+    set strafe_mode 0
+    expect stab_jumps >= 2
+    expect stab_lost_pct <= $lost
+    expect ground_ticks_avg <= $gavg
+    expect ground_ticks_max >= 0
+    expect stab_ground_pct >= 0
+  end
+end
+cmd net_fakelag 0
+
+# ---- bhop + strafe per frame cap (no lag) ----
+for fps 100 144
+  for mode 1 2
+    case m${mode}_fps$fps strafe mode $mode, W + bhop, fps_max $fps
+    cmd fps_max $fps
+    weapon knife
+    arena $arena $reach
+    set strafe_mode $mode
+    set strafe_steps $steps
+    wait 1
+    move w
+    bhop on
+    wait $skip
+    mark
+    wait $secs
+    bhop off
+    move off
+    set strafe_mode 0
+    expect stab_jumps >= 2
+    expect stab_lost_pct <= $lost
+    expect ground_ticks_avg <= $gavg
+    expect ground_ticks_max >= 0
+    expect stab_ground_pct >= 0
+  end
+end
+cmd fps_max $fpsback
+
+# ---- the same with the landing taken from the command's frame fraction (needs dbg.bhop_phase) ----
+# for fps 100 144
+#   case dir_fps${fps}_phase Directional, fps_max $fps, dbg.bhop_phase 1
+#   cmd fps_max $fps
+#   set dbg.bhop_phase 1
+#   weapon knife
+#   arena $arena $reach
+#   set strafe_mode 1
+#   wait 1
+#   move w
+#   bhop on
+#   wait $skip
+#   mark
+#   wait $secs
+#   bhop off
+#   move off
+#   set strafe_mode 0
+#   set dbg.bhop_phase 0
+#   expect stab_jumps >= 2
+#   expect stab_lost_pct <= $lost
+#   expect ground_ticks_avg <= $gavg
+# end
+# cmd fps_max $fpsback
