@@ -1,0 +1,37 @@
+# Third person with a team mate right behind us (features/ThirdPerson.hpp): the camera trace
+# ignores players (kMaskCameraWorld), so a mate standing in the camera's line (or bumping into us)
+# no longer pulls the camera to the eye, which looked like being forced into first person.
+# Open arena (no wall within $radius units), third person at 120 units, zoom animation off.
+#   tp_cam_min    the camera distance's minimum over the case's ticks (from mark)
+#   tp_off_ticks  ticks with third person on but not applied (first person)
+# Run: python tests/run.py scripts/tp_mate.txt [radius=360]
+param radius 360
+spot nuke
+setup
+bots 1
+arena $radius
+set thirdperson_anim 0
+set thirdperson_dist 120
+case clear third person, nobody behind: the full distance
+set thirdperson_enabled 1
+wait 0.5
+mark
+wait 1
+expect tp_off_ticks == 0
+expect tp_cam_min >= 110
+case mate_behind a team mate 48 units behind us, in the camera's line: still third person, full distance
+mate -48
+wait 0.5
+mark
+wait 1.5
+expect mate_bots >= 1
+expect tp_off_ticks == 0
+expect tp_cam_min >= 110
+case mate_touching the team mate pressed against our back (34 units): the same
+mate -34
+wait 0.5
+mark
+wait 1.5
+expect tp_off_ticks == 0
+expect tp_cam_min >= 110
+set thirdperson_enabled 0

@@ -939,7 +939,11 @@ More per case (`tests/Script.hpp` `Sample` / `Compute` / `Metric`):
 - visuals: `hitfx_spawned`, `hitfx_extra` (events - hits), `hitfx_merged`, `hitfx_dmg` (sum of the events'
   damage), `hitfx_dmg_diff` (vs `bot_dmg`), `hitfx_multi`; `pen_state` (0 hidden, 1 red, 2 yellow,
   3 green), `pen_dmg`, `pen_walls`, `pen_runs`, `pen_<state>_ticks`, `pen_vs_aw_chest`; `tp_zoom`,
-  `tp_zoom_min` / `_max`, `tp_leaving`, `tp_leaving_ticks`;
+  `tp_zoom_min` / `_max`, `tp_leaving`, `tp_leaving_ticks`; `tp_cam` (the camera distance written now, 0 in
+  first person), `tp_cam_min` (its minimum over the case's ticks with third person on, -1 none),
+  `tp_off_ticks` (ticks with third person on but not applied: first person); `esp_drawn` /
+  `esp_mates_drawn` (players the ESP drew in its last frame / of them on our team; scripts `esp_team.txt`,
+  `tp_mate.txt`);
 - skins (`features/Skins.hpp`, `tests/ScriptSkins.hpp`, script `skins.txt`): `skins_ready`, `skins_sigs` /
   `skins_sigs_total` (signatures that matched exactly once / needed), `skins_knife_ok`, `skins_gloves_ok`,
   `skins_mask_ok`, `skins_econ_ok` + `skins_kits` (paint kits read from the econ schema); read back now:

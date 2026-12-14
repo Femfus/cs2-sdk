@@ -46,7 +46,10 @@
 // automatically. If that code changes shape, Install fails closed.
 //
 // Camera collision uses engine/Trace.hpp, which copies the trace CAM_Think uses for
-// cam_collision. If tracing doesn't resolve, the plain distance is used.
+// cam_collision, minus the player / NPC contents (kMaskCameraWorld): only map geometry pulls
+// the camera in. With the game's own mask a team mate standing behind us (or walking
+// into us) stopped the trace at once and the camera snapped to the eye, which looked
+// like being put back in first person. If tracing doesn't resolve, the plain distance is used.
 // ============================================================================
 
 namespace ThirdPerson {
@@ -109,6 +112,11 @@ namespace ThirdPerson {
         // distance when third person turns on, back to 0 before it switches to first person,
         // and to the new value when the slider moves. Game thread (OverrideView) only.
         constexpr float kMinDist = 4.f;              // closest the camera gets (as before)
+        // CAM_Think's camera mask without CONTENTS_PLAYER (bit 18) and CONTENTS_NPC (bit 19):
+        // players never pull the camera in, walls / props still do.
+        constexpr uint64_t kMaskCameraWorld = Trace::kMaskCamera & ~((1ull << 18) | (1ull << 19));
+        static_assert(kMaskCameraWorld == 0x3001, "camera mask: players and NPCs off, the rest kept");
+        inline std::atomic<float> g_camDist{ 0.f };  // camera distance last written (0 = not in third person); tests
         inline float             g_zoom = 0.f, g_zoomFrom = 0.f, g_zoomTo = 0.f;
         inline double            g_zoomT0 = 0.0;
         inline std::atomic<bool> g_leaving{ false }; // zooming in before first person (bool still set)
@@ -187,6 +195,7 @@ namespace ThirdPerson {
             Write<int32_t>(g_input + o_state, 0);
             CallPawnSwitch(pawn, false);
             g_applied = false;
+            g_camDist.store(0.f, std::memory_order_relaxed);
             Log::Info("[tp] off");
         }
 
@@ -226,7 +235,7 @@ namespace ThirdPerson {
                 Vector3 eye = GetAbsOrigin(pawn) + Read<Vector3>(pawn + EO::m_vecViewOffset);
                 Vector3 fwd; AngleForward(va.x, va.y, fwd);
                 Vector3 end = eye - fwd * want_dist;
-                float frac = Trace::Fraction(pawn, eye, end, Trace::kMaskCamera, 4, 6.f);
+                float frac = Trace::Fraction(pawn, eye, end, kMaskCameraWorld, 4, 6.f);
                 dist = want_dist * frac;
             }
             // snap in when blocked, ease back out when clear
@@ -239,6 +248,7 @@ namespace ThirdPerson {
             Write<float>(g_input + o_camAng + 0, va.x);
             Write<float>(g_input + o_camAng + 4, va.y);
             Write<float>(g_input + o_camAng + 8, d);
+            g_camDist.store(d, std::memory_order_relaxed);
         }
 
         inline void __fastcall hkOverrideView(void* clientMode, void* viewSetup) {

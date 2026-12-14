@@ -153,7 +153,7 @@ namespace Tests { namespace Script {
         // visuals
         "hitfx_spawned", "hitfx_extra", "pen_vs_aw_chest", "hitfx_merged", "hitfx_dmg", "hitfx_multi", "hitfx_dmg_diff", "pen_state", "pen_dmg",
         "pen_walls", "pen_runs", "pen_hidden_ticks", "pen_red_ticks", "pen_yellow_ticks", "pen_green_ticks",
-        "tp_zoom", "tp_zoom_min", "tp_zoom_max", "tp_leaving", "tp_leaving_ticks",
+        "tp_zoom", "tp_zoom_min", "tp_zoom_max", "tp_leaving", "tp_leaving_ticks", "tp_cam", "tp_cam_min", "tp_off_ticks",
         // chams (features/Chams.hpp; tests/scripts/chams.txt)
         "chams_enemy_draws", "chams_team_draws", "chams_xqz_draws", "chams_draws_frame", "chams_hooked",
         "chams_material_ok", "chams_owner_ok", "chams_active", "chams_entities", "chams_enemies", "chams_mates",

@@ -84,7 +84,7 @@ namespace Tests { namespace Script {
         long hfx0 = 0, hfxMerged0 = 0, hfxLast = -1, penRuns0 = 0;
         int hfxDmg = 0, hfxMulti = 0;
         int penTicks[4] = {};
-        float tpMin = 1e9f, tpMax = -1.f; int tpLeaving = 0;
+        float tpMin = 1e9f, tpMax = -1.f; int tpLeaving = 0; float tpCamMin = -1.f; int tpOffTicks = 0;
         long chE0 = 0, chT0 = 0, chX0 = 0;   // chams draw counters at the case start / mark
         long chCC0 = 0, chR0 = 0;            // chams colour changes / material remakes at the case start / mark
         long chO0 = 0, chOX0 = 0, chOr0 = 0, chOC0 = 0, chTM0 = 0;   // chams overlay draws (visible / xqz), original-material draws, overlay colour changes, missing textures
@@ -1047,6 +1047,9 @@ namespace Tests { namespace Script {
         else if (m == "tp_zoom_max") v = c.tpMax;
         else if (m == "tp_leaving") v = ThirdPerson::detail::g_leaving.load() ? 1.0 : 0.0;
         else if (m == "tp_leaving_ticks") v = c.tpLeaving;
+        else if (m == "tp_cam") v = ThirdPerson::detail::g_camDist.load(std::memory_order_relaxed);
+        else if (m == "tp_cam_min") v = c.tpCamMin;
+        else if (m == "tp_off_ticks") v = c.tpOffTicks;
         else goto base;
         return true;
     base:
@@ -1621,6 +1624,11 @@ namespace Tests { namespace Script {
         float z = ThirdPerson::detail::g_zoom;
         if (g_cfg.thirdperson_enabled || z > 0.f) { c.tpMin = fminf(c.tpMin, z); c.tpMax = fmaxf(c.tpMax, z); }
         if (ThirdPerson::detail::g_leaving.load()) ++c.tpLeaving;
+        if (g_cfg.thirdperson_enabled) {   // third person wanted: the camera distance, and ticks it was not applied
+            float cd = ThirdPerson::detail::g_camDist.load(std::memory_order_relaxed);
+            c.tpCamMin = c.tpCamMin < 0.f ? cd : fminf(c.tpCamMin, cd);
+            if (!ThirdPerson::detail::g_applied.load()) ++c.tpOffTicks;
+        }
     }
 
     // ---- open arena: leash (re-centre) and the environment detectors ----
@@ -2827,7 +2835,7 @@ namespace Tests { namespace Script {
             c.botAngN = 0; c.botPitchMin = c.botYawRelMin = 1e9f; c.botPitchMax = c.botYawRelMax = -1e9f;
             c.errMax = 0.f; c.errSum = 0.0; c.errN = 0;
             for (int& t : c.penTicks) t = 0;
-            c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0;
+            c.tpMin = 1e9f; c.tpMax = -1.f; c.tpLeaving = 0; c.tpCamMin = -1.f; c.tpOffTicks = 0;
             c.chE0 = Chams::g_enemyDraws.load(); c.chT0 = Chams::g_teamDraws.load(); c.chX0 = Chams::g_xqzDraws.load();
             c.chCC0 = Chams::g_colChanges.load(); c.chR0 = Chams::g_remade.load(); c.chO0 = Chams::g_ovDraws.load(); c.chOX0 = Chams::g_ovXqzDraws.load(); c.chOr0 = Chams::g_origDraws.load(); c.chOC0 = Chams::g_ovColChanges.load(); c.chTM0 = Chams::g_texMissing.load();
             c.chRL0 = Chams::g_remakeLive.load(); c.chPM0 = Chams::g_pairsMade.load();
