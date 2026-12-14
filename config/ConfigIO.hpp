@@ -42,6 +42,8 @@ namespace ConfigIO {
     X(thirdperson_anim_speed)                                                                   \
     X(hitfx_marker) X(hitfx_numbers) X(hitfx_stack) X(hitfx_col_normal) X(hitfx_col_head)       \
     X(hitfx_col_kill) X(hitfx_duration) X(hitfx_size) X(pen_enabled) X(pen_show_dmg)            \
+    X(world_night) X(world_night_strength) X(world_tint) X(world_tint_col) X(world_fullbright)  \
+    X(world_exposure) X(world_exposure_ev)                                                      \
     X(aa_enabled) X(aa_pitch) X(aa_yaw) X(aa_yaw_offset) X(aa_jitter) X(aa_spin_speed)          \
     X(rage_enabled) X(rage_key) X(rage_target) X(rage_fov) X(rage_hitboxes) X(rage_multipoint)  \
     X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
@@ -369,6 +371,9 @@ namespace ConfigIO {
         col(c.hitfx_col_normal); col(c.hitfx_col_head); col(c.hitfx_col_kill);
         clampF(c.hitfx_duration, 0.3f, 3.f);
         clampF(c.hitfx_size, 0.5f, 2.f);
+        clampF(c.world_night_strength, 0.05f, 1.f);
+        col(c.world_tint_col);
+        clampF(c.world_exposure_ev, -3.f, 3.f);
         clampI(c.aa_pitch, 0, 3);                 // AntiAim::PitchCount - 1
         clampI(c.aa_yaw, 0, 3);                   // AntiAim::YawCount - 1
         clampF(c.aa_yaw_offset, -180.f, 180.f);

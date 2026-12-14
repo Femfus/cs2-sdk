@@ -1044,6 +1044,19 @@ python tests/run.py --eject && python tests/run.py scripts/chams.txt   # unload 
 Measured 2026-12-05: both runs pass, `unload: all hooks returned` with chams drawing, `unloaded.txt`
 `result=ok`, the game keeps running.
 
+World eject (features/World.hpp; `world.txt` checks on / off / restore inside one run): night and
+tint turned on outside a run, eject, then the reinjected copy checks nothing marked is left
+(every float World writes carries a marker in its low mantissa bits; `world_pp_marked`,
+`world_leftover`, `world_pp_leftover` must be 0):
+
+```
+python tests/run.py scripts/world.txt
+python tests/run.py set world_night 1 && python tests/run.py set world_tint 1
+python tests/run.py --eject && python tests/run.py scripts/world_eject.txt
+```
+
+Not run yet.
+
 Anti-aim target metrics (`rage_aa_target.txt`, T53): `bot_pitch` / `bot_yaw_rel` (now: the bot's
 eye pitch, + = down, and how far its eye yaw is off the bot -> us line, 0 facing us, 180 its back to
 us), `bot_pitch_min` / `_max`, `bot_yaw_rel_min` / `_max` (over the case's sampled ticks, from `mark`),

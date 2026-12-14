@@ -1,0 +1,136 @@
+# World visuals (features/World.hpp): night mode, world tint, fullbright, fixed exposure.
+# Two mechanisms, both read back from game memory (tests/ScriptWorld.hpp):
+#   lights:   the scene light step hook scales each light's colour (light+0xE4): the last written
+#             red / its original = the scale the settings ask for (world_light_ratio), and once
+#             off every light it sees again gets its original back (world_lights_applied 0)
+#   exposure: every post_processing_volume gets a fixed exposure (min = max, control on);
+#             world_pp_err = what reads back vs what we wrote; off: nothing of ours is left
+#             (world_pp_marked 0: no volume still carries our marker bits)
+#   load:      hook + fields verified, everything off: nothing applied, nothing marked
+#   night:     night on: lights scaled by 1 - 0.6 x strength, exposure written and read back
+#   strength:  a new strength: the new scale reads back (no compounding: ratio to the ORIGINAL)
+#   off:       night off: the lights put back, the volumes restored, no marker left
+#   fullbright / tint / exposure: on reads back, off restores
+#   cost:      night + tint on: World::Frame per Present and the hook per light stay small
+# Eject while applied (the run itself restores the player's config at its end, so the
+# eject check turns night on with `set` outside a run; tests/README.md "World eject"):
+#   python tests/run.py set world_night 1 && python tests/run.py set world_tint 1
+#   python tests/run.py --eject && python tests/run.py scripts/world_eject.txt
+# ppvols: post_processing_volume entities expected on the map (UNVERIFIED for de_nuke: the
+# first run measures world_pp_live; set ppvols=0 if the map has none, the exposure checks then
+# only check that nothing was written).
+# Run: python tests/run.py scripts/world.txt [ppvols=1]
+param ppvols 1
+map de_nuke
+cmd sv_cheats 1
+spot nuke
+setup
+set world_night 0
+set world_fullbright 0
+set world_tint 0
+set world_exposure 0
+set world_night_strength 0.6
+set world_tint_col 0.55,0.65,1,1
+set world_exposure_ev 0
+wait 1
+
+case load hook and exposure fields verified, everything off
+wait 0.5
+expect world_light_ok == 1
+expect world_pp_ok == 1
+expect world_on == 0
+expect world_light_calls > 0          # the light step runs every frame (lights in view)
+expect world_lights_applied == 0
+expect world_light_writes == 0
+expect world_pp_applied == 0
+expect world_pp_marked == 0
+expect world_pp_live >= $ppvols
+expect world_vt_other == 0            # every light seen had the CSceneLightObject / CSceneBarnLightObject vtable
+expect world_faults == 0
+
+case night night on, strength 0.6: lights x0.64, exposure fixed and read back
+set world_night 1
+wait 1
+expect world_on == 1
+expect world_light_writes > 0
+expect world_lights_applied > 0
+expect world_light_scale == 0.64
+expect world_light_ratio_err <= 0.0001
+expect world_pp_applied >= $ppvols
+expect world_pp_err <= 0.000001
+expect world_pp_marked >= $ppvols
+expect world_leftover == 0
+expect world_table_full == 0
+expect world_faults == 0
+
+case strength strength 1.0: the new scale reads back against the original (no compounding)
+set world_night_strength 1
+wait 1
+expect world_light_scale == 0.4
+expect world_light_ratio_err <= 0.0001
+expect world_pp_err <= 0.000001
+expect world_leftover == 0
+expect world_faults == 0
+
+case off night off: every light seen again and every volume put back, nothing of ours left
+set world_night 0
+wait 1
+expect world_on == 0
+expect world_light_restores > 0
+expect world_lights_applied == 0
+expect world_pp_applied == 0
+expect world_pp_marked == 0
+expect world_pp_restore_fail == 0
+expect world_faults == 0
+
+case fullbright fullbright on: lights x2, exposure fixed x2; off restores
+set world_fullbright 1
+wait 1
+expect world_light_scale == 2
+expect world_light_ratio_err <= 0.0001
+expect world_lights_applied > 0
+expect world_pp_err <= 0.000001
+expect world_pp_applied >= $ppvols
+set world_fullbright 0
+wait 1
+expect world_lights_applied == 0
+expect world_pp_marked == 0
+expect world_pp_restore_fail == 0
+expect world_faults == 0
+
+case tint world tint only: lights x the colour (red 0.55), no exposure change; off restores
+set world_tint 1
+wait 1
+expect world_light_scale == 0.55
+expect world_light_ratio_err <= 0.0001
+expect world_pp_applied == 0
+set world_tint 0
+wait 1
+expect world_lights_applied == 0
+expect world_faults == 0
+
+case exposure fixed exposure +1 EV: volumes written and read back, lights untouched; off restores
+set world_exposure 1
+set world_exposure_ev 1
+wait 1
+expect world_lights_applied == 0
+expect world_pp_applied >= $ppvols
+expect world_pp_err <= 0.000001
+set world_exposure 0
+wait 1
+expect world_pp_applied == 0
+expect world_pp_marked == 0
+expect world_pp_restore_fail == 0
+
+case cost night + tint on: our per-frame work and the hook's per-light work stay small
+set world_night 1
+set world_tint 1
+wait 0.5
+mark
+wait 3
+expect world_us_avg <= 50              # provisional: a volume write + a few atomics per frame
+expect world_us_max <= 2000            # provisional: includes the volume scan (every 10 s, 4096 slots)
+expect world_hook_ns_avg <= 5000       # provisional: lock + 3 reads / writes per light
+expect world_faults == 0
+set world_tint 0
+

@@ -91,6 +91,15 @@ struct Config {
     bool  pen_enabled          = false;  // dot at the crosshair: can the wall in front be shot through
     bool  pen_show_dmg         = true;   // predicted damage next to the dot
 
+    // ---- World (features/World.hpp) ----
+    bool  world_night          = false;  // night mode: darker exposure and scene lights
+    float world_night_strength = 0.6f;   // 0.05..1: how dark (1 = darkest)
+    bool  world_tint           = false;  // multiply the scene lights by world_tint_col
+    float world_tint_col[4]    = { 0.55f, 0.65f, 1.f, 1.f };   // alpha unused
+    bool  world_fullbright     = false;  // flat bright look: fixed bright exposure, boosted lights
+    bool  world_exposure       = false;  // fixed exposure (no eye adaptation) at world_exposure_ev
+    float world_exposure_ev    = 0.f;    // -3..+3 stops
+
     // ---- Anti-aim ----
     bool  aa_enabled        = false;
     int   aa_pitch          = 1;      // AntiAim::Pitch (0 off, 1 down, 2 up, 3 zero)
