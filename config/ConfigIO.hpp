@@ -29,7 +29,7 @@ namespace ConfigIO {
     // Every Config field, in menu order. Add new fields here.
 #define CFG_FIELDS(X)                                                                         \
     X(esp_enabled) X(esp_boxes) X(esp_box_style) X(esp_box_corner) X(esp_box_outline)          \
-    X(esp_box_inline) X(esp_skeleton) X(esp_health_bar) X(esp_armor_bar) X(esp_name)            \
+    X(esp_box_inline) X(esp_skeleton) X(esp_health_bar) X(esp_armor_bar) X(esp_name) X(esp_team)\
     X(esp_col_enemy) X(esp_col_team) X(esp_vis_check) X(esp_col_hidden)                         \
     X(glow_enabled) X(glow_team) X(glow_col_enemy) X(glow_col_team) X(glow_range)               \
     X(chams_enabled) X(chams_xqz) X(chams_material) X(chams_col_vis) X(chams_col_xqz) X(chams_team) \

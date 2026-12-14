@@ -901,6 +901,14 @@ namespace Tests { namespace Script {
                 }
                 v = m == "enemy_bots" ? en : mt;
             }
+            else if (m == "esp_drawn" || m == "esp_mates_drawn") {   // players in the last ESP frame (ESPTest) / of them, on our team
+                auto f = std::make_unique<ESPTest::Frame>();
+                ESPTest::Snapshot(*f);
+                int team = r.local ? Read<uint8_t>(r.local + EO::m_iTeamNum) : -1, mt = 0;
+                for (int k = 0; k < f->n; ++k)
+                    if (f->rec[k].pawn && Read<uint8_t>(f->rec[k].pawn + EO::m_iTeamNum) == team) ++mt;
+                v = m == "esp_drawn" ? f->n : mt;
+            }
             else hit = false;
             if (hit) return true;
         }

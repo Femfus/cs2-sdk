@@ -379,6 +379,7 @@ namespace Menu {
         ImGui::Checkbox("Health bar", &g_cfg.esp_health_bar);
         ImGui::Checkbox("Armor bar",  &g_cfg.esp_armor_bar);
         ImGui::Checkbox("Names",      &g_cfg.esp_name);
+        ImGui::Checkbox("Show teammates", &g_cfg.esp_team);
 
         ImGui::Spacing();
         SectionLabel("Colors");

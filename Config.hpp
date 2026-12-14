@@ -16,6 +16,7 @@ struct Config {
     bool  esp_health_bar    = true;
     bool  esp_armor_bar     = true;
     bool  esp_name          = false;
+    bool  esp_team          = true;   // draw teammates too (false: enemies only; FFA: everyone is an enemy)
     float esp_col_enemy[4]  = { 1.f, 0.20f, 0.20f, 1.f };
     float esp_col_team[4]   = { 0.20f, 0.60f, 1.f,  1.f };
     bool  esp_vis_check     = false;  // colour enemies behind walls with esp_col_hidden

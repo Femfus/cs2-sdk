@@ -1,0 +1,31 @@
+# ESP team setting (esp_team, features/ESP.hpp): "Show teammates" off hides everything the ESP
+# draws for a team mate (box, bars, name, skeleton: the player is skipped before any of it);
+# on (the default) draws them as before. Counted from the ESP test hook's last frame (ESPTest):
+#   esp_drawn        players the ESP drew in its last frame
+#   esp_mates_drawn  of them, on our team
+# A team-mate bot 300 units in front, in view, in an open arena. The enemy bot of "bots 1" may
+# or may not be on screen: only the mate count is checked.
+# Run: python tests/run.py scripts/esp_team.txt
+spot nuke
+setup
+bots 1
+arena 360
+mate 300
+set esp_enabled 1
+set esp_boxes 1
+case on esp_team 1 (default): the team mate is drawn
+set esp_team 1
+wait 0.5
+expect mate_bots >= 1
+expect esp_mates_drawn >= 1
+show esp_drawn
+case off esp_team 0: no team mate drawn
+set esp_team 0
+wait 0.5
+expect mate_bots >= 1
+expect esp_mates_drawn == 0
+show esp_drawn
+case back esp_team 1 again: drawn again
+set esp_team 1
+wait 0.5
+expect esp_mates_drawn >= 1

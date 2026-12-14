@@ -65,6 +65,8 @@ namespace ESP {
         for (const CachedPlayer& pl : EntityCache::Alive()) {
             const uintptr_t ent = pl.pawn;
             const int       i   = pl.slot;
+            // teammates hidden: skip them before anything is drawn (pl.enemy: as glow / chams)
+            if (!pl.enemy && !g_cfg.esp_team) continue;
             // no local pawn: everyone counts as enemy (colour only)
             const float* col = pl.enemy ? g_cfg.esp_col_enemy : g_cfg.esp_col_team;
             if (pl.enemy && g_cfg.esp_vis_check &&
