@@ -1,0 +1,37 @@
+# Miss labels (T71, features/ShotLog.hpp JudgeAccuracy, features/OnlineLog.hpp Miss): a rifle
+# spray at a still bot with spread on must not be blamed on the resolver. A real session (no
+# anti-aim, enemy yaw ~1 deg) had 95 of 166 misses labelled "resolver" because the exact seed
+# said hit; resolver memory (t67) would learn from those. Here: hit chance 0 so the ragebot
+# sprays, the exact seed on (as online), 1000 u. Expect 0 resolver misses in both logs and
+# some spread / recoil / inaccuracy ones in the online log.
+# Run: python tests/run.py scripts/misslabel.txt [shots=30]
+param shots 30
+param dist 1000
+spot nuke
+setup
+cmd weapon_accuracy_nospread 0; host_timescale 1
+bots 1
+set rage_hitchance 0
+set rage_seedhc 1
+
+case a_ak47_spray AK spray @ $dist u, $shots shots, still bot
+weapon ak47
+place bot $dist
+fire $shots
+wait 1
+expect shots >= 1
+expect olog_miss_err == 0
+expect misses.resolver == 0
+expect olog_reason.resolver == 0
+expect olog_acc_misses >= 1
+
+case b_m4a1s_spray M4A1-S spray @ $dist u, $shots shots, still bot
+weapon m4a1_silencer
+place bot $dist
+fire $shots
+wait 1
+expect shots >= 1
+expect olog_miss_err == 0
+expect misses.resolver == 0
+expect olog_reason.resolver == 0
+expect olog_acc_misses >= 1

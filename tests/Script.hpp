@@ -69,6 +69,7 @@ namespace Tests { namespace Script {
         // its eye pitch and yaw off the bot -> us line (0 facing us, 180 its back to us), per tick
         long groupRej0 = 0;                 // Ragebot::g_groupRejects at the case start
         long ologShots0 = 0, ologHits0 = 0, ologMiss0 = 0, ologNoFire0 = 0, ologUnk0 = 0;   // OnlineLog counters at the case start
+        long ologReason0[OnlineLog::RCount] = {};                                           // OnlineLog::g_reason at the case start
         int botAngN = 0; float botPitchMin = 1e9f, botPitchMax = -1e9f, botYawRelMin = 1e9f, botYawRelMax = -1e9f;
         uintptr_t botPawn = 0;
         Vector3 botPrev{};
@@ -764,6 +765,19 @@ namespace Tests { namespace Script {
             else if (m == "olog_nofire") v = ln;
             else if (m == "olog_unknown") v = OnlineLog::g_unknown - c.ologUnk0;
             else if (m == "olog_headers") v = OnlineLog::g_headers;
+            // misses by the online log's reason this case (olog_reason.spread, .recoil, .inaccuracy,
+            // .resolver, ...), olog_acc_misses = spread + recoil + inaccuracy (T71 misslabel.txt)
+            else if (m.compare(0, 12, "olog_reason.") == 0) {
+                int k = -1;
+                for (int i = 0; i < OnlineLog::RCount; ++i) if (m.compare(12, std::string::npos, OnlineLog::kReasonNames[i]) == 0) k = i;
+                if (k < 0) return false;
+                v = OnlineLog::g_reason[k] - c.ologReason0[k];
+            }
+            else if (m == "olog_acc_misses") {
+                long a = 0;
+                for (int k : { (int)OnlineLog::RSpread, (int)OnlineLog::RRecoil, (int)OnlineLog::RInacc }) a += OnlineLog::g_reason[k] - c.ologReason0[k];
+                v = a;
+            }
             else if (m == "olog_shot_err" || m == "olog_hit_err" || m == "olog_miss_err" || m == "olog_nofire_err") {
                 Stats x = Compute(S);
                 long a = m == "olog_shot_err" ? ls : m == "olog_hit_err" ? lh : m == "olog_miss_err" ? lm : ln;
@@ -1301,6 +1315,7 @@ namespace Tests { namespace Script {
         Bt::CaseStart();
         S.cur.ologShots0 = OnlineLog::g_shots; S.cur.ologHits0 = OnlineLog::g_hits; S.cur.ologMiss0 = OnlineLog::g_misses;
         S.cur.ologNoFire0 = OnlineLog::g_nofire; S.cur.ologUnk0 = OnlineLog::g_unknown;
+        for (int k = 0; k < OnlineLog::RCount; ++k) S.cur.ologReason0[k] = OnlineLog::g_reason[k];
         S.foundTick = -1; S.needAfter = false;
         S.stuckTicks = S.hiddenChecks = 0;
         ShotLog::g_tag = S.cur.idx;

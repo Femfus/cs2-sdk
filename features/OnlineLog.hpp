@@ -49,10 +49,14 @@
 //            Miss = no hit 16 ticks + our ping (in ticks) after the press. Reason, first match
 //            (cheap version of ShotLog's, client side only): wall (shot through a wall), target
 //            gone, lagcomp/moved (target off its press velocity's line by > 2 u within 2
-//            ticks, or teleported), recoil (centre line misses every capsule), spread (centre
-//            line on a capsule, weapon has spread, hit chance from samples), resolver (centre
-//            line on a capsule and no spread / the exact seed said hit: the server's hitboxes
-//            were elsewhere), unknown.
+//            ticks, or teleported), recoil (centre line misses every capsule), then with the
+//            centre line on a capsule ShotLog::JudgeAccuracy (T71): resolver only for an
+//            accurate shot (no spread, or recoil index <= 2 and the press-accuracy cone on the
+//            capsules >= 95 %; the exact seed alone is not enough online: unverified), else
+//            recoil (recoil index > 2: a spray bullet), inaccuracy (moving / firing
+//            inaccuracy dominates), spread. The judge's detail follows the label
+//            ("miss (resolver: cone 97%) confident", "miss (recoil: recoil idx 4.0, cone 41%, seed)");
+//            "confident" = OShot::resolverConfident, the only misses resolver memory may learn from.
 //   summary  every kSummaryMs with shots: shots, hits, headshot %, misses by reason, and by
 //            the enemy's pose at the press (back / side / facing, pitch down / up / level).
 //   cam      anti-aim on: the counters AntiAim keeps (restores, mid-command restores, frames
@@ -77,8 +81,8 @@ namespace OnlineLog {
     constexpr int   kHopBatch      = 10;
     constexpr uint32_t FL_DUCKING  = 1u << 1;
 
-    enum Reason : int { RWall = 0, RGone, RMoved, RRecoil, RSpread, RResolver, RUnknown, RCount };
-    inline const char* kReasonNames[RCount] = { "wall", "target gone", "lagcomp/moved", "recoil", "spread", "resolver", "unknown" };
+    enum Reason : int { RWall = 0, RGone, RMoved, RRecoil, RSpread, RResolver, RUnknown, RInacc, RCount };
+    inline const char* kReasonNames[RCount] = { "wall", "target gone", "lagcomp/moved", "recoil", "spread", "resolver", "unknown", "inaccuracy" };
     enum Pose : int { PFacing = 0, PSide, PBack, PoseCount };
     inline const char* kPoseNames[PoseCount] = { "facing", "side", "back" };
     enum PitchCls : int { PLevel = 0, PDown, PUp, PitchCount };
@@ -87,6 +91,8 @@ namespace OnlineLog {
     // ---- counters (tests/Script.hpp olog_* metrics) ----
     inline volatile LONG g_shots = 0, g_hits = 0, g_misses = 0, g_nofire = 0, g_unknown = 0, g_head = 0;
     inline volatile LONG g_headers = 0, g_summaries = 0, g_camLines = 0, g_hopLines = 0;
+    inline volatile LONG g_reason[RCount] = {};    // misses by reason (tests: olog_reason.<name>)
+    inline volatile LONG g_resolverConfident = 0;  // resolver misses on hard evidence (OShot::resolverConfident)
 
     struct OShot {
         int       id;
@@ -96,6 +102,9 @@ namespace OnlineLog {
         int       hitbox;
         bool      wall, seedHc, centreHit;
         float     spread, inacc;
+        int       cone;          // % of the spread cone (sent + punch, press spread / inaccuracy) on a capsule, -1 unknown
+        float     recoilIdx;     // m_flRecoilIndex at the press, -1 unreadable
+        bool      resolverConfident;   // a resolver miss on hard evidence (ShotLog::JudgeAccuracy): resolver memory learns only from these
         float     yawPress;
         Vector3   tOrigin, tVel;
         float     tDev;
@@ -274,6 +283,20 @@ namespace OnlineLog {
             float sp = sinf(a.x * kDeg), cp = cosf(a.x * kDeg), sy = sinf(a.y * kDeg), cy = cosf(a.y * kDeg);
             s.centreHit = Ragebot::FirstCapsule(in.eye, Vector3(cp * cy, cp * sy, -sp), len + 128.f, caps, n) >= 0;
         }
+        // the spread cone at the press accuracy along the bullet's centre line (the miss judge,
+        // ShotLog::JudgeAccuracy): the same capsules (a backtrack record's through the override)
+        s.cone = -1;
+        s.recoilIdx = ShotLog::RecoilIndex(ctx.weapon);
+        if (pawn && ctx.weapon && n > 0 && in.spread + in.inacc > 1e-4f) {
+            bool ovr = bt && btAge > 0 && bt->n > 0;
+            if (ovr) Skeleton::g_capsOverride = { pawn, bt->n, bt->caps };
+            int hcSave = Ragebot::g_hc;
+            Ragebot::g_hc = -1;
+            Ragebot::HitChanceWith(ctx.weapon, pawn, in.eye, in.ang + in.punch, in.spread, in.inacc, 100.f, true, 0);
+            s.cone = Ragebot::g_hc;
+            Ragebot::g_hc = hcSave;
+            if (ovr) Skeleton::g_capsOverride = {};
+        }
         int aimed = AimedGroup(in.hitbox);
         // open-air damage per group (hit group from the damage later)
         if (pawn && Autowall::Begin(ctx.pawn, ctx.weapon)) {
@@ -364,17 +387,27 @@ namespace OnlineLog {
         float yawNow = now == s.pawn && now ? Read<Vector3>(now + EO::m_angEyeAngles).y : s.yawPress;
         float dyaw = fabsf(Aimbot::AngleDiff(yawNow, s.yawPress));
         float speed = sqrtf(s.tVel.x * s.tVel.x + s.tVel.y * s.tVel.y);
+        char why[40] = "";
         if (s.wall)                                       r = RWall;
         else if (!now || now != s.pawn)                   r = RGone;
         else if (speed > kTeleport || s.tDev > kPathDev)  r = RMoved;
         else if (!s.centreHit)                            r = RRecoil;
-        else if (!s.seedHc && s.spread + s.inacc > 1e-4f) r = RSpread;
-        else                                              r = RResolver;
+        else {
+            // centre line on a capsule: resolver only when the shot was accurate (one judge
+            // for both logs; online the seed is never server-verified)
+            ShotLog::Judge j = ShotLog::JudgeAccuracy(s.spread, s.inacc, s.cone, s.recoilIdx, s.seedHc, false);
+            r = j.label == ShotLog::JAccurate ? RResolver : j.label == ShotLog::JRecoil ? RRecoil :
+                j.label == ShotLog::JInacc ? RInacc : RSpread;
+            s.resolverConfident = r == RResolver && j.confident;
+            memcpy(why, j.why, sizeof(why));
+        }
         InterlockedIncrement(&g_misses);
+        InterlockedIncrement(&g_reason[r]);
+        if (s.resolverConfident) InterlockedIncrement(&g_resolverConfident);
         ++g_sum.misses; ++g_sum.reason[r];
-        Log::Info("[olog] shot#%d -> miss (%s)%s%s | enemy yaw moved %.0f deg since the press | spread+inacc %.4f", s.id, kReasonNames[r],
-                  s.seedHc && r == RResolver ? " exact seed said hit" : "", s.centreHit ? "" : " centre line off the capsules",
-                  std::isfinite(dyaw) ? dyaw : 0.f, s.spread + s.inacc);
+        Log::Info("[olog] shot#%d -> miss (%s%s%s)%s%s | enemy yaw moved %.0f deg since the press | spread+inacc %.4f recoil idx %.1f", s.id, kReasonNames[r],
+                  why[0] ? ": " : "", why, s.resolverConfident ? " confident" : "", s.centreHit ? "" : " centre line off the capsules",
+                  std::isfinite(dyaw) ? dyaw : 0.f, s.spread + s.inacc, s.recoilIdx);
     }
 
     // ---- summary ----

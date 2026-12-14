@@ -1,6 +1,7 @@
 #pragma once
 #include <Windows.h>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include "../debug/Log.hpp"
 #include "../memory/Memory.hpp"
@@ -59,8 +60,10 @@
 //   spread         the centre line hits a capsule and the weapon has spread/inaccuracy:
 //                  the random spread offset took the bullet off the target.
 //   resolver       the target's eye yaw changed by more than 15 deg between the press and
-//                  the resolution while it stood still (its hitboxes turned). Mostly n/a vs
-//                  bot_stop bots.
+//                  the resolution while it stood still (its hitboxes turned) AND the shot was
+//                  accurate (JudgeAccuracy below: no spread, a server-confirmed seed hit, or
+//                  recoil index low + cone >= 95 %); resolverConfident marks the hard-evidence
+//                  ones. Mostly n/a vs bot_stop bots.
 //   unknown        none of the above (e.g. centre line on the target, no spread: the server
 //                  disagreed about the target's pose or the punch on the shot tick).
 //   wall           (shots the ragebot fired through a wall, Ragebot::ShotInfo::wall) the
@@ -114,6 +117,59 @@ namespace ShotLog {
     constexpr int kTpTicks      = 3;
     constexpr int kMax          = 1024;
 
+    // ---- accuracy judge of a miss whose centre line was on a capsule (T71) ----
+    // The one place both this log and features/OnlineLog.hpp decide whether such a miss can be
+    // blamed on the target's hitboxes ("resolver") or on our own bullet. A real session (no
+    // anti-aim, enemy yaw ~1 deg) labelled 95 of 166 misses "resolver" because the exact seed
+    // said hit: online the seed prediction is not verified (no server truth), and rifle sprays
+    // add the recoil pattern and moving / firing inaccuracy the seed path does not pin down.
+    // So "accurate" (the hitbox really was where we aimed, the bullet really went there) needs:
+    //   no spread at all ("no spread"), or a seed the server confirmed hit ("seed hit"), or
+    //   recoil index <= kJudgeRecoilIdx and the spread cone at the press inaccuracy hitting
+    //   >= kJudgeCone % of its samples ("cone 97%"; the aim punch is already in the centre line).
+    // Otherwise, first match: recoil (recoil index > kJudgeRecoilIdx: a spray bullet), inaccuracy
+    // (inaccuracy > kJudgeInaccFrac x spread and > kJudgeInacc: moving / jumping / firing), spread.
+    // confident: accurate by the seed / no spread, or a cone >= kJudgeCone with the recoil index
+    // read. Resolver memory (t67) should learn only from misses labelled resolver AND confident.
+    constexpr float kJudgeCone      = 95.f;   // % of the cone's samples on a capsule
+    constexpr float kJudgeRecoilIdx = 2.f;    // m_flRecoilIndex above this: a spray bullet
+    constexpr float kJudgeInaccFrac = 2.f;
+    constexpr float kJudgeInacc     = 0.01f;
+    enum JudgeLabel : int { JAccurate = 0, JSpread, JRecoil, JInacc };
+    struct Judge {
+        int  label;        // JudgeLabel
+        bool confident;    // JAccurate on hard evidence (see above)
+        char why[40];      // "seed hit", "cone 97%", "recoil idx 4.0, cone 41%", ...
+    };
+    // conePct: % of the cone at (spread, inacc) along sent + punch on a capsule, -1 unknown.
+    // recoilIdx: m_flRecoilIndex at the press, < 0 unknown. seedHit: the exact seed said hit;
+    // seedVerified: the server's seed matched it (server truth), else the seed is only a hint.
+    inline Judge JudgeAccuracy(float spread, float inacc, int conePct, float recoilIdx, bool seedHit, bool seedVerified) {
+        Judge j{};
+        j.label = JSpread;
+        if (!(spread + inacc > 1e-4f)) { j.label = JAccurate; j.confident = true; snprintf(j.why, sizeof(j.why), "%s", "no spread"); return j; }
+        if (seedHit && seedVerified)   { j.label = JAccurate; j.confident = true; snprintf(j.why, sizeof(j.why), "%s", "seed hit"); return j; }
+        if (recoilIdx > kJudgeRecoilIdx) {
+            j.label = JRecoil;
+            snprintf(j.why, sizeof(j.why), "recoil idx %.1f, cone %d%%%s", recoilIdx, conePct, seedHit ? ", seed" : "");
+            return j;
+        }
+        if (conePct >= 0 && (float)conePct >= kJudgeCone) {
+            j.label = JAccurate; j.confident = recoilIdx >= 0.f;
+            snprintf(j.why, sizeof(j.why), "cone %d%%%s", conePct, seedHit ? ", seed" : "");
+            return j;
+        }
+        if (inacc > kJudgeInaccFrac * spread && inacc > kJudgeInacc) j.label = JInacc;
+        snprintf(j.why, sizeof(j.why), "inacc %.4f, cone %d%%%s", inacc, conePct, seedHit ? ", seed" : "");
+        return j;
+    }
+    // m_flRecoilIndex of a weapon, -1 unreadable.
+    inline float RecoilIndex(uintptr_t weapon) {
+        if (!weapon || !Ragebot::m_flRecoilIndex) return -1.f;
+        float r = Read<float>(weapon + Ragebot::m_flRecoilIndex);
+        return std::isfinite(r) && r >= 0.f && r < 100.f ? r : -1.f;
+    }
+
     struct Shot {
         Ragebot::ShotInfo in;
         float   dist;          // eye -> aimed point
@@ -130,6 +186,9 @@ namespace ShotLog {
         int     btAge;         // a backtrack press: ticks the record was behind the live one (0 = live);
                                // centreEff / centreAim / centreLag / hc / predHit use the record's capsules
         float   punchLen;      // |punch| in degrees
+        float   recoilIdx;     // m_flRecoilIndex at the press (-1 unreadable)
+        bool    resolverConfident; // reason resolver on hard evidence (JudgeAccuracy): the only misses resolver memory may learn from
+        char    judgeWhy[40];  // JudgeAccuracy's detail of a centre-line-on miss
         bool    fired;
         int     fireTick;
         int     state;         // State
@@ -243,6 +302,21 @@ namespace ShotLog {
         memset(g_hp, 0, sizeof(g_hp)); memset(g_hpPawn, 0, sizeof(g_hpPawn));
     }
 
+    // A miss past occlusion / moved / centre-line recoil: JudgeAccuracy decides. Spread and
+    // recoil-index misses stay RSpread here (RRecoil keeps meaning "the centre line was off",
+    // what the rage scripts' misses.recoil == 0 checks), the detail goes to judgeWhy. Resolver
+    // needs an accurate shot AND the target's yaw turned > 15 deg (as before); an accurate
+    // shot whose target did not turn is spread with spread on, else unknown.
+    inline int CentreReason(Shot& s, float dyaw) {
+        bool seedOk = s.truth && s.havePred && s.svSeed == s.seedPred;   // server truth confirmed the seed
+        Judge j = JudgeAccuracy(s.spread, s.inacc, s.hc, s.recoilIdx, s.havePred && s.predHit, seedOk);
+        memcpy(s.judgeWhy, j.why, sizeof(s.judgeWhy));
+        bool spreadOn = s.spread + s.inacc > 1e-4f;
+        if (j.label != JAccurate) return RSpread;
+        if (dyaw > 15.f) { s.resolverConfident = j.confident; return RResolver; }
+        return spreadOn && s.centreEff ? RSpread : RUnknown;
+    }
+
     inline void ResolveMiss(Shot& s, uintptr_t client_base) {
         s.state = Miss;
         uintptr_t pawn = s.in.pawn;
@@ -260,16 +334,14 @@ namespace ShotLog {
             if (!s.wallMiss) {
                 if (moved)                                         s.reason = RMoved;
                 else if (!s.centreEff && s.punchLen > 0.05f)       s.reason = RRecoil;
-                else if (s.centreEff && s.spread + s.inacc > 1e-4f) s.reason = RSpread;
-                else if (dyaw > 15.f)                              s.reason = RResolver;
+                else if (s.centreEff || dyaw > 15.f)               s.reason = CentreReason(s, dyaw);
             }
             return;
         }
         if (!s.visible)                                            s.reason = ROcclusion;
         else if (moved)                                            s.reason = RMoved;
         else if (!s.centreEff && s.punchLen > 0.05f)               s.reason = RRecoil;
-        else if (s.centreEff && s.spread + s.inacc > 1e-4f)        s.reason = RSpread;
-        else if (dyaw > 15.f)                                      s.reason = RResolver;
+        else if (s.centreEff || dyaw > 15.f)                       s.reason = CentreReason(s, dyaw);
         else                                                       s.reason = RUnknown;
     }
 
@@ -376,6 +448,7 @@ namespace ShotLog {
                 s.tag = g_tag;
                 s.dist = (s.in.point - s.in.eye).Length();
                 s.punchLen = sqrtf(s.in.punch.x * s.in.punch.x + s.in.punch.y * s.in.punch.y);
+                s.recoilIdx = RecoilIndex(ctx.weapon);
                 int slot = s.in.slot >= 1 && s.in.slot <= 64 ? s.in.slot : 0;
                 s.tOrigin = s.in.pawn ? GetAbsOrigin(s.in.pawn) : Vector3{};
                 s.tVel = slot ? vel[slot] : Vector3{};
