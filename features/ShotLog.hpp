@@ -232,6 +232,7 @@ namespace ShotLog {
     inline bool      g_enabled = false;
     inline bool      g_noSpread = false;       // the script set weapon_accuracy_nospread 1 (prediction: no spread)
     inline int       g_truthExtra = 0;         // server records no press took (other shooters, late)
+    inline int       g_truthOther = 0;         // server records fired by another player (ServerLog::ShooterIs), skipped
     inline int       g_seedLogs = 0;           // seed mismatch diagnostics printed
     inline int       g_tag     = 0;
     inline Shot      g_shots[kMax];
@@ -298,7 +299,7 @@ namespace ShotLog {
 
     inline void Reset() {
         g_count = 0; g_hitsBySignal[0] = g_hitsBySignal[1] = 0;
-        g_truthExtra = g_seedLogs = 0;
+        g_truthExtra = g_truthOther = g_seedLogs = 0;
         memset(g_jumpTick, 0, sizeof(g_jumpTick));
         g_lastTick = -1; g_lastSeq = Ragebot::g_shotSeq; g_lastHits = -1; g_lastWeapon = 0;
         memset(g_hp, 0, sizeof(g_hp)); memset(g_hpPawn, 0, sizeof(g_hpPawn));
@@ -391,7 +392,9 @@ namespace ShotLog {
 
     // A server record: to the oldest press of the last kFireWindow ticks without one that
     // the client saw fire; else the oldest unfired / nofire one (the client missed it).
-    inline void Attach(const ServerLog::Rec& r, int tick) {
+    // A record whose shooter name is someone else's is skipped (unknown name: attached).
+    inline void Attach(const ServerLog::Rec& r, int tick, const char* localName) {
+        if (ServerLog::ShooterIs(r, localName) == 0) { ++g_truthOther; return; }
         Shot* best = nullptr;
         Shot* other = nullptr;
         for (int i = g_count - 1; i >= 0; --i) {
@@ -502,8 +505,16 @@ namespace ShotLog {
         // server records of fired bullets (truth on)
         bool truthLive = ServerLog::IsLive();
         if (truthLive) {
+            // the local player's name (as OnlineLog reads names): who fired a record
+            char localName[32] = "";
+            if (ctx.controller) {
+                struct N { char c[32]; };
+                N nm = Read<N>(ctx.controller + EO::m_iszPlayerName);
+                nm.c[31] = 0;
+                memcpy(localName, nm.c, sizeof(localName));
+            }
             ServerLog::Rec rec;
-            while (ServerLog::Pop(tick, rec)) Attach(rec, tick);
+            while (ServerLog::Pop(tick, rec)) Attach(rec, tick, localName);
         }
 
         // the target's path right after the press, against the press velocity's straight line

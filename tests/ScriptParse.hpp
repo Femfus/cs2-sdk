@@ -184,6 +184,8 @@ namespace Tests { namespace Script {
         "loss_n", "loss_worst",
         // backtrack (features/Records.hpp; tests/ScriptBacktrack.hpp, tests/scripts/rage_backtrack.txt)
         "bt_on", "bt_presses", "bt_live_presses", "bt_shots", "bt_hits", "bt_misses", "bt_hitrate", "bt_age_min", "bt_age_max", "bt_age_avg", "bt_nolive", "bt_picks", "bt_applied", "bt_apply_fail", "bt_check_moved", "bt_teleports", "bt_still", "bt_evals", "bt_traces", "bt_age_seen", "bt_records", "bt_truth_n", "bt_lc_head_max", "bt_lc_pos_max", "bt_lc_fallback", "live_lc_head_max",
+        // counters (tests/ScriptCounters.hpp)
+        "ground0_pct", "jump_cancels", "user_strips", "seed_tick_diff", "fb_traces", "gate_dropped", "gate_unfixable", "truth_other",
     };
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>

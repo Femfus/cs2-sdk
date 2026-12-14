@@ -401,7 +401,7 @@ namespace Menu {
         ImGui::BeginDisabled(!g_cfg.glow_enabled);
         ImGui::Checkbox("Include teammates", &g_cfg.glow_team);
         ImGui::SetNextItemWidth(200.f);
-        ImGui::SliderInt("Range", &g_cfg.glow_range, 50, 1000, "%d", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderInt("Range", &g_cfg.glow_range, 0, 1000, "%d (0 = unlimited)", ImGuiSliderFlags_AlwaysClamp);
         ImGui::ColorEdit4("Enemy##g", g_cfg.glow_col_enemy, ImGuiColorEditFlags_NoInputs);
         ImGui::SameLine(0.f, 24.f);
         ImGui::ColorEdit4("Team##g",  g_cfg.glow_col_team,  ImGuiColorEditFlags_NoInputs);

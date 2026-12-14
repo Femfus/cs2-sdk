@@ -279,6 +279,7 @@ namespace Visibility {
             int i = 1 + (s_cursor - 1 + n) % 64;
             uintptr_t pawn = EntityCache::g_slotPawn[i].load(std::memory_order_relaxed);
             if (!pawn || pawn == local) continue;
+            if (IsDormant(pawn)) continue;   // stale position: no traces (its old result goes stale -> Unknown)
             if (!Needed(GameState::IsEnemyTeam(Read<uint8_t>(pawn + EO::m_iTeamNum), localTeam))) continue;
 
             Slot& s = g_slots[i];

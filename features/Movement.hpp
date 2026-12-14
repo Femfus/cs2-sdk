@@ -263,7 +263,7 @@ namespace Movement {
     // measured from that fraction into the tick: f + fraction. Off by default (not verified in
     // game: whether the pawn read is at the fraction or at the tick start is what the switch tests);
     // the fraction is recorded either way (g_landPhase*, for the tests / the online log).
-    // Tests: Tests.hpp DbgSet "dbg.bhop_phase" (to be wired; see tests/scripts/bhop_lag.txt).
+    // Tests: Tests.hpp DbgSet "dbg.bhop_phase" (tests/scripts/bhop_lag.txt *_phase cases).
     inline bool  g_dbgLandPhase = false;
     inline float g_landPhase = -1.f;       // the fraction of the last decision's command (-1 unknown)
     inline float g_landPred = -1.f;        // the last air decision's predicted landing (ticks from the tick start, as used)

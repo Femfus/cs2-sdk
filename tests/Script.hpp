@@ -34,6 +34,7 @@
 #include "../features/VelocityGraph.hpp"
 #include "../features/Chams.hpp"
 #include "ScriptBacktrack.hpp"   // bt_* metrics (backtrack, features/Records.hpp)
+#include "ScriptCounters.hpp"    // ground0_pct, jump_cancels, gate_* ... (counter metrics)
 
 namespace Tests { namespace Script {
 
@@ -370,11 +371,11 @@ namespace Tests { namespace Script {
                              w.gr ? "ground" : "air", w.groundRun);
             if (w.tOk && k > 0 && k < (int)sizeof(b)) {
                 const Diag::TickInfo& t = w.t;
-                static const char* kBhop[] = { "release", "press ground", "press air", "repress" };
+                static const char* kBhop[] = { "release", "press ground", "press air", "repress", "hold" };
                 k += snprintf(b + k, sizeof(b) - k, "; tick before: sent %d, steps %d (%d borrowed), jump bit %d step %d@%.2f, bhop %s@%.2f, "
                               "strafer '%s' segs %d/%d pool %d%s, aa %d, restores %ld, steps dropped %ld, alloc short %ld",
                               t.ok ? 1 : 0, t.cmd.steps, t.cmd.borrowed, t.cmd.jumpBit ? 1 : 0, t.cmd.jumpStep ? 1 : 0, t.cmd.jumpWhen,
-                              t.bhopMode >= 0 && t.bhopMode <= 3 ? kBhop[t.bhopMode] : "?", t.bhopWhen, t.strafeWhy ? t.strafeWhy : "-",
+                              t.bhopMode >= 0 && t.bhopMode <= 4 ? kBhop[t.bhopMode] : "?", t.bhopWhen, t.strafeWhy ? t.strafeWhy : "-",
                               t.segs, t.want, t.pool, t.capped ? " capped" : "", t.aa ? 1 : 0, t.restores, t.dropped, t.allocShort);
             }
             if (k > 0 && k < (int)sizeof(b)) snprintf(b + k, sizeof(b) - k, ")");
@@ -759,6 +760,7 @@ namespace Tests { namespace Script {
         if (MetricArenaPool(S, m, v)) return true;
         if (MetricChams(S, m, v)) return true;
         if (Bt::Metric(S, r.local, m, v)) return true;
+        if (Ctr::Metric(S, m, v)) return true;
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
         // autowall now
@@ -1377,6 +1379,7 @@ namespace Tests { namespace Script {
         S.cur.tpHeld0 = Ragebot::g_tpHeld; S.cur.seedHeld0 = Ragebot::g_seedHeld;
         S.cur.groupRej0 = Ragebot::g_groupRejects;
         Bt::CaseStart();
+        Ctr::CaseStart();
         S.cur.ologShots0 = OnlineLog::g_shots; S.cur.ologHits0 = OnlineLog::g_hits; S.cur.ologMiss0 = OnlineLog::g_misses;
         S.cur.ologNoFire0 = OnlineLog::g_nofire; S.cur.ologUnk0 = OnlineLog::g_unknown;
         for (int k = 0; k < OnlineLog::RCount; ++k) S.cur.ologReason0[k] = OnlineLog::g_reason[k];
@@ -2873,8 +2876,13 @@ namespace Tests { namespace Script {
                 return Wait;
             }
             if (ServerLog::Get() == ServerLog::Failed) return r.Failf("server truth unavailable: %s", ServerLog::Why());
-            if (!ServerLog::IsLive()) return Wait;
-            r.Out("truth on: listener live (%ld lines so far, %ld dropped)", ServerLog::g_lines, ServerLog::Drops());
+            if (!ServerLog::IsListening()) return Wait;   // Live needs a shot; truth_ok checks that
+            {
+                char cv[256];
+                bool cvOk = ServerLog::LoggingCvars(cv, sizeof(cv));
+                r.Out("truth on: listener %s (%ld lines so far, %ld dropped); %s%s", ServerLog::StateName(),
+                      ServerLog::g_lines, ServerLog::Drops(), cv, cvOk ? "" : " (server copies not both 1)");
+            }
             return Next;
 
         case VMimic:

@@ -431,6 +431,7 @@ namespace Chams {
 
         inline void __fastcall hkDrawArray(void* desc, void* ctx, uint8_t* arr, int n, void* view, void* layer, void* a7, void* a8) {
             InFlight::Guard inflight(InFlight::SceneDraw);   // R7: unload waits for this hook to return
+            if (InFlight::g_unloading.load()) return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);
             if (!g_active.load(std::memory_order_acquire) || !arr || n <= 0 || n > 4096 ||
                 g_snapN.load(std::memory_order_relaxed) == 0)
                 return oDrawArray(desc, ctx, arr, n, view, layer, a7, a8);

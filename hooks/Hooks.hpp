@@ -446,7 +446,7 @@ namespace Hooks {
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        { Profile::Scope z(pzEsp);  ESP::Run(g_client_base, local_pawn, vm, sw, sh); ESP::DrawHitboxes(vm, sw, sh); Visuals::AimFov(sw, sh);
+        { Profile::Scope z(pzEsp);  ESP::Run(g_client_base, local_pawn, vm, sw, sh); ESP::DrawHitboxes(vm, sw, sh); Visuals::AimFov(vm, sw, sh);
           Ragebot::DrawDebug([&](const Vector3& w, Vector2& o) { return W2S(w, o, vm, sw, sh); }, Draw::DL()); }
         { Profile::Scope z(pzHitFx); HitFx::Draw(vm, sw, sh); }
         { Profile::Scope z(pzPen);   PenCrosshair::Draw(sw, sh); }

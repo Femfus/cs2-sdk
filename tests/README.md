@@ -227,7 +227,7 @@ a few reads per tick (game thread, through the non-blocking log):
 | outcome | hit / miss / no fire | `[olog] shot#12 -> hit ~head 98 (5 ticks)`, `[olog] shot#13 -> miss (resolver) exact seed said hit \| enemy yaw moved 3 deg since the press \| spread+inacc 0.0031` |
 | summary | every 30 s with shots | `[olog] summary 30s: shots 14 hits 6 (head 4 = 67% of hits) misses 8 nofire 0 unknown 0 \| misses: spread 2 resolver 6 \| pose shots/hits: facing 3/2 hs 2, side 1/1 hs 0, back 10/3 hs 2 \| pitch: level 4/3 hs 2, down 10/3 hs 2, up 0/0 hs 0` |
 | cam | anti-aim on: the camera was put back from sent angles, a frame was drawn with a fake, or the camera pitch sat on the anti-aim pitch for 32 ticks (at most one line per 0.5 s) | `[olog] cam: camera put back from sent angles +3 (mid-command +2, mouse-delta +1) \| frames drawn with a fake +0 \| Present saw a fake +4 \| camera 12.3 87.0, sent 89.0 -93.0` |
-| bhop | bhop held, per 10 hops | `[olog] bhop 10 hops: no ground tick 8, 1 ground tick 2, 2+ 0 \| speed in -> out avg 402 -> 399 (-0.7%), worst -4.1% \| strafer subtick, sv_subtick_movement_view_angles 1` |
+| bhop | bhop held, per 10 hops (and when bhop stops / the player dies) | `[olog] bhop 10 hops: no ground tick 8, 1 ground tick 2, 2+ 0 \| clean 7: in -> out avg 402 -> 399 (-0.7%), worst -4.1% \| capped by the game 2 (cap ~286): 300 -> 286 (-4.7%) \| rage stop / shot 1: 290 -> 250 (-13.8%), worst -13.8% \| strafer subtick, sv_subtick_movement_view_angles 1, sv_enablebunnyhopping 0`; then, when there is something since the last bhop line, `[olog] bhop landing phase avg 0.42 (31 decisions) \| new commands on a repeated client_tick 2` (`, applied` after the count with `dbg.bhop_phase` on) |
 
 - `first`: the hit group the eye -> point line enters first on the client capsules
   (`Ragebot::FirstCapsule`; a backtrack shot: the record's capsules); `MISMATCH` = an aimed head
@@ -661,8 +661,10 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
   (the ragebot's old rule: a head point / head spread ray counts when it meets any capsule first,
   T53), `dbg.bt_force 0|1` (backtrack: an older record is shot whenever one has a visible point,
   oldest first, even with the live head visible), `dbg.bt_peek 0|1` (backtrack: the live scan's
-  result is dropped, as if the target had just stepped behind cover; only records can be shot).
-  Back to the defaults when the run ends.
+  result is dropped, as if the target had just stepped behind cover; only records can be shot),
+  `dbg.rage_mouse1 0|1` (the rage key counts as Mouse 1, held: `Ragebot::g_dbgMouse1`),
+  `dbg.bhop_phase 0|1` (bhop: a landing predicted from the pawn read is taken as at the command's
+  player_tick_fraction: `Movement::g_dbgLandPhase`). Back to the defaults when the run ends.
 - `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
   at once, with or without a run. Without a run it changes the player's own config (it
   stays, but no run reads it: the next run starts from the defaults, so set a run's settings
@@ -1089,6 +1091,14 @@ the ragebot runs (the tests turn it on during `fire`). Truth-based prediction ch
 `misses.*` classes) use the live capsules: not meaningful for record presses. With `rage_backtrack`
 on by default, older scripts can now get record presses where the live scan had no visible head
 (e.g. `truth.txt` `expect_agree` on walking bots): set `rage_backtrack 0` there for the old behaviour.
+
+Counters (`tests/ScriptCounters.hpp`, since the case start): `ground0_pct` (% of the measured
+jumps re-jumped with no grounded tick; unavailable with none), `jump_cancels` (ragebot presses
+taken back because a jump appeared on a later call), `user_strips` (ticks the player's own attack
+was stripped), `seed_tick_diff` (presses whose attack player_tick differed from client_tick),
+`fb_traces` (ragebot fallback traces), `gate_dropped` / `gate_unfixable` (subtick steps the step
+gate dropped / commands it could not fix), `truth_other` (truth on: server records fired by
+another player, skipped by the shot pairing; counted since the run's shot log reset).
 
 The parser is `tests/ScriptParse.hpp` (no game code: it can be compiled and checked on its
 own), the verbs `tests/Script.hpp`. A new verb: its name and usage in `kVerbs`, its argument

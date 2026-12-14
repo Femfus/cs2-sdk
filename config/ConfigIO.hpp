@@ -343,7 +343,7 @@ namespace ConfigIO {
         clampF(c.esp_box_corner, 0.05f, 0.5f);
         col(c.esp_col_enemy); col(c.esp_col_team); col(c.esp_col_hidden);
         col(c.glow_col_enemy); col(c.glow_col_team); col(c.aimbot_fov_col);
-        clampI(c.glow_range, 50, 1000);
+        clampI(c.glow_range, 0, 1000);   // 0 = unlimited (m_nGlowRange 0)
         clampI(c.chams_material, 0, 8);           // Chams::StyleCount - 1
         col(c.chams_col_vis); col(c.chams_col_xqz); col(c.chams_col_sec);
         clampF(c.chams_anim_speed, 0.f, 5.f);

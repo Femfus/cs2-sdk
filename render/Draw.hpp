@@ -29,10 +29,17 @@ namespace Draw {
         float sx = w * seg, sy = h * seg;
         auto L = DL();
         // 8 corner segments: optional black underlay (outline) then color, optional inner black
+        // line 1.5 px toward the box centre (beside the color line, not on top of it)
+        const float cx = x + w * 0.5f, cy = y + h * 0.5f;
         auto seg2 = [&](ImVec2 a, ImVec2 b) {
             if (outline) L->AddLine({a.x, a.y}, {b.x, b.y}, kBlack, 3.f);
             L->AddLine(a, b, col, 1.5f);
-            if (inl)     L->AddLine({a.x, a.y}, {b.x, b.y}, kBlack, 0.5f);
+            if (inl) {
+                float dx = 0.f, dy = 0.f;
+                if (a.y == b.y) dy = a.y < cy ? 1.5f : -1.5f;   // horizontal segment: move down / up
+                else            dx = a.x < cx ? 1.5f : -1.5f;   // vertical segment: move right / left
+                L->AddLine({a.x + dx, a.y + dy}, {b.x + dx, b.y + dy}, kBlack, 0.5f);
+            }
         };
         seg2({x, y},     {x+sx, y});     seg2({x, y},     {x, y+sy});       // TL
         seg2({x+w, y},   {x+w-sx, y});   seg2({x+w, y},   {x+w, y+sy});     // TR

@@ -2643,7 +2643,7 @@ namespace Ragebot {
     // time), then Press adds the value / changed bits and the shot's history entry and finds
     // that step (deduplicated). when = 0: just Press.
     inline void PressAttack(UserCmd::Cmd& cmd, float when) {
-        if (when > 0.f) cmd.AddStep(UserCmd::IN_ATTACK, true, when, UserCmd::StepDedupe | UserCmd::StepOntoFree);
+        if (when > 0.f) cmd.AddStep(UserCmd::IN_ATTACK, true, when, UserCmd::StepDedupe | UserCmd::StepOntoFree | UserCmd::StepRetime);
         cmd.Press(UserCmd::IN_ATTACK);
     }
 

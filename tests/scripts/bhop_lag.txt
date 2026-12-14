@@ -16,17 +16,16 @@
 #            remote / dedicated server the lag shows and the cases are meaningful.
 #   <mode>_lag$lag (dir / sub, net_fakelag 0 / 30 / 60): the landing-tick jump rate as
 #            ground_ticks_avg (grounded ticks before each takeoff: 0 on a landing re-jumped at L),
-#            ground_ticks_max, stab_lost_pct (% of jumps grounded 2+ ticks), stab_ground_pct.
-#            (The % of landings with no grounded tick is not a metric yet: wanted as `ground0_pct`
-#            = jumps with groundRun 0 / keptN, tests/Script.hpp; verbose=2 prints each takeoff's
-#            ground run meanwhile.)
+#            ground_ticks_max, stab_lost_pct (% of jumps grounded 2+ ticks), stab_ground_pct,
+#            ground0_pct (% of jumps re-jumped with no grounded tick, tests/ScriptCounters.hpp);
+#            verbose=2 prints each takeoff's ground run.
 #   <mode>_fps$fps (fps_max 100 / 144, no lag): frames per tick 1.6 / 2.3 instead of the usual
 #            many: the first CreateMove call of a tick then comes later in the tick, so a pawn read
 #            that is partly predicted into the tick shows here even on loopback.
 # Limits (provisional, the stability table's): lost <= $lost %, ground_ticks_avg <= $gavg. Expected
 # to FAIL where the problem reproduces; that is the point of the run (compare the cases' numbers).
-# The debug switch Movement::g_dbgLandPhase (landing taken from the command's player_tick_fraction)
-# needs `dbg.bhop_phase` in tests/Tests.hpp DbgSet first; then uncomment the *_phase cases at the end.
+# <mode>_fps$fps_phase: the same with the debug switch Movement::g_dbgLandPhase on (`dbg.bhop_phase 1`:
+#            the landing taken from the command's player_tick_fraction).
 # Cleanup: net_fakelag 0 (automatic for `cmd net_fakelag`), fps_max $fpsback (CS2's default 400;
 # give yours: fpsback=N).
 # Run: python tests/run.py scripts/bhop_lag.txt [secs=8 dist=800 shots=3 fpsback=400 verbose=2]
@@ -87,6 +86,7 @@ for lag 0 30 60
     expect ground_ticks_avg <= $gavg
     expect ground_ticks_max >= 0
     expect stab_ground_pct >= 0
+    expect ground0_pct >= 0
   end
 end
 cmd net_fakelag 0
@@ -114,30 +114,32 @@ for fps 100 144
     expect ground_ticks_avg <= $gavg
     expect ground_ticks_max >= 0
     expect stab_ground_pct >= 0
+    expect ground0_pct >= 0
   end
 end
 cmd fps_max $fpsback
 
-# ---- the same with the landing taken from the command's frame fraction (needs dbg.bhop_phase) ----
-# for fps 100 144
-#   case dir_fps${fps}_phase Directional, fps_max $fps, dbg.bhop_phase 1
-#   cmd fps_max $fps
-#   set dbg.bhop_phase 1
-#   weapon knife
-#   arena $arena $reach
-#   set strafe_mode 1
-#   wait 1
-#   move w
-#   bhop on
-#   wait $skip
-#   mark
-#   wait $secs
-#   bhop off
-#   move off
-#   set strafe_mode 0
-#   set dbg.bhop_phase 0
-#   expect stab_jumps >= 2
-#   expect stab_lost_pct <= $lost
-#   expect ground_ticks_avg <= $gavg
-# end
-# cmd fps_max $fpsback
+# ---- the same with the landing taken from the command's frame fraction (dbg.bhop_phase) ----
+for fps 100 144
+  case dir_fps${fps}_phase Directional, fps_max $fps, dbg.bhop_phase 1
+  cmd fps_max $fps
+  set dbg.bhop_phase 1
+  weapon knife
+  arena $arena $reach
+  set strafe_mode 1
+  wait 1
+  move w
+  bhop on
+  wait $skip
+  mark
+  wait $secs
+  bhop off
+  move off
+  set strafe_mode 0
+  set dbg.bhop_phase 0
+  expect stab_jumps >= 2
+  expect stab_lost_pct <= $lost
+  expect ground_ticks_avg <= $gavg
+  expect ground0_pct >= 0
+end
+cmd fps_max $fpsback

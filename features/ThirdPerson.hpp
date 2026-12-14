@@ -243,6 +243,7 @@ namespace ThirdPerson {
 
         inline void __fastcall hkOverrideView(void* clientMode, void* viewSetup) {
             InFlight::Guard inflight(InFlight::OverrideView);   // R7: unload waits for this hook to return
+            if (InFlight::g_unloading.load()) return oOverrideView(clientMode, viewSetup);
             PROFILE_ZONE_PTR(pzView, "thirdperson", "view");
             if (g_beforeView) g_beforeView();
             if (g_ready) { Profile::Scope z(pzView); OnOverrideView(); }

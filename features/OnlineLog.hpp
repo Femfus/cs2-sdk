@@ -342,8 +342,9 @@ namespace OnlineLog {
         // The same simulation on the aimed group (Ragebot::AimGroup, as the ragebot ran it)
         // gives the full hit chance: the ragebot's own pass (in.hc) stops once enough samples
         // hit, so its figure is only "at least the threshold".
+        // The ragebot's own full count (ShotInfo::hcFull) when it made one; else recomputed here.
         s.cone = -1;
-        int hcFull = -1;
+        int hcFull = (in.hc >= 0 && !in.seedHc && in.hcFull >= 0) ? in.hcFull : -1;
         s.recoilIdx = ShotLog::RecoilIndex(ctx.weapon);
         if (pawn && ctx.weapon && n > 0 && in.spread + in.inacc > 1e-4f) {
             bool ovr = bt && btAge > 0 && bt->n > 0;
@@ -352,7 +353,7 @@ namespace OnlineLog {
             Ragebot::g_hc = -1;
             Ragebot::HitChanceWith(ctx.weapon, pawn, in.eye, in.ang + in.punch, in.spread, in.inacc, 100.f, true, 0);
             s.cone = Ragebot::g_hc;
-            if (in.hc >= 0 && !in.seedHc) {
+            if (in.hc >= 0 && !in.seedHc && hcFull < 0) {
                 int ag = Ragebot::AimGroup(in.hitbox);
                 if (ag == 0) hcFull = s.cone;   // any capsule: the pass above
                 else {
@@ -363,7 +364,7 @@ namespace OnlineLog {
             }
             Ragebot::g_hc = hcSave;
             if (ovr) Skeleton::g_capsOverride = {};
-        } else if (in.hc >= 0 && !in.seedHc && !(in.spread + in.inacc > 1e-4f)) {
+        } else if (hcFull < 0 && in.hc >= 0 && !in.seedHc && !(in.spread + in.inacc > 1e-4f)) {
             hcFull = 100;   // no spread: every bullet flies the centre line
         }
         int aimed = AimedGroup(in.hitbox);
@@ -572,6 +573,21 @@ namespace OnlineLog {
         Log::Info("[olog] bhop %d hops: no ground tick %d, 1 ground tick %d, 2+ %d | %s | %s | %s | strafer %s, sv_subtick_movement_view_angles %d, sv_enablebunnyhopping %d",
                   g_hN, g_hG0, g_hG1, g_hG2, clean, cap, rage, StrafeName(), Movement::SubtickViewAngles(),
                   GameState::detail::ReadBoolCvar(g_cvBhop));
+        // since the last bhop line: the mean tick fraction the decisions' commands were predicted
+        // at (Movement::LandPhaseShift) and new commands that repeated the last client_tick
+        static double s_phaseSum = 0.0;
+        static int    s_phaseN = 0;
+        static long   s_sameTick = 0;
+        int  phN = Movement::g_landPhaseN - s_phaseN;
+        long sameTick = Movement::g_seqNewSameTick - s_sameTick;
+        if (phN > 0 || sameTick > 0) {
+            char ph[64] = "";
+            if (phN > 0) snprintf(ph, sizeof(ph), "landing phase avg %.2f (%d decisions%s)",
+                                  (Movement::g_landPhaseSum - s_phaseSum) / phN, phN, Movement::g_dbgLandPhase ? ", applied" : "");
+            if (sameTick > 0) Log::Info("[olog] bhop %s%snew commands on a repeated client_tick %ld", ph, ph[0] ? " | " : "", sameTick);
+            else              Log::Info("[olog] bhop %s", ph);
+        }
+        s_phaseSum = Movement::g_landPhaseSum; s_phaseN = Movement::g_landPhaseN; s_sameTick = Movement::g_seqNewSameTick;
         HopClear();
     }
     // The movement max speed the takeoff cap is 1.1 x of, 0 unknown.
