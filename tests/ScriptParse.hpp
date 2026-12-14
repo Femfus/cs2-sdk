@@ -19,12 +19,14 @@
 #include <cctype>
 #include <functional>
 
+namespace Tests { namespace BoneDiff { inline bool Known(const std::string& m); } }   // tests/BoneDiff.hpp (bd_* metrics)
+
 namespace Tests { namespace Script {
 
     enum Verb {
         VMap, VSpot, VSetup, VCmd, VSet, VBots, VBotMove, VPlace, VWeapon, VHold, VMove, VCrouch, VWalk,
         VBhop, VJump, VStrafe, VCircle, VLeash, VWait, VFire, VCase, VExpect, VExpectBinom, VPrint,
-        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VShow, VCount
+        VWallSpot, VAim, VSetFrom, VMark, VTruth, VMimic, VExpectAgree, VArena, VMate, VTurn, VShow, VBoneDiff, VCount
     };
     struct VerbInfo { const char* name; const char* usage; };
     inline const VerbInfo kVerbs[VCount] = {
@@ -63,6 +65,7 @@ namespace Tests { namespace Script {
         { "mate",         "mate <dist> [side] (a team-mate bot, added if there is none, put dist units in front of the spot)" },
         { "turn",         "turn <deg per tick, -45..45> | turn off (the view yaw turns every tick: setang)" },
         { "show",         "show <metric> (prints its value, [INFO]: no check, never counted as a pass)" },
+        { "bonediff",     "bonediff on|off (client vs server bones of the bot, bd_* metrics: tests/BoneDiff.hpp)" },
     };
 
     // Keys for hold / move, joined with '+': "w+a+jump". Bits = UserCmd's InputBitMask_t
@@ -207,6 +210,7 @@ namespace Tests { namespace Script {
         if (m.size() > 9 && m.compare(0, 9, "rage_gun.") == 0) return true;   // rage_gun.<def>
         if (m.size() > 12 && m.compare(0, 12, "olog_reason.") == 0) return true;   // olog_reason.<name>
         if (m.size() > 12 && m.compare(0, 12, "skins_fault_") == 0) return true;   // skins_fault_<site>[_code|_addr|_obj] (tests/ScriptSkins.hpp)
+        if (BoneDiff::Known(m)) return true;                                  // bd_* (tests/BoneDiff.hpp)
         // why presses did not fire / shots missed / ticks lost speed (tests/Diag.hpp)
         if (m.size() > 7 && m.compare(0, 7, "nofire.") == 0) return Diag::NameIndex(Diag::kNoFireNames, Diag::NfCount, m.substr(7)) > 0;
         if (m.size() > 9 && m.compare(0, 9, "missdiag.") == 0) return Diag::NameIndex(Diag::kMissNames, Diag::MdCount, m.substr(9)) > 0;
@@ -471,6 +475,7 @@ namespace Tests { namespace Script {
                     return true;
                 }
                 case VTruth:   return n == 1 && onoff(1) ? true : usage();
+                case VBoneDiff: return n == 1 && onoff(1) ? true : usage();
                 case VMimic:
                     if (n == 1 && a[1] == "off") return true;
                     return n == 2 && a[1] == "on" && Num(a[2], d) && d >= -180.0 && d <= 180.0 ? true : usage();

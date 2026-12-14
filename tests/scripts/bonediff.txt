@@ -1,0 +1,270 @@
+# Client vs server bones of an anti-aim bot (T66): how far the client's bones / head hitbox (what
+# the ragebot aims at, features/Skeleton.hpp) are from the server's for the same tick, per pose.
+# Offline only: the listen server's own pawns are read from server.dll (read-only, tests/BoneDiff.hpp).
+# Online 23 of 29 ragebot misses were "resolver" misses (seed said hit, server said miss), worst
+# against pitch down + backward: this shows whether the client's bones are where the server's are.
+#
+# The pose: like rage_aa_target.txt, the bot copies our commands (bot_mimic, yaw offset 180) with
+# our anti-aim on, so our sent angles become its eye angles; then bot_freeze 1, the mimic stops,
+# our anti-aim goes off, and the pose is measured for $hold s (the "mark" drops the transition).
+#   standing: facing, backward, down (pitch down facing us), back_down, side, side_down (backward
+#   + 90 yaw), jit (jitter $jit around backward + down, the mimic ON while measured: a jitter can't
+#   be held)
+#   moving: the mimic on while we walk left / right (the bot copies the moves): mv_facing,
+#   mv_back_down; walk: the bot walking its own route (botmove on, no anti-aim)
+# No shots: the ragebot stays off. Per case the [bonediff] line has the client - server distance
+# of head / neck / pelvis at the client's networked tick (avg / max), the best match within +-8
+# ticks and its tick offset, the head offset in the bot's frame (fwd / right / up, client minus
+# server), whether the client head capsule centre lies inside the server's head capsule, and the
+# eye angles (client vs server). Metrics bd_* (tests/README.md "bonediff").
+# The checks only make sure the measurement ran (server reader up, samples at the networked tick,
+# the pose the case wants on the server); the distances are the result, not pass / fail (yet).
+# Run:  python tests/run.py scripts/bonediff.txt [dist=800] [hold=4] [jit=60]
+param dist 800
+param hold 4
+param jit 60
+spot nuke
+setup
+cleanup bot_freeze 0
+bots 1
+weapon knife
+set rage_enabled 0
+set aa_jitter $jit
+bonediff on
+
+case facing facing us, pitch 0, standing, bot at $dist
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 3
+set aa_yaw 0
+set aa_yaw_offset 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+wait $hold
+expect bd_ok == 1
+expect bd_n >= 64
+expect bd_mismatch == 0
+expect bd_sv_head_height >= 30
+expect bd_sv_head_height <= 80
+expect bd_head_avg >= 0   # informational: the result
+expect bd_sv_yaw_rel <= 30
+expect bd_sv_pitch <= 10
+expect bd_sv_pitch >= -10
+
+case backward its back to us, pitch 0, standing, bot at $dist
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 3
+set aa_yaw 1
+set aa_yaw_offset 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+wait $hold
+expect bd_ok == 1
+expect bd_n >= 64
+expect bd_mismatch == 0
+expect bd_sv_head_height >= 30
+expect bd_sv_head_height <= 80
+expect bd_head_avg >= 0   # informational: the result
+expect bd_sv_yaw_rel >= 150
+expect bd_sv_pitch <= 10
+expect bd_sv_pitch >= -10
+
+case down facing us, pitch down, standing, bot at $dist
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 1
+set aa_yaw 0
+set aa_yaw_offset 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+wait $hold
+expect bd_ok == 1
+expect bd_n >= 64
+expect bd_mismatch == 0
+expect bd_sv_head_height >= 30
+expect bd_sv_head_height <= 80
+expect bd_head_avg >= 0   # informational: the result
+expect bd_sv_yaw_rel <= 30
+expect bd_sv_pitch >= 80
+
+case back_down its back to us, pitch down, standing, bot at $dist
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 1
+set aa_yaw 1
+set aa_yaw_offset 0
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+wait $hold
+expect bd_ok == 1
+expect bd_n >= 64
+expect bd_mismatch == 0
+expect bd_sv_head_height >= 30
+expect bd_sv_head_height <= 80
+expect bd_head_avg >= 0   # informational: the result
+expect bd_sv_yaw_rel >= 150
+expect bd_sv_pitch >= 80
+
+case side sideways (backward + 90), pitch 0, standing, bot at $dist
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 3
+set aa_yaw 1
+set aa_yaw_offset 90
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+wait $hold
+expect bd_ok == 1
+expect bd_n >= 64
+expect bd_mismatch == 0
+expect bd_sv_head_height >= 30
+expect bd_sv_head_height <= 80
+expect bd_head_avg >= 0   # informational: the result
+expect bd_sv_yaw_rel >= 60
+expect bd_sv_yaw_rel <= 120
+
+case side_down sideways (backward + 90), pitch down, standing, bot at $dist
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 1
+set aa_yaw 1
+set aa_yaw_offset 90
+set aa_enabled 1
+mimic on 180
+wait 1
+cmd bot_freeze 1
+mimic off
+set aa_enabled 0
+wait 0.5
+mark
+wait $hold
+expect bd_ok == 1
+expect bd_n >= 64
+expect bd_mismatch == 0
+expect bd_sv_head_height >= 30
+expect bd_sv_head_height <= 80
+expect bd_head_avg >= 0   # informational: the result
+expect bd_sv_yaw_rel >= 60
+expect bd_sv_yaw_rel <= 120
+expect bd_sv_pitch >= 80
+
+case jit jitter $jit around backward + down, the mimic on while measured, standing
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 1
+set aa_yaw 2
+set aa_yaw_offset 0
+set aa_enabled 1
+mimic on 180
+wait 1
+mark
+wait $hold
+mimic off
+set aa_enabled 0
+expect bd_ok == 1
+expect bd_n >= 64
+expect bd_mismatch == 0
+expect bd_sv_head_height >= 30
+expect bd_sv_head_height <= 80
+expect bd_head_avg >= 0   # informational: the result
+expect bd_sv_pitch >= 80
+
+case mv_facing facing us, pitch 0, moving: the bot copies us walking left / right
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 3
+set aa_yaw 0
+set aa_yaw_offset 0
+set aa_enabled 1
+mimic on 180
+wait 1
+mark
+repeat 3
+  hold a 0.7
+  hold d 0.7
+end
+mimic off
+set aa_enabled 0
+expect bot_speed_max >= 100
+expect bd_ok == 1
+expect bd_n >= 64
+expect bd_mismatch == 0
+expect bd_sv_head_height >= 30
+expect bd_sv_head_height <= 80
+expect bd_head_avg >= 0   # informational: the result
+expect bd_sv_pitch <= 10
+
+case mv_back_down its back to us, pitch down, moving: the bot copies us walking left / right
+cmd bot_freeze 0
+place bot $dist
+set aa_pitch 1
+set aa_yaw 1
+set aa_yaw_offset 0
+set aa_enabled 1
+mimic on 180
+wait 1
+mark
+repeat 3
+  hold a 0.7
+  hold d 0.7
+end
+mimic off
+set aa_enabled 0
+expect bot_speed_max >= 100
+expect bd_ok == 1
+expect bd_n >= 64
+expect bd_mismatch == 0
+expect bd_sv_head_height >= 30
+expect bd_sv_head_height <= 80
+expect bd_head_avg >= 0   # informational: the result
+expect bd_sv_pitch >= 80
+
+case walk the bot walking its own route, no anti-aim
+cmd bot_freeze 0
+place bot $dist
+botmove on
+wait 1
+mark
+wait $hold
+botmove off
+expect bot_speed_max >= 100
+expect bd_ok == 1
+expect bd_n >= 64
+expect bd_mismatch == 0
+expect bd_sv_head_height >= 30
+expect bd_sv_head_height <= 80
+expect bd_head_avg >= 0   # informational: the result
+
+bonediff off
+set aa_yaw_offset 0
