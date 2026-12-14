@@ -157,6 +157,47 @@ namespace Menu {
     inline void NextColumn(bool open) { if (open) ImGui::TableNextColumn(); }
     inline void EndColumns(bool open) { if (open) ImGui::EndTable(); }
 
+    // ---- key choice (aimbot / bhop / third-person keys) ----
+    // A key's display name: mouse buttons and common keys by name, else the keyboard
+    // layout's name, else the code.
+    inline const char* KeyName(int vk, char* buf, size_t n) {
+        switch (vk) {
+            case VK_LBUTTON:  return "Mouse 1";  case VK_RBUTTON:  return "Mouse 2";
+            case VK_MBUTTON:  return "Mouse 3";  case VK_XBUTTON1: return "Mouse 4";
+            case VK_XBUTTON2: return "Mouse 5";  case VK_SPACE:    return "Space";
+            case VK_SHIFT:    return "Shift";    case VK_CONTROL:  return "Ctrl";
+            case VK_MENU:     return "Alt";      case VK_CAPITAL:  return "Caps Lock";
+            case VK_TAB:      return "Tab";
+            default: break;
+        }
+        if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { snprintf(buf, n, "%c", (char)vk); return buf; }
+        if (vk >= VK_F1 && vk <= VK_F24) { snprintf(buf, n, "F%d", vk - VK_F1 + 1); return buf; }
+        UINT sc = MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC);
+        if (sc && GetKeyNameTextA((LONG)(sc << 16), buf, (int)n) > 0) return buf;
+        snprintf(buf, n, "Key 0x%02X", vk & 0xFF);
+        return buf;
+    }
+    // A combo of common keys; a key set in a profile that is not in the list shows by its
+    // name (and stays until another is picked).
+    inline bool KeyCombo(const char* label, int& vk) {
+        static const int kKeys[] = { VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2, VK_SPACE,
+                                     VK_SHIFT, VK_CONTROL, VK_MENU, VK_CAPITAL, VK_TAB,
+                                     'C', 'E', 'F', 'Q', 'V', 'X', 'Z' };
+        char cur[48], item[48];
+        bool changed = false;
+        ImGui::SetNextItemWidth(160.f);
+        if (ImGui::BeginCombo(label, KeyName(vk, cur, sizeof(cur)))) {
+            for (int k : kKeys) {
+                ImGui::PushID(k);
+                if (ImGui::Selectable(KeyName(k, item, sizeof(item)), k == vk)) { vk = k; changed = true; }
+                if (k == vk) ImGui::SetItemDefaultFocus();
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        return changed;
+    }
+
     // ---- Rage ----
     inline void TabRage() {
         ImGui::Spacing();
@@ -231,6 +272,12 @@ namespace Menu {
         ImGui::Checkbox("Exact seed hit chance", &g_cfg.rage_seedhc);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Hit chance from the shot's own spread seed: whether this exact bullet hits, instead of the share of all bullets.");
+        ImGui::BeginDisabled(!g_cfg.rage_seedhc);
+        ImGui::SetNextItemWidth(220.f);
+        ImGui::SliderInt("Seed wait", &g_cfg.rage_seedwait, 0, 2, "%d ticks", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("When this tick's bullet would miss: hold the shot up to this many ticks for a tick whose bullet hits.\n0 = don't wait. If none of them hits, the normal hit chance decides.");
+        ImGui::EndDisabled();
         ImGui::SetNextItemWidth(160.f);
         ImGui::Combo("Auto-stop", &g_cfg.rage_autostop, Ragebot::kStopNames);
         if (ImGui::IsItemHovered())
@@ -241,12 +288,17 @@ namespace Menu {
         ImGui::Checkbox("Autowall", &g_cfg.rage_autowall);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Also shoots through walls when the predicted damage reaches the minimum damage.");
-        ImGui::BeginDisabled(!g_cfg.rage_autowall);
+        // also the penetration crosshair's green / yellow threshold (Visuals): usable with the
+        // ragebot off too, so it leaves the ragebot's disabled group while drawing
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!(g_cfg.rage_enabled && g_cfg.rage_autowall) && !g_cfg.pen_enabled);
         ImGui::SetNextItemWidth(220.f);
         ImGui::SliderInt("Minimum damage", &g_cfg.rage_mindmg, 1, 120, "%d", ImGuiSliderFlags_AlwaysClamp);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Least predicted damage for a shot (visible or through walls). A target with less health left is shot anyway.");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Least predicted damage for a shot (visible or through walls). A target with less health left is shot anyway.\n"
+                              "Also the penetration crosshair's threshold (Visuals): green at or above it, yellow below.");
         ImGui::EndDisabled();
+        ImGui::BeginDisabled(!g_cfg.rage_enabled);
         if (g_cfg.rage_autowall && !Autowall::Ok())
             ImGui::TextDisabled("Autowall unavailable in this build: visible points only.");
         ImGui::Checkbox("Backtrack", &g_cfg.rage_backtrack);
@@ -287,7 +339,13 @@ namespace Menu {
         ImGui::SameLine(0.f, 16.f);
         ImGui::ColorEdit4("##fovcol", g_cfg.aimbot_fov_col,
                           ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
-        SectionLabel("Hold left mouse button to aim");
+        KeyCombo("Aim key", g_cfg.aimbot_key);
+        {
+            char kn[48];
+            char line[96];
+            snprintf(line, sizeof(line), "Hold %s to aim", KeyName(g_cfg.aimbot_key, kn, sizeof(kn)));
+            SectionLabel(line);
+        }
         ImGui::EndDisabled();
         ImGui::Spacing();
     }
@@ -362,7 +420,13 @@ namespace Menu {
         ImGui::SetNextItemWidth(200.f);
         ImGui::SliderFloat("Zoom speed", &g_cfg.thirdperson_anim_speed, 0.25f, 4.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
-        SectionLabel("Press V to toggle in game");
+        KeyCombo("Toggle key##tp", g_cfg.thirdperson_key);
+        {
+            char kn[48];
+            char line[96];
+            snprintf(line, sizeof(line), "Press %s to toggle in game", KeyName(g_cfg.thirdperson_key, kn, sizeof(kn)));
+            SectionLabel(line);
+        }
         ImGui::EndDisabled();
 
         ImGui::Spacing();
@@ -397,7 +461,7 @@ namespace Menu {
         SectionLabel("Crosshair");
         ImGui::Checkbox("Penetration crosshair", &g_cfg.pen_enabled);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Green: a shot goes through the wall in front with at least the minimum damage (Rage tab).\nYellow: goes through with less. Red: stops in the wall.");
+            ImGui::SetTooltip("Green: a shot goes through the wall in front with at least the minimum damage (Rage tab, %d now).\nYellow: goes through with less. Red: stops in the wall.", g_cfg.rage_mindmg);
         ImGui::SameLine(0.f, 16.f);
         ImGui::BeginDisabled(!g_cfg.pen_enabled);
         ImGui::Checkbox("Show damage", &g_cfg.pen_show_dmg);
@@ -510,6 +574,7 @@ namespace Menu {
         static int   s_sel = -1;
         static char  s_name[ConfigIO::kMaxName + 1] = "";
         static double s_armDelete = -1.0;   // time the Delete button was armed
+        static char  s_armName[ConfigIO::kMaxName + 1] = "";   // the name it was armed for
 
         auto refresh = [&] {
             s_list = ConfigIO::List();
@@ -532,7 +597,7 @@ namespace Menu {
                 }
                 if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0) && !ConfigIO::g_testRunActive) {
                     std::string err;
-                    if (ConfigIO::Load(s_name, err)) status(true, std::string("Loaded ") + s_name);
+                    if (ConfigIO::LoadLocked(s_name, err)) status(true, std::string("Loaded ") + s_name);   // Render holds g_cfgLock
                     else status(false, err);
                 }
             }
@@ -546,20 +611,21 @@ namespace Menu {
         std::string err;
         ImGui::BeginDisabled(!haveName || testRun);
         if (ImGui::Button("Save")) {
-            if (ConfigIO::Save(s_name, err)) { refresh(); status(true, std::string("Saved ") + s_name); }
+            if (ConfigIO::SaveLocked(s_name, err)) { refresh(); status(true, std::string("Saved ") + s_name); }
             else status(false, err);
         }
         ImGui::SameLine();
         if (ImGui::Button("Load")) {
-            if (ConfigIO::Load(s_name, err)) status(true, std::string("Loaded ") + s_name);
+            if (ConfigIO::LoadLocked(s_name, err)) status(true, std::string("Loaded ") + s_name);
             else status(false, err);
         }
         ImGui::EndDisabled();
         ImGui::BeginDisabled(!haveName);
         ImGui::SameLine();
-        bool armed =s_armDelete >= 0.0 && ImGui::GetTime() - s_armDelete < 3.0;
-        if (ImGui::Button(armed ? "Confirm delete" : "Delete")) {
-            if (!armed) s_armDelete = ImGui::GetTime();
+        // armed for one name: picking or typing another name disarms it
+        bool armed = s_armDelete >= 0.0 && ImGui::GetTime() - s_armDelete < 3.0 && !strcmp(s_armName, s_name);
+        if (ImGui::Button(armed ? "Confirm delete###del" : "Delete###del")) {
+            if (!armed) { s_armDelete = ImGui::GetTime(); strncpy_s(s_armName, s_name, _TRUNCATE); }
             else {
                 s_armDelete = -1.0;
                 if (ConfigIO::Remove(s_name, err)) { status(true, std::string("Deleted ") + s_name); s_name[0] = 0; refresh(); }
@@ -583,7 +649,15 @@ namespace Menu {
         ImGui::Spacing();
         const bool cols = BeginColumns();
         SectionLabel("Movement");
-        ImGui::Checkbox("Bunny hop (hold space)", &g_cfg.bhop_enabled);
+        {
+            char kn[48];
+            char label[96];
+            snprintf(label, sizeof(label), "Bunny hop (hold %s)###bhop", KeyName(g_cfg.bhop_key, kn, sizeof(kn)));
+            ImGui::Checkbox(label, &g_cfg.bhop_enabled);
+        }
+        ImGui::BeginDisabled(!g_cfg.bhop_enabled);
+        KeyCombo("Bhop key", g_cfg.bhop_key);
+        ImGui::EndDisabled();
         ImGui::TextDisabled("Presses jump on the tick you land (CreateMove).");
         ImGui::SetNextItemWidth(200.f);
         ImGui::Combo("Auto-strafe", &g_cfg.strafe_mode, Movement::kStrafeNames);
@@ -607,14 +681,21 @@ namespace Menu {
         ImGui::Spacing();
 
         SectionLabel("Debug");
+#if SDK_DEBUG_CONSOLE
         ImGui::Checkbox("Online log", &g_cfg.online_log);
         ImGui::TextDisabled("log.txt: every ragebot shot + hit / miss, 30 s summaries,");
         ImGui::TextDisabled("camera under anti-aim, bhop per 10 hops ([olog] lines).");
+#else
+        ImGui::TextDisabled("Online log: debug builds only (this build writes no log).");
+#endif
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();
 
-        SectionLabel("Clan tag");
+        SectionLabel("Clan tag (not working yet)");
+        // ClanTag::Send is not wired to the game yet: the controls stay (settings are kept in
+        // profiles) but are disabled until it is
+        ImGui::BeginDisabled(true);
         ImGui::Checkbox("Enable clan tag", &g_cfg.clantag_enabled);
         ImGui::BeginDisabled(!g_cfg.clantag_enabled);
         ImGui::SetNextItemWidth(200.f);
@@ -628,8 +709,9 @@ namespace Menu {
         ImGui::TextDisabled("Preview:");
         ImGui::SameLine();
         ImGui::Text("[%s]", ClanTag::g_current.c_str());
-        ImGui::TextDisabled("Preview only: sending to the game is not wired up yet.");
         ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("Not working yet: sending the tag to the game is not wired up.");
 
         NextColumn(cols);
         ConfigSection();

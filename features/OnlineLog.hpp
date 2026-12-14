@@ -30,9 +30,14 @@
 // Lines:
 //   header   once per map entry (GameState::MapEpoch): map, local / remote server,
 //            -insecure, sv_subtick_movement_view_angles, sv_maxunlag (when client.dll
-//            registers it), tick rate, ping, build.
+//            registers it), sv_enablebunnyhopping, sv_jump_spam_penalty_time, sv_gravity,
+//            tick rate, ping, build. Entering a map first prints the old map's pending summary
+//            and hop batch, then starts every counter afresh (also after Online log off -> on).
 //   shot#N   one per ragebot press (Ragebot::g_shotSeq): target, weapon, aimed hitbox +
-//            group, centre / multipoint, predicted damage, hit chance, the hit group the
+//            group, centre / multipoint, predicted damage, hit chance (the exact share of the
+//            128 samples on the aimed group, recomputed at the press: the ragebot's own
+//            figure stops counting once the threshold is met; ">= X%" when it can't be
+//            recomputed; "(seed)" = the exact-seed decision), the hit group the
 //            eye -> point line enters first on the client capsules (Ragebot::FirstCapsule),
 //            visible / autowall, the enemy's pose (pitch, yaw relative to us: facing / side /
 //            back), speed and flags, our speed, ping, backtrack ("bt 3t": the record shot
@@ -63,7 +68,14 @@
 //            drawn with a sent fake) went up, or the camera pitch sat on the anti-aim pitch
 //            for kPitchStuckTicks (pulled down?). At most one line per kCamMs.
 //   bhop     with bhop on: per kHopBatch hops, how many went out with no / one / more ground
-//            ticks, speed before landing -> after takeoff, the strafer mode.
+//            ticks, then speed before landing -> after takeoff in three groups (movement.md F1,
+//            F5): "clean" hops (the real bhop / strafer result), hops "capped" by the game
+//            (sv_enablebunnyhopping 0: a takeoff above 1.1 x the movement max speed is cut to
+//            it; out within 1.5 % of that cap and below the in speed), and "rage" hops (a
+//            ragebot ground / air stop or slow walk, Ragebot::g_stopNow / g_plan, or a ragebot
+//            press, g_shotSeq, on any tick since the previous takeoff), plus the strafer mode.
+//
+// Release builds (SDK_DEBUG_CONSOLE 0): Log is compiled out, so Tick does nothing at all.
 namespace OnlineLog {
 
     constexpr int   kRing          = 32;
@@ -114,6 +126,8 @@ namespace OnlineLog {
         int       state;         // 0 pending, 1 hit (waiting for the drop), 2 done, 3 missed (may still turn late)
         int       credit;        // tick of the hit credit
         int       resolve;       // tick it resolved as a miss
+        int       reason;        // the miss reason counted for it (-1 none): a late hit takes it back
+        int       sumWin;        // the summary window the miss was counted in (g_sumWin)
         bool      used;
     };
     inline OShot g_ring[kRing] = {};
@@ -143,6 +157,7 @@ namespace OnlineLog {
                  int cShots[PitchCount], cHits[PitchCount], cHead[PitchCount]; };
     inline Sum       g_sum = {};
     inline ULONGLONG g_sumMs = 0;
+    inline int       g_sumWin = 0;   // bumped whenever g_sum starts over
 
     // ---- camera ----
     inline LONG      g_camRest = -1, g_camLeak = 0, g_camTol = 0, g_camDrawn = 0, g_camFrames = 0;
@@ -157,7 +172,23 @@ namespace OnlineLog {
     inline bool  g_hFalling = false;   // an air phase that came down
     inline int   g_hGround = 0;        // ground ticks since landing
     inline int   g_hN = 0, g_hG0 = 0, g_hG1 = 0, g_hG2 = 0;
-    inline float g_hIn = 0.f, g_hOut = 0.f, g_hWorst = 0.f;
+    inline int   g_hClean = 0;                         // hops not capped and without a ragebot stop / press
+    inline float g_hIn = 0.f, g_hOut = 0.f, g_hWorst = 0.f;   // clean hops
+    inline int   g_hCap = 0;   inline float g_hCapIn = 0.f, g_hCapOut = 0.f, g_hCapRef = 0.f;   // capped by the game
+    inline int   g_hRage = 0;  inline float g_hRageIn = 0.f, g_hRageOut = 0.f, g_hRageWorst = 0.f;
+    inline bool  g_hRageTick = false;                  // a ragebot stop / plan on some tick since the last takeoff
+    inline LONG  g_hSeq = -1;                          // Ragebot::g_shotSeq at the last takeoff
+    inline volatile LONG g_hopsCapped = 0, g_hopsRage = 0;   // totals (tests)
+    // CPlayer_MovementServices::m_flMaxspeed (the speed the bhop cap is 1.1 x of)
+    inline uintptr_t m_flMaxspeed = 0;
+    inline bool      g_maxspeedTried = false;
+
+    // ---- header cvars (client.dll copies of replicated server cvars) ----
+    inline uintptr_t g_cvBhop = 0, g_cvSpam = 0, g_cvGrav = 0;
+    inline bool      g_cvMoveTried = false;
+
+    // ---- on / off ----
+    inline bool      g_wasOff = false;
 
     inline const char* WeaponName(int def) {
         switch (def) {
@@ -206,12 +237,22 @@ namespace OnlineLog {
         return std::isfinite(s) ? s : 0.f;
     }
 
+    inline void HopClear() {
+        g_hN = g_hG0 = g_hG1 = g_hG2 = g_hClean = g_hCap = g_hRage = 0;
+        g_hIn = g_hOut = g_hWorst = g_hCapIn = g_hCapOut = g_hCapRef = g_hRageIn = g_hRageOut = g_hRageWorst = 0.f;
+    }
+
+    // Everything per map / per on-period starts over: the shot ring, the watched targets,
+    // the summary window, the hop batch and the camera counters. (Printing what was pending
+    // is the caller's choice: Tick does it on a map change, not after Online log off -> on.)
     inline void Reset() {
         for (OShot& s : g_ring) s.used = false;
-        g_lastTick = -1; g_lastSeq = Ragebot::g_shotSeq; g_lastHits = -1; g_lastWeapon = 0;
-        memset(g_hpPawn, 0, sizeof(g_hpPawn)); memset(g_drop, 0, sizeof(g_drop));
-        g_hWasGround = true; g_hFalling = false; g_hGround = 0;
-        g_pitchStuck = 0; g_pitchLogged = false;
+        g_lastTick = -1; g_lastSeq = Ragebot::g_shotSeq; g_lastHits = -1; g_lastWeapon = 0; g_lastNextAttack = 0;
+        memset(g_hp, 0, sizeof(g_hp)); memset(g_hpPawn, 0, sizeof(g_hpPawn)); memset(g_drop, 0, sizeof(g_drop));
+        g_hWasGround = true; g_hFalling = false; g_hGround = 0; g_hPrevVz = 0.f; g_hRageTick = false; g_hSeq = -1;
+        HopClear();
+        g_pitchStuck = 0; g_pitchLogged = false; g_camRest = -1;
+        g_sum = {}; g_sumMs = 0; ++g_sumWin;
     }
 
     // ---- header ----
@@ -225,13 +266,26 @@ namespace OnlineLog {
         float unlag = GameState::detail::ReadFloatCvar(g_cvUnlag);
         char unlagS[16];
         if (std::isfinite(unlag)) snprintf(unlagS, sizeof(unlagS), "%.3f", unlag); else snprintf(unlagS, sizeof(unlagS), "%s", "n/a");
+        if (!g_cvMoveTried) {
+            g_cvMoveTried = true;
+            g_cvBhop = GameState::detail::FindBoolCvar("sv_enablebunnyhopping");
+            g_cvSpam = GameState::detail::FindFloatCvar("sv_jump_spam_penalty_time");
+            g_cvGrav = GameState::detail::FindFloatCvar("sv_gravity");
+        }
+        int bhopCv = GameState::detail::ReadBoolCvar(g_cvBhop);
+        float spam = GameState::detail::ReadFloatCvar(g_cvSpam), grav = GameState::detail::ReadFloatCvar(g_cvGrav);
+        char bhopS[8], spamS[16], gravS[16];
+        if (bhopCv >= 0) snprintf(bhopS, sizeof(bhopS), "%d", bhopCv); else snprintf(bhopS, sizeof(bhopS), "%s", "n/a");
+        if (std::isfinite(spam)) snprintf(spamS, sizeof(spamS), "%.6f", spam); else snprintf(spamS, sizeof(spamS), "%s", "n/a");
+        if (std::isfinite(grav)) snprintf(gravS, sizeof(gravS), "%.0f", grav); else snprintf(gravS, sizeof(gravS), "%s", "n/a");
         int ping = PingMs(ctx.controller);
         InterlockedIncrement(&g_headers);
         Log::Info("[olog] header: map %s | server %s | -insecure %s | sv_subtick_movement_view_angles %d | sv_maxunlag %s | "
-                  "tickrate 64 | sv_airaccelerate %.1f | mp_teammates_are_enemies %d | ping %d ms | choke n/a | build %s %s",
+                  "tickrate 64 | sv_airaccelerate %.1f | sv_enablebunnyhopping %s | sv_jump_spam_penalty_time %s | sv_gravity %s | "
+                  "mp_teammates_are_enemies %d | ping %d ms | choke n/a | build %s %s",
                   map[0] ? map : "?", local ? "local (server.dll loaded)" : "remote", insecure ? "yes" : "no",
-                  Movement::SubtickViewAngles(), unlagS, GameState::AirAccelerate(), GameState::TeammatesAreEnemies(),
-                  ping, __DATE__, __TIME__);
+                  Movement::SubtickViewAngles(), unlagS, GameState::AirAccelerate(), bhopS, spamS, gravS,
+                  GameState::TeammatesAreEnemies(), ping, __DATE__, __TIME__);
     }
 
     // ---- shots ----
@@ -247,7 +301,7 @@ namespace OnlineLog {
     inline void Press(const TickContext& ctx, const Ragebot::ShotInfo& in) {
         OShot& s = *NewShot();
         memset(&s, 0, sizeof(s));
-        s.used = true; s.id = g_nextId++; s.tick = in.tick; s.slot = in.slot >= 1 && in.slot <= 64 ? in.slot : 0;
+        s.used = true; s.id = g_nextId++; s.tick = in.tick; s.reason = -1; s.slot = in.slot >= 1 && in.slot <= 64 ? in.slot : 0;
         s.pawn = in.pawn; s.hitbox = in.hitbox; s.wall = in.wall; s.seedHc = in.seedHc;
         s.spread = in.spread; s.inacc = in.inacc;
         uintptr_t pawn = in.pawn;
@@ -285,7 +339,11 @@ namespace OnlineLog {
         }
         // the spread cone at the press accuracy along the bullet's centre line (the miss judge,
         // ShotLog::JudgeAccuracy): the same capsules (a backtrack record's through the override)
+        // The same simulation on the aimed group (Ragebot::AimGroup, as the ragebot ran it)
+        // gives the full hit chance: the ragebot's own pass (in.hc) stops once enough samples
+        // hit, so its figure is only "at least the threshold".
         s.cone = -1;
+        int hcFull = -1;
         s.recoilIdx = ShotLog::RecoilIndex(ctx.weapon);
         if (pawn && ctx.weapon && n > 0 && in.spread + in.inacc > 1e-4f) {
             bool ovr = bt && btAge > 0 && bt->n > 0;
@@ -294,8 +352,19 @@ namespace OnlineLog {
             Ragebot::g_hc = -1;
             Ragebot::HitChanceWith(ctx.weapon, pawn, in.eye, in.ang + in.punch, in.spread, in.inacc, 100.f, true, 0);
             s.cone = Ragebot::g_hc;
+            if (in.hc >= 0 && !in.seedHc) {
+                int ag = Ragebot::AimGroup(in.hitbox);
+                if (ag == 0) hcFull = s.cone;   // any capsule: the pass above
+                else {
+                    Ragebot::g_hc = -1;
+                    Ragebot::HitChanceWith(ctx.weapon, pawn, in.eye, in.ang + in.punch, in.spread, in.inacc, 100.f, true, ag);
+                    hcFull = Ragebot::g_hc;
+                }
+            }
             Ragebot::g_hc = hcSave;
             if (ovr) Skeleton::g_capsOverride = {};
+        } else if (in.hc >= 0 && !in.seedHc && !(in.spread + in.inacc > 1e-4f)) {
+            hcFull = 100;   // no spread: every bullet flies the centre line
         }
         int aimed = AimedGroup(in.hitbox);
         // open-air damage per group (hit group from the damage later)
@@ -320,7 +389,10 @@ namespace OnlineLog {
         if (!wn) { snprintf(wbuf, sizeof(wbuf), "def%d", in.def); wn = wbuf; }
         char dmg[16], hc[16], firstS[40];
         if (in.dmg >= 0.f) snprintf(dmg, sizeof(dmg), "%.0f", in.dmg); else snprintf(dmg, sizeof(dmg), "%s", "n/a");
-        if (in.hc >= 0) snprintf(hc, sizeof(hc), "%d%%", in.hc); else snprintf(hc, sizeof(hc), "%s", "off");
+        if (in.hc < 0)          snprintf(hc, sizeof(hc), "%s", "off");
+        else if (in.seedHc)     snprintf(hc, sizeof(hc), "%d%%", in.hc);                 // the exact-seed verdict
+        else if (hcFull >= 0)   snprintf(hc, sizeof(hc), "%d%%", hcFull);
+        else                    snprintf(hc, sizeof(hc), ">= %.0f%%", g_cfg.rage_hitchance);   // the early-out pass met the threshold
         if (first < 0) snprintf(firstS, sizeof(firstS), "%s", "none");
         else {
             auto part = [](int g) { return g == 5 ? 4 : (g == 7 ? 6 : g); };   // left / right limbs: one part
@@ -373,7 +445,15 @@ namespace OnlineLog {
         if (head) InterlockedIncrement(&g_head);
         ++g_sum.hits; ++g_sum.pHits[s.pose]; ++g_sum.cHits[s.pitchCls];
         if (head) { ++g_sum.head; ++g_sum.pHead[s.pose]; ++g_sum.cHead[s.pitchCls]; }
-        if (late) { --g_sum.misses; InterlockedDecrement(&g_misses); }
+        if (late && s.reason >= 0) {
+            // take the miss back: totals always, the summary only if it is still the window
+            // the miss was counted in (an already printed summary keeps it)
+            InterlockedDecrement(&g_misses);
+            InterlockedDecrement(&g_reason[s.reason]);
+            if (s.resolverConfident) InterlockedDecrement(&g_resolverConfident);
+            if (s.sumWin == g_sumWin) { --g_sum.misses; --g_sum.reason[s.reason]; }
+            s.reason = -1; s.resolverConfident = false;
+        }
         char dmgS[64];
         if (dmg > 0) snprintf(dmgS, sizeof(dmgS), "%d", dmg); else snprintf(dmgS, sizeof(dmgS), "%s", "(damage not seen: outcome hit, group unknown)");
         Log::Info("[olog] shot#%d -> hit %s%s %s%s%s (%d ticks)", s.id, g >= 0 ? "~" : "", g >= 0 ? GroupName(g) : "?", dmgS,
@@ -405,21 +485,24 @@ namespace OnlineLog {
         InterlockedIncrement(&g_reason[r]);
         if (s.resolverConfident) InterlockedIncrement(&g_resolverConfident);
         ++g_sum.misses; ++g_sum.reason[r];
+        s.reason = r; s.sumWin = g_sumWin;
         Log::Info("[olog] shot#%d -> miss (%s%s%s)%s%s | enemy yaw moved %.0f deg since the press | spread+inacc %.4f recoil idx %.1f", s.id, kReasonNames[r],
                   why[0] ? ": " : "", why, s.resolverConfident ? " confident" : "", s.centreHit ? "" : " centre line off the capsules",
                   std::isfinite(dyaw) ? dyaw : 0.f, s.spread + s.inacc, s.recoilIdx);
     }
 
     // ---- summary ----
-    inline void Summary(ULONGLONG now) {
+    // force: print what the window has now (map change), however long it ran.
+    inline void Summary(ULONGLONG now, bool force = false) {
         if (!g_sumMs) g_sumMs = now;
-        if (now - g_sumMs < kSummaryMs) return;
+        if (!force && now - g_sumMs < kSummaryMs) return;
+        ULONGLONG span = now - g_sumMs;
         g_sumMs = now;
         const Sum& x = g_sum;
-        if (x.shots == 0) return;
+        if (x.shots == 0) return;   // outcomes of older shots stay for the next window
         char buf[900];
         int o = snprintf(buf, sizeof(buf), "[olog] summary %llus: shots %d hits %d (head %d = %.0f%% of hits) misses %d nofire %d unknown %d | misses:",
-                         (unsigned long long)(kSummaryMs / 1000), x.shots, x.hits, x.head, x.hits ? 100.0 * x.head / x.hits : 0.0,
+                         (unsigned long long)((force ? span : kSummaryMs) / 1000), x.shots, x.hits, x.head, x.hits ? 100.0 * x.head / x.hits : 0.0,
                          x.misses, x.nofire, x.unknown);
         for (int i = 0; i < RCount && o > 0 && o < (int)sizeof(buf); ++i)
             if (x.reason[i]) o += snprintf(buf + o, sizeof(buf) - o, " %s %d", kReasonNames[i], x.reason[i]);
@@ -430,6 +513,7 @@ namespace OnlineLog {
         InterlockedIncrement(&g_summaries);
         Log::Info("%s", buf);
         g_sum = {};
+        ++g_sumWin;
     }
 
     // ---- camera under anti-aim ----
@@ -471,24 +555,57 @@ namespace OnlineLog {
         if (Movement::g_sClassic) return "classic";
         return g_cfg.strafe_mode == Movement::StrafeSubtick ? "subtick" : "directional";
     }
+    inline float Pct(float in, float out) { return in > 0.f ? 100.f * (out - in) / in : 0.f; }
     inline void HopFlush() {
         if (!g_hN) return;
         InterlockedIncrement(&g_hopLines);
-        Log::Info("[olog] bhop %d hops: no ground tick %d, 1 ground tick %d, 2+ %d | speed in -> out avg %.0f -> %.0f (%+.1f%%), worst %+.1f%% | strafer %s, sv_subtick_movement_view_angles %d",
-                  g_hN, g_hG0, g_hG1, g_hG2, g_hIn / g_hN, g_hOut / g_hN, g_hIn > 0.f ? 100.f * (g_hOut - g_hIn) / g_hIn : 0.f,
-                  g_hWorst, StrafeName(), Movement::SubtickViewAngles());
-        g_hN = g_hG0 = g_hG1 = g_hG2 = 0; g_hIn = g_hOut = g_hWorst = 0.f;
+        char clean[96], cap[112], rage[96];
+        if (g_hClean) snprintf(clean, sizeof(clean), "clean %d: in -> out avg %.0f -> %.0f (%+.1f%%), worst %+.1f%%",
+                               g_hClean, g_hIn / g_hClean, g_hOut / g_hClean, Pct(g_hIn, g_hOut), g_hWorst);
+        else snprintf(clean, sizeof(clean), "%s", "clean 0");
+        if (g_hCap) snprintf(cap, sizeof(cap), "capped by the game %d (cap ~%.0f): %.0f -> %.0f (%+.1f%%)",
+                             g_hCap, g_hCapRef / g_hCap, g_hCapIn / g_hCap, g_hCapOut / g_hCap, Pct(g_hCapIn, g_hCapOut));
+        else snprintf(cap, sizeof(cap), "%s", "capped by the game 0");
+        if (g_hRage) snprintf(rage, sizeof(rage), "rage stop / shot %d: %.0f -> %.0f (%+.1f%%), worst %+.1f%%",
+                              g_hRage, g_hRageIn / g_hRage, g_hRageOut / g_hRage, Pct(g_hRageIn, g_hRageOut), g_hRageWorst);
+        else snprintf(rage, sizeof(rage), "%s", "rage stop / shot 0");
+        Log::Info("[olog] bhop %d hops: no ground tick %d, 1 ground tick %d, 2+ %d | %s | %s | %s | strafer %s, sv_subtick_movement_view_angles %d, sv_enablebunnyhopping %d",
+                  g_hN, g_hG0, g_hG1, g_hG2, clean, cap, rage, StrafeName(), Movement::SubtickViewAngles(),
+                  GameState::detail::ReadBoolCvar(g_cvBhop));
+        HopClear();
+    }
+    // The movement max speed the takeoff cap is 1.1 x of, 0 unknown.
+    inline float MoveMaxSpeed(const TickContext& ctx) {
+        if (!g_maxspeedTried) {
+            g_maxspeedTried = true;
+            int32_t o = Schema::Offset("CPlayer_MovementServices", "m_flMaxspeed");
+            m_flMaxspeed = o > 0 && o < 0x10000 ? (uintptr_t)o : 0;
+        }
+        float v = 0.f;
+        if (m_flMaxspeed && Ragebot::m_pMovementServices) {
+            uintptr_t ms = Read<uintptr_t>(ctx.pawn + Ragebot::m_pMovementServices);
+            if (ms > 0x10000) v = Read<float>(ms + m_flMaxspeed);
+        }
+        if (!(v > 50.f && v < 1000.f)) {   // fall back to the weapon's GetMaxSpeed
+            float w = 0.f;
+            v = (ctx.weapon && Ragebot::MaxSpeed(ctx.weapon, w) && w > 50.f && w < 1000.f) ? w : 0.f;
+        }
+        return v;
     }
     inline void Hops(const TickContext& ctx) {
         if (!Movement::g_bhopOn || !ctx.alive) {
             HopFlush();
             g_hFalling = false; g_hGround = 0; g_hWasGround = true;
+            g_hRageTick = false; g_hSeq = -1;
             return;
         }
         bool ground = Movement::OnGround(ctx.pawn);
         Vector3 v = Read<Vector3>(ctx.pawn + Movement::m_vecAbsVelocity);
         float sp = sqrtf(v.x * v.x + v.y * v.y);
         if (!std::isfinite(sp)) return;
+        // this tick's ragebot movement (OnlineLog runs after the ragebot and the strafer)
+        if (Ragebot::g_stopNow || Ragebot::g_plan != Ragebot::PlanNone) g_hRageTick = true;
+        if (g_hSeq < 0) g_hSeq = Ragebot::g_shotSeq;
         if (!ground && v.z < 0.f) { g_hFalling = true; g_hFallSpeed = sp; g_hGround = 0; }
         if (ground) ++g_hGround;
         // takeoff: rising fast after a fall (a jump at the landing time has no ground tick at all)
@@ -497,24 +614,46 @@ namespace OnlineLog {
             if (g_hGround <= 16) {
                 ++g_hN;
                 if (g_hGround == 0) ++g_hG0; else if (g_hGround == 1) ++g_hG1; else ++g_hG2;
-                g_hIn += g_hFallSpeed; g_hOut += sp;
                 float pct = g_hFallSpeed > 1.f ? 100.f * (sp - g_hFallSpeed) / g_hFallSpeed : 0.f;
-                if (pct < g_hWorst) g_hWorst = pct;
+                bool rage = g_hRageTick || Ragebot::g_shotSeq != g_hSeq;
+                // the game's cap (sv_enablebunnyhopping 0 or unknown): out cut to 1.1 x max speed
+                float capRef = GameState::detail::ReadBoolCvar(g_cvBhop) == 1 ? 0.f : 1.1f * MoveMaxSpeed(ctx);
+                bool capped = !rage && capRef > 0.f && g_hFallSpeed > sp + 1.f && fabsf(sp - capRef) <= 0.015f * capRef;
+                if (rage) {
+                    ++g_hRage; g_hRageIn += g_hFallSpeed; g_hRageOut += sp;
+                    if (pct < g_hRageWorst) g_hRageWorst = pct;
+                    InterlockedIncrement(&g_hopsRage);
+                } else if (capped) {
+                    ++g_hCap; g_hCapIn += g_hFallSpeed; g_hCapOut += sp; g_hCapRef += capRef;
+                    InterlockedIncrement(&g_hopsCapped);
+                } else {
+                    ++g_hClean; g_hIn += g_hFallSpeed; g_hOut += sp;
+                    if (pct < g_hWorst) g_hWorst = pct;
+                }
                 if (g_hN >= kHopBatch) HopFlush();
             }
             g_hFalling = false; g_hGround = 0;
+            g_hRageTick = false; g_hSeq = Ragebot::g_shotSeq;
         }
         g_hWasGround = ground; g_hPrevVz = v.z;
     }
 
     // Once per tick (dedupes the tick's later calls), from HitFx::Tick.
     inline void Tick(const TickContext& ctx) {
-        if (!g_cfg.online_log) { g_lastSeq = Ragebot::g_shotSeq; g_lastTick = -1; return; }
+        if constexpr (!Log::kEnabled) { (void)ctx; return; }   // release: no log output, so no work
+        if (!g_cfg.online_log) { g_lastSeq = Ragebot::g_shotSeq; g_lastTick = -1; g_wasOff = true; return; }
+        if (g_wasOff) {
+            // back on: what was pending is stale (shots would resolve as false misses, the hit
+            // counter's rise while off would be credited to them); start over without printing
+            g_wasOff = false;
+            Reset();
+        }
         int tick = ctx.tick;
         if (tick < 0 || tick == g_lastTick) return;
-        // header on every entry into a map
+        // header on every entry into a map: the old map's pending summary / hop batch first
         int ep = GameState::MapEpoch();
         if (ep != g_epoch && GameState::IsInMap() && ctx.controller) {
+            if (g_epoch >= 0) { Summary(GetTickCount64(), true); HopFlush(); }
             g_epoch = ep;
             Reset();
             Header(ctx);
@@ -568,9 +707,14 @@ namespace OnlineLog {
         bool counter = hits >= 0 && hits < ShotLog::kHitsMax;
         int k = (counter && g_lastHits >= 0 && hits > g_lastHits) ? hits - g_lastHits : 0;
         if (hits >= 0) g_lastHits = hits;
-        if (!counter)
+        if (!counter) {
+            // fallback: a health drop credits the newest pending fired shot at THAT target
+            // (not the newest pending shot overall, which may be at another one)
+            OShot* best = nullptr;
             for (OShot& s : g_ring)
-                if (s.used && s.state == 0 && s.fired && s.slot && g_drop[s.slot]) { k = 1; break; }
+                if (s.used && s.state == 0 && s.fired && s.slot && g_drop[s.slot] && s.tick < tick && (!best || s.tick > best->tick)) best = &s;
+            if (best) { best->state = 1; best->credit = tick; best->resolve = 0; }
+        }
         for (int pass = 0; pass < 2 && k > 0; ++pass) {
             while (k > 0) {
                 OShot* best = nullptr;

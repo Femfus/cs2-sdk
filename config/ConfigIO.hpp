@@ -10,6 +10,9 @@
 #include <charconv>
 #include <cmath>
 #include <climits>
+#include <cctype>
+#include <utility>
+#include <type_traits>
 #include "../Config.hpp"
 #include "../debug/Log.hpp"
 #include "../features/Ragebot.hpp"   // Ragebot::IsKeyCode (the menu's key list)
@@ -44,7 +47,34 @@ namespace ConfigIO {
     X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
     X(rage_hitchance) X(rage_rcs) X(rage_autostop) X(rage_autowall) X(rage_mindmg) X(rage_slowwalk) \
     X(rage_seedhc) X(rage_seedwait)                                                             \
-    X(rage_backtrack) X(rage_bt_ms) X(online_log)                                                                                   X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
+    X(rage_backtrack) X(rage_bt_ms) X(online_log)                                               \
+    X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
+
+    // Guard: CFG_FIELDS lists every Config field. Config is an aggregate, so the largest number
+    // of initializers Config{ ... } accepts is its field count, with each array field taking one
+    // per element (brace elision). The macro's count, counted the same way, must match: a field
+    // added to Config but not to CFG_FIELDS stops the build here instead of silently not being
+    // saved (the tests' CfgDiff walks the same macro and could not notice).
+    namespace check {
+        struct AnyInit { template<class T> operator T() const; };   // converts to any field / element type
+        template<class T, size_t... I>
+        constexpr bool InitsWith(std::index_sequence<I...>) { return requires { T{ ((void)I, AnyInit{})... }; }; }
+        template<class T, size_t Lo, size_t Hi>
+        constexpr size_t MaxInits() {   // largest N in [Lo, Hi] with T{ N initializers } valid (valid N form a prefix)
+            if constexpr (Lo == Hi) return Lo;
+            else {
+                constexpr size_t Mid = (Lo + Hi + 1) / 2;
+                if constexpr (InitsWith<T>(std::make_index_sequence<Mid>{})) return MaxInits<T, Mid, Hi>();
+                else return MaxInits<T, Lo, Mid - 1>();
+            }
+        }
+        template<class F> constexpr size_t Inits() { if constexpr (std::is_array_v<F>) return std::extent_v<F>; else return 1; }
+#define CFG_COUNT(f) + check::Inits<decltype(Config::f)>()
+        constexpr size_t kListed = 0 CFG_FIELDS(CFG_COUNT);
+#undef CFG_COUNT
+        static_assert(MaxInits<Config, 0, 1024>() == kListed,
+                      "Config and CFG_FIELDS differ: add the new Config field to CFG_FIELDS (config/ConfigIO.hpp)");
+    }
 
     constexpr int kVersion = 1;
     constexpr size_t kMaxName = 32;
@@ -256,10 +286,23 @@ namespace ConfigIO {
         return dir;
     }
 
-    // Letters, digits, space, '-' and '_' only, 1..32 chars, not just spaces.
+    // Windows device names: "<dir>\\con.json" still opens the console (Load would block on
+    // console input in the render thread), "com1.json" a serial port. Case-insensitive, with
+    // or without trailing text after a dot (the name has no dots anyway).
+    inline bool DeviceName(const char* name) {
+        static const char* kDev[] = { "con", "prn", "aux", "nul" };
+        char low[8] = {};
+        size_t n = strlen(name);
+        if (n < 3 || n > 4) return false;
+        for (size_t i = 0; i < n; ++i) low[i] = (char)tolower((unsigned char)name[i]);
+        if (n == 3) { for (const char* d : kDev) if (!strcmp(low, d)) return true; return false; }
+        return (!strncmp(low, "com", 3) || !strncmp(low, "lpt", 3)) && low[3] >= '0' && low[3] <= '9';
+    }
+
+    // Letters, digits, space, '-' and '_' only, 1..32 chars, not just spaces, not a device name.
     inline bool ValidName(const char* name) {
         size_t n = strlen(name);
-        if (n == 0 || n > kMaxName) return false;
+        if (n == 0 || n > kMaxName || DeviceName(name)) return false;
         bool any = false;
         for (size_t i = 0; i < n; ++i) {
             char c = name[i];
@@ -271,7 +314,11 @@ namespace ConfigIO {
         return any && name[0] != ' ' && name[n - 1] != ' ';
     }
 
-    inline std::string PathFor(const char* name) { return Dir() + "\\" + name + ".json"; }
+    // Empty when the config folder is unknown (callers fail then: never a path at the drive root).
+    inline std::string PathFor(const char* name) {
+        std::string dir = Dir();
+        return dir.empty() ? std::string() : dir + "\\" + name + ".json";
+    }
 
     inline std::string Serialize(const Config& c) {
         std::string o = "{\n  \"version\": ";
@@ -375,13 +422,17 @@ namespace ConfigIO {
         return out;
     }
 
+    // Save / Load take g_cfgLock for their g_cfg copy; the *Locked variants are for a caller
+    // that already holds it (the menu draws under it; SRWLOCK is not reentrant).
+    //
     // Write to <name>.json.tmp, then replace, so a crash mid-save never leaves a half file.
-    inline bool Save(const char* name, std::string& err) {
-        if (!ValidName(name)) { err = "use letters, digits, space, - or _ (max 32)"; return false; }
-        if (Dir().empty())    { err = "APPDATA not set"; return false; }
+    inline bool SaveLocked(const char* name, std::string& err) {
+        if (!ValidName(name)) { err = "use letters, digits, space, - or _ (max 32; not con, nul, com1 ...)"; return false; }
+        std::string path = PathFor(name);
+        if (path.empty())     { err = "APPDATA not set"; return false; }
         Config c = g_cfg;
         Sanitize(c);                                     // the file holds what Load will give back
-        std::string path = PathFor(name), tmp = path + ".tmp", text = Serialize(c);
+        std::string tmp = path + ".tmp", text = Serialize(c);
         FILE* f = nullptr;
         if (fopen_s(&f, tmp.c_str(), "wb") || !f) { err = "cannot write " + tmp; return false; }
         bool wrote = fwrite(text.data(), 1, text.size(), f) == text.size();
@@ -395,14 +446,39 @@ namespace ConfigIO {
         return true;
     }
 
-    inline bool Load(const char* name, std::string& err) {
+    // Reads and parses without touching g_cfg (no lock needed); `out` is set on success.
+    inline bool ReadProfile(const char* name, Config& out, std::string& err) {
         if (!ValidName(name)) { err = "invalid name"; return false; }
+        std::string path = PathFor(name);
+        if (path.empty()) { err = "APPDATA not set"; return false; }
         bool ok = false;
-        std::string text = detail::ReadFile(PathFor(name), ok);
-        if (!ok) { err = "cannot read " + PathFor(name); return false; }
+        std::string text = detail::ReadFile(path, ok);
+        if (!ok) { err = "cannot read " + path; return false; }
+        if (!Deserialize(text, out, err)) { Log::Warn("[config] \"%s\": %s", name, err.c_str()); return false; }
+        return true;
+    }
+
+    inline bool LoadLocked(const char* name, std::string& err) {
         Config tmp;
-        if (!Deserialize(text, tmp, err)) { Log::Warn("[config] \"%s\": %s", name, err.c_str()); return false; }
+        if (!ReadProfile(name, tmp, err)) return false;
         g_cfg = tmp;
+        Log::Ok("[config] loaded \"%s\"", name);
+        return true;
+    }
+
+    inline bool Save(const char* name, std::string& err) {
+        AcquireSRWLockExclusive(&g_cfgLock);
+        bool ok = SaveLocked(name, err);
+        ReleaseSRWLockExclusive(&g_cfgLock);
+        return ok;
+    }
+
+    inline bool Load(const char* name, std::string& err) {
+        Config tmp;
+        if (!ReadProfile(name, tmp, err)) return false;   // file I/O outside the lock
+        AcquireSRWLockExclusive(&g_cfgLock);
+        g_cfg = tmp;
+        ReleaseSRWLockExclusive(&g_cfgLock);
         Log::Ok("[config] loaded \"%s\"", name);
         return true;
     }
@@ -410,14 +486,17 @@ namespace ConfigIO {
     // Profile "autoload" is applied at injection if it exists, so settings survive
     // re-injecting (save your setup under that name in the Misc tab).
     inline void AutoLoad() {
-        if (GetFileAttributesA(PathFor("autoload").c_str()) == INVALID_FILE_ATTRIBUTES) return;
+        std::string path = PathFor("autoload");
+        if (path.empty() || GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
         std::string err;
         if (!Load("autoload", err)) Log::Warn("[config] autoload failed: %s", err.c_str());
     }
 
     inline bool Remove(const char* name, std::string& err) {
         if (!ValidName(name)) { err = "invalid name"; return false; }
-        if (!DeleteFileA(PathFor(name).c_str())) { err = "cannot delete"; return false; }
+        std::string path = PathFor(name);
+        if (path.empty()) { err = "APPDATA not set"; return false; }
+        if (!DeleteFileA(path.c_str())) { err = "cannot delete"; return false; }
         Log::Info("[config] deleted \"%s\"", name);
         return true;
     }

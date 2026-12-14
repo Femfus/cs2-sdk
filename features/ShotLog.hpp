@@ -17,8 +17,9 @@
 
 // Shot log: every ragebot attack press, resolved to hit / miss, with a best-effort miss
 // reason. Used by the in-game tests (tests/), reusable for hit markers / "body aim after
-// N misses" later. Off (no cost) unless g_enabled; game thread only (Tick from
-// hkCreateMove, after the ragebot).
+// N misses" later. Off (no cost) unless g_enabled; game thread only (Tick runs from the
+// test harness's per-tick hook, tests/Tests.hpp, after the ragebot; the online log,
+// features/OnlineLog.hpp, uses its helpers but not its Tick).
 //
 // Signals (all read from the local client, no game-event listener yet):
 //   - press:  Ragebot::g_shotSeq / g_shot (filled when the ragebot decides to press).
@@ -293,6 +294,7 @@ namespace ShotLog {
     inline Vector3   g_pos[65] = {};
 
     inline int       g_jumpTick[65] = {};
+    inline bool      g_fullLogged = false;   // the "log full" line was printed (presses past kMax are not kept)
 
     inline void Reset() {
         g_count = 0; g_hitsBySignal[0] = g_hitsBySignal[1] = 0;
@@ -300,6 +302,7 @@ namespace ShotLog {
         memset(g_jumpTick, 0, sizeof(g_jumpTick));
         g_lastTick = -1; g_lastSeq = Ragebot::g_shotSeq; g_lastHits = -1; g_lastWeapon = 0;
         memset(g_hp, 0, sizeof(g_hp)); memset(g_hpPawn, 0, sizeof(g_hpPawn));
+        g_hitsSatLogged = false; g_fullLogged = false;
     }
 
     // A miss past occlusion / moved / centre-line recoil: JudgeAccuracy decides. Spread and
@@ -320,7 +323,7 @@ namespace ShotLog {
     inline void ResolveMiss(Shot& s, uintptr_t client_base) {
         s.state = Miss;
         uintptr_t pawn = s.in.pawn;
-        bool same = pawn && EntityCache::g_slotPawn[s.in.slot].load(std::memory_order_relaxed) == pawn && IsAlive(pawn);
+        bool same = pawn && s.in.slot >= 1 && s.in.slot <= 64 && EntityCache::g_slotPawn[s.in.slot].load(std::memory_order_relaxed) == pawn && IsAlive(pawn);
         float yawNow = same ? Read<Vector3>(pawn + EO::m_angEyeAngles).y : s.tYaw;
         float dyaw = fabsf(Aimbot::AngleDiff(yawNow, s.tYaw));
         (void)client_base;
@@ -490,6 +493,9 @@ namespace ShotLog {
                     s.havePred = true;
                 }
                 if (s.btAge) Skeleton::g_capsOverride = {};
+            } else if (!g_fullLogged) {
+                g_fullLogged = true;
+                Log::Warn("[shotlog] %d shots logged: later presses are not kept until the next Reset", kMax);
             }
         }
 

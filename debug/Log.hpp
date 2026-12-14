@@ -14,9 +14,18 @@
 
 namespace Log {
 
+    // False in SDK_RELEASE builds: every Log call is an empty function, so callers that only
+    // gather data for the log (features/OnlineLog.hpp) can skip their work.
+    constexpr bool kEnabled = SDK_DEBUG_CONSOLE != 0;
+
 #if SDK_DEBUG_CONSOLE
     inline FILE* g_out  = nullptr;
     inline FILE* g_file = nullptr;          // %APPDATA%\MollySDK\log.txt, fresh each injection
+    // Size cap: past kFileMax bytes log.txt is renamed to log.txt.old (replacing the previous
+    // one) and a fresh log.txt is started, so a long session keeps at most ~2 x kFileMax on disk.
+    constexpr long long kFileMax = 32ll << 20;
+    inline char      g_path[MAX_PATH] = {};
+    inline long long g_fileBytes = 0;       // written to the current log.txt (writer thread only)
 
     // Non-blocking (ROADMAP O11): callers only format the line and append it to a queue.
     // A writer thread does the console and file I/O, which measured 1-6 ms per burst on
@@ -36,9 +45,27 @@ namespace Log {
         if (!n || n >= MAX_PATH - 32) return;
         strcat_s(dir, "\\MollySDK");
         CreateDirectoryA(dir, nullptr);
-        char path[MAX_PATH];
-        sprintf_s(path, "%s\\log.txt", dir);
-        g_file = _fsopen(path, "w", _SH_DENYWR);   // others may read it live (tail the log during a test)
+        sprintf_s(g_path, "%s\\log.txt", dir);
+        g_file = _fsopen(g_path, "w", _SH_DENYWR);   // others may read it live (tail the log during a test)
+        g_fileBytes = 0;
+    }
+
+    // Writer thread: log.txt -> log.txt.old, then a fresh log.txt. If the rename fails (a
+    // reader holds the file without delete sharing), log.txt is truncated instead; if even
+    // that fails, file output stops (the console keeps going).
+    inline void Rotate() {
+        if (!g_file || !g_path[0]) return;
+        fclose(g_file); g_file = nullptr;
+        char old[MAX_PATH];
+        sprintf_s(old, "%s.old", g_path);
+        bool moved = MoveFileExA(g_path, old, MOVEFILE_REPLACE_EXISTING) != 0;
+        g_file = _fsopen(g_path, "w", _SH_DENYWR);
+        g_fileBytes = 0;
+        if (g_file)
+            g_fileBytes += fprintf(g_file, "-------- log.txt passed %lld MB: %s\n", kFileMax >> 20,
+                                   moved ? "the earlier part is in log.txt.old" : "could not keep the earlier part (log.txt.old busy), truncated");
+        else if (g_out)
+            fprintf(g_out, "log.txt passed %lld MB and could not be reopened: file output off\n", kFileMax >> 20);
     }
 
     inline void Emit(const Line& l) {
@@ -50,7 +77,9 @@ namespace Log {
                 if (*c == '\x1b') { while (*c && *c != 'm') ++c; if (!*c) break; continue; }
                 plain += *c;
             }
-            fprintf(g_file, "%s %-5s %s\n", l.time, l.tag, plain.c_str());
+            int n = fprintf(g_file, "%s %-5s %s\n", l.time, l.tag, plain.c_str());
+            if (n > 0) g_fileBytes += n;
+            if (g_fileBytes > kFileMax) Rotate();
         }
     }
 
