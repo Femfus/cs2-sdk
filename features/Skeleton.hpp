@@ -307,16 +307,15 @@ namespace Skeleton {
         char line[512]; int len = 0;
         for (int k = 0; k < Count; ++k) {
             int i = FindBone(model, names, numBones, kNames[k]);
-            if (i < 0) {
+            if (i < 0) {   // not drawn: a fallback index points at an unrelated bone on a non-standard model
                 ++missing;
-                i = kFallback[k] < numBones ? kFallback[k] : -1;
-                Log::Warn("[skeleton]   bone \"%s\" not in model %p: using index %d", kNames[k], (void*)model, i);
+                Log::Warn("[skeleton]   bone \"%s\" not in model %p: skipped", kNames[k], (void*)model);
             }
             m.idx[k] = (int16_t)i;
             if (i > m.maxIdx) m.maxIdx = i;
             if (len < (int)sizeof(line) - 32) len += snprintf(line + len, sizeof(line) - len, " %s=%d", kNames[k], i);
         }
-        if (m.idx[Head] < 0) m.byName = false;
+        if (m.idx[Head] < 0) m.byName = false;   // no head_0: not a model we can read, the fallback indices
 
         char parent[64] = "?";
         int16_t p = -1;
@@ -436,7 +435,8 @@ namespace Skeleton {
             int i = v.idx[k];
             if (i < 0 || i >= n) continue;
             out.pos[k] = { t[i].px, t[i].py, t[i].pz };
-            out.ok[k]  = !out.pos[k].IsZero() && std::isfinite(out.pos[k].x);
+            out.ok[k]  = !out.pos[k].IsZero() && std::isfinite(out.pos[k].x) &&
+                         std::isfinite(out.pos[k].y) && std::isfinite(out.pos[k].z);
             out.valid += out.ok[k];
         }
         return out.valid > 0;
@@ -452,7 +452,7 @@ namespace Skeleton {
         Transform t;
         if (!SafeCopy(&t, arr + sizeof(Transform) * i, sizeof(t))) return false;
         out = { t.px, t.py, t.pz };
-        return !out.IsZero() && std::isfinite(out.x);
+        return !out.IsZero() && std::isfinite(out.x) && std::isfinite(out.y) && std::isfinite(out.z);
     }
 
     // ---- hitboxes ----

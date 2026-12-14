@@ -72,9 +72,16 @@ namespace ClanTag {
     inline std::string g_current;      // last frame produced (shown in the menu preview)
     inline bool        g_warned = false;
 
-    // Call once per frame (Present). Advances the animation at the configured speed
-    // and sends a tag only when the frame actually changes.
+    // Called once per frame (Present); does its work at most every kTickMs (the fastest
+    // animation is 10 steps/s). Advances the animation at the configured speed and sends a
+    // tag only when the frame actually changes.
+    constexpr ULONGLONG kTickMs = 25;
     inline void Tick() {
+        static ULONGLONG s_ran = 0;
+        ULONGLONG now = GetTickCount64();
+        if (now - s_ran < kTickMs) return;
+        s_ran = now;
+
         static unsigned  s_step = 0;
         static ULONGLONG s_last = 0;
         static std::string s_sent;
@@ -89,7 +96,6 @@ namespace ClanTag {
         s_wasOn = true;
 
         float speed = g_cfg.clantag_speed < 0.1f ? 0.1f : g_cfg.clantag_speed; // steps per second
-        ULONGLONG now = GetTickCount64();
         if (now - s_last >= (ULONGLONG)(1000.f / speed)) {
             s_last = now;
             ++s_step;
