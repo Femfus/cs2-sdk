@@ -14,6 +14,12 @@
 # Eject / reinject survival: run it twice with --reinject (python tests/run.py --reinject
 # scripts/skins.txt), then --eject: the game must keep running (tests/README.md "Feature scripts").
 # The log's "[skins] signatures resolved N/M" line is the signature count.
+# Per-wrapper fault metrics (skins_fault_<site>[_code|_addr|_obj], site regen build flag setmodel
+# subclass mask attr) and skins_build_ok / skins_builds / skins_type_skips / skins_glove_reapply /
+# skins_glove_world exist in tests/ScriptSkins.hpp; once they are registered in tests/ScriptParse.hpp
+# add: load "expect skins_build_ok == 1"; guns + knife "expect skins_builds > 0",
+# "expect skins_type_skips == 0"; gloves "wait 1" then "expect skins_glove_reapply == 0" (the game
+# took the request) and "expect skins_glove_world == 1".
 # Run: python tests/run.py scripts/skins.txt [ak=282 usp=504 kkit=38 gkit=10037]
 param ak 282
 param usp 504
@@ -27,8 +33,8 @@ setup
 case load feature resolved, signatures unique, no faults
 wait 0.5
 expect skins_ready == 1
-expect skins_sigs >= 7             # FrameStageNotify, RegenerateWeaponSkin, SetModel, UpdateSubClass, SetMeshGroupMask, 2x SetOrAddAttributeValueByName, GetEconItemSystem
-expect skins_sigs_total == 8
+expect skins_sigs >= 9             # FrameStageNotify, RegenerateWeaponSkin, SetModel, UpdateSubClass, SetMeshGroupMask, 2x SetOrAddAttributeValueByName, weapon skin refresh, glove manager, GetEconItemSystem
+expect skins_sigs_total == 10
 expect skins_knife_ok == 1
 expect skins_gloves_ok == 1
 expect skins_runs > 0

@@ -35,14 +35,33 @@
 //     instead of the item's own), m_bInitialized, the C_EconEntity fallback fields
 //     (paint kit / wear / seed, StatTrak -1), m_bAttributesInitialized and a zero original
 //     owner. Then the scene node's mesh group mask (1 modern / 2 legacy model, from the paint
-//     kit) and RegenerateWeaponSkin on the weapon and on its HUD (first person) copy, found
-//     among the children of the pawn's m_hHudModelArms scene node.
+//     kit) on the weapon and its HUD (first person) copy, and the paint is rebuilt the way the
+//     game's own "regenerate all weapon skins" does it (WEAPONSKINREFRESH_PATTERN):
+//     RegenerateWeaponSkin(weapon + CCompositeMaterialOwner base, true) drops the weapon's
+//     composite materials, then BuildWeaponComposite(weapon, &m_Item, false, flag, nullptr)
+//     builds the new ones from the item view. Only on the first and last frame of a re-apply
+//     window (a knife's new model may still be loading on the first one: the builder skips an
+//     entity without a model). The HUD copy (C_CS2HudModelWeapon) is NOT an econ entity and is
+//     never regenerated or built: the game copies the weapon's composite materials onto it in
+//     its HUD model update (client+0x10D7622: compare, then CCompositeMaterialOwner copy).
 //   * knife: item definition index, SetModel (world + HUD copy), m_nSubclassID (the game's
 //     MurmurHash2 of the decimal def index, seed 0x31415926) + UpdateSubClass, then as a gun.
 //   * gloves: C_CSPlayerPawn::m_EconGloves: definition index, quality, attributes, ID high,
-//     initialized, then m_bNeedToReApplyGloves on the pawn.
+//     initialized, then m_bNeedToReApplyGloves on the pawn, once per re-apply window. The
+//     pawn's client think then rebuilds its C_WorldModelGloves (only with a paint kit > 0: the
+//     game builds "gloves/paints/<kit>.vcompmat" and shows the default gloves when the kit is
+//     "default"), and C_CS2HudModelArms bonemerges a first-person copy of that entity once its
+//     composite material is built. No kit: the gloves are left alone.
 // Each is re-applied for a few frames after anything changed (setting, new weapon entity,
 // the game resetting the item on a network update), not every frame.
+//
+// Object types: every game call checks the object's MSVC RTTI (client.dll's own type info)
+// first: RegenerateWeaponSkin / BuildWeaponComposite only on a C_EconEntity whose
+// CCompositeMaterialOwner base sits where the game's code says (0x610), SetModel /
+// UpdateSubClass only on a C_BaseModelEntity, SetMeshGroupMask only on a CSkeletonInstance
+// scene node. A refused call counts in g_typeSkips (skins_type_skips), never in the faults.
+// Every wrapper has its own fault record (FaultRec: count, first exception code, first faulting
+// address as a client.dll offset, which object), logged once and exposed as metrics.
 //
 // Fail closed (one log line each, never a crash):
 //   * every schema field below is looked up by class / name (interfaces/Schema.hpp); a
@@ -62,7 +81,13 @@
 //   kStage == 7, the econ schema paint-kit map at +0x2A0 (node 32 bytes, key +16, value +24),
 //   CPaintKit +0x00 id / +0x08 name / +0xAE "uses legacy model", quality 3 for gloves.
 // Verified offline in build 2000951 client.dll (not at runtime): the setter's in-place path writes
-//   m_flValue at +0x34, and the attribute names "set item texture prefab / seed / wear" exist.
+//   m_flValue at +0x34, and the attribute names "set item texture prefab / seed / wear" exist;
+//   RegenerateWeaponSkin (client+0x14E90E0) works on CCompositeMaterialOwner (this+0x4A0 / +0x4B8
+//   material lists, every game caller passes entity+0x610); C_CSWeaponBase, C_EconWearable,
+//   C_CS2HudModelWeapon / Arms and C_WorldModelGloves all have that base at +0x610 (RTTI);
+//   C_CS2HudModelWeapon derives C_BaseModelEntity but not C_EconEntity; SetMeshGroupMask
+//   (client+0xABDBF0) writes CSkeletonInstance::m_modelState(+0x140).m_MeshGroupMask(+0x208);
+//   UpdateSubClass is called by the game right after it writes m_nSubclassID, like here.
 //
 // Out of scope (v1): agents / player models, custom colours, StatTrak, name tags, stickers,
 // kill-feed / HUD weapon icons (they may keep the original item's icon).
@@ -80,8 +105,26 @@ namespace Skins {
     // ---- counters (tests/ScriptSkins.hpp, debug log) ----
     inline std::atomic<long> g_runs{ 0 }, g_applies{ 0 }, g_knifeApplies{ 0 }, g_gloveApplies{ 0 }, g_faults{ 0 }, g_skippedUnsafe{ 0 };
     inline std::atomic<long> g_attrFails{ 0 };   // attribute sets whose read-back did not match
+    inline std::atomic<long> g_builds{ 0 };      // paint rebuilds (regenerate + build) that ran without a fault
+    inline std::atomic<long> g_typeSkips{ 0 };   // game calls refused because the object's RTTI type is wrong
     inline std::atomic<int>  g_sigOk{ 0 }, g_sigTotal{ 0 }, g_kitCount{ 0 };
     inline std::atomic<bool> g_ready{ false }, g_knifeOk{ false }, g_glovesOk{ false }, g_maskOk{ false }, g_econOk{ false };
+    inline std::atomic<bool> g_buildOk{ false };  // WEAPONSKINREFRESH_PATTERN resolved and agreed with RegenerateWeaponSkin
+
+    // ---- per-wrapper fault records (tests/ScriptSkins.hpp: skins_fault_<site>[_code|_addr|_obj]) ----
+    enum FaultSite { F_Regen, F_Build, F_Flag, F_SetModel, F_Subclass, F_Mask, F_Attr, F_Count };
+    enum FaultObj { O_None = 0, O_Weapon = 1, O_Hud = 2, O_Gloves = 3 };   // which object the faulting call got
+    inline const char* const kFaultSite[F_Count] = { "regen", "build", "flag", "setmodel", "subclass", "mask", "attr" };
+    inline const char* const kFaultObj[4] = { "none", "world weapon", "HUD copy", "glove item" };
+    struct FaultRec {
+        std::atomic<long> count{ 0 };
+        std::atomic<uint32_t> code{ 0 };            // first exception code
+        std::atomic<long long> addr{ -1 };          // first faulting address as a client.dll offset (-1: outside client.dll)
+        std::atomic<unsigned long long> absAddr{ 0 };
+        std::atomic<int> obj{ O_None };             // FaultObj of the first fault
+        std::atomic<bool> logged{ false };
+    };
+    inline FaultRec g_fault[F_Count];
 
     namespace detail {
         // ---- schema offsets ----
@@ -125,7 +168,9 @@ namespace Skins {
 
         // ---- game functions ----
         using tFrameStage = void(__fastcall*)(void* self, int stage);
-        using tRegen      = void(__fastcall*)(void* weapon, bool force);
+        using tRegen      = void(__fastcall*)(void* compositeOwner, bool force);   // this = entity + o_compOwner
+        using tBuild      = void(__fastcall*)(void* weapon, void* itemView, bool, bool, void*);
+        using tItemFlag   = bool(__fastcall*)(void* itemView);
         using tSetModel   = void(__fastcall*)(void* entity, const char* model);
         using tSubclass   = void(__fastcall*)(void* entity);
         using tMeshMask   = void(__fastcall*)(void* sceneNode, uint64_t mask);
@@ -133,6 +178,10 @@ namespace Skins {
 
         inline tFrameStage oFrameStage = nullptr;
         inline tRegen      fRegen = nullptr;
+        inline tBuild      fBuild = nullptr;     // weapon composite (paint) builder
+        inline tItemFlag   fItemFlag = nullptr;  // the bool the game passes as the builder's 4th argument
+        inline uintptr_t   o_compOwner = 0;      // CCompositeMaterialOwner base in the entity (0x610), from the game's code
+        inline uintptr_t   o_gloveMgr = 0;       // pawn offset of the glove manager (world gloves handle at +0), diagnostic
         inline tSetModel   fSetModel = nullptr;
         inline tSubclass   fSubclass = nullptr;
         inline tMeshMask   fMeshMask = nullptr;
@@ -159,36 +208,143 @@ namespace Skins {
         inline uintptr_t g_lastPawn = 0;
         inline int  g_gloveFrames = 0, g_gloveDef = 0, g_gloveKit = -1, g_gloveSeed = 0;
         inline float g_gloveWear = -1.f;
+        inline bool g_gloveNoKitLogged = false;
         inline char g_modelPath[160] = {};
         inline char g_lastText[sizeof(Config::skin_weapons)] = {};
         inline SkinTable::Table g_table{};
 
+        // ---- RTTI (client.dll's MSVC type info, read with the guarded Read) ----
+        inline bool RttiNameIs(uintptr_t td, const char* name) {
+            for (int i = 0; i < 96; ++i) {
+                char c = Read<char>(td + 0x10 + i);
+                if (c != name[i]) return false;
+                if (!c) return true;
+            }
+            return false;
+        }
+        // Offset of base class `name` (a decorated type name, ".?AVC_EconEntity@@") inside the
+        // complete object `obj`, or -1: not a client.dll class with RTTI, or not derived from it.
+        inline intptr_t RttiBase(uintptr_t obj, const char* name) {
+            if (obj < 0x10000) return -1;
+            uintptr_t vt = Read<uintptr_t>(obj);
+            if (!InClient(vt)) return -1;
+            uintptr_t col = Read<uintptr_t>(vt - 8);
+            if (!InClient(col) || Read<uint32_t>(col) != 1 || Read<uint32_t>(col + 4) != 0) return -1;   // x64 locator, complete object
+            uintptr_t base = col - Read<uint32_t>(col + 0x14);
+            if (base != g_client) return -1;
+            uintptr_t chd = base + Read<uint32_t>(col + 0x10);
+            uint32_t n = Read<uint32_t>(chd + 8);
+            uintptr_t arr = base + Read<uint32_t>(chd + 0xC);
+            if (!InClient(chd) || !InClient(arr) || n == 0 || n > 64) return -1;
+            for (uint32_t i = 0; i < n; ++i) {
+                uintptr_t bcd = base + Read<uint32_t>(arr + 4 * (uintptr_t)i);
+                if (!InClient(bcd)) return -1;
+                uintptr_t td = base + Read<uint32_t>(bcd);
+                if (InClient(td) && RttiNameIs(td, name)) return (intptr_t)Read<int32_t>(bcd + 8);
+            }
+            return -1;
+        }
+        inline bool IsA(uintptr_t obj, const char* name) { return RttiBase(obj, name) >= 0; }
+        constexpr const char* kEconEntity = ".?AVC_EconEntity@@";
+        constexpr const char* kModelEntity = ".?AVC_BaseModelEntity@@";
+        constexpr const char* kSkeleton = ".?AVCSkeletonInstance@@";
+        constexpr const char* kCompOwner = ".?AVCCompositeMaterialOwner@@";
+        constexpr const char* kWorldGloves = ".?AVC_WorldModelGloves@@";
+        constexpr const char* kItemView = ".?AVC_EconItemView@@";
+        inline bool TypeSkip() { g_typeSkips.fetch_add(1); return false; }
+
         // ---- SEH-guarded leaves (no C++ objects in these frames) ----
-        inline bool SafeRegen(uintptr_t ent) {
-            if (!fRegen || !ent) return false;
-            __try { fRegen(reinterpret_cast<void*>(ent), true); return true; }
-            __except (EXCEPTION_EXECUTE_HANDLER) { g_faults.fetch_add(1); return false; }
+        // The filter records the first exception of each wrapper (code, address, object), then
+        // the handler runs; NoteFault logs that first one once (outside the __try frame).
+        inline int FaultFilter(EXCEPTION_POINTERS* ep, int site, int obj) {
+            FaultRec& f = g_fault[site];
+            g_faults.fetch_add(1);
+            if (f.count.fetch_add(1) == 0) {
+                uintptr_t a = ep && ep->ExceptionRecord ? reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress) : 0;
+                f.code = ep && ep->ExceptionRecord ? (uint32_t)ep->ExceptionRecord->ExceptionCode : 0;
+                f.absAddr = (unsigned long long)a;
+                f.addr = InClient(a) ? (long long)(a - g_client) : -1;
+                f.obj = obj;
+            }
+            return EXCEPTION_EXECUTE_HANDLER;
         }
-        inline bool SafeSetModel(uintptr_t ent, const char* model) {
-            if (!fSetModel || !ent) return false;
-            __try { fSetModel(reinterpret_cast<void*>(ent), model); return true; }
-            __except (EXCEPTION_EXECUTE_HANDLER) { g_faults.fetch_add(1); return false; }
-        }
-        inline bool SafeSubclass(uintptr_t ent) {
-            if (!fSubclass || !ent) return false;
-            __try { fSubclass(reinterpret_cast<void*>(ent)); return true; }
-            __except (EXCEPTION_EXECUTE_HANDLER) { g_faults.fetch_add(1); return false; }
-        }
-        inline bool SafeMeshMask(uintptr_t node, uint64_t mask) {
-            if (!fMeshMask || node < 0x10000) return false;
-            __try { fMeshMask(reinterpret_cast<void*>(node), mask); return true; }
-            __except (EXCEPTION_EXECUTE_HANDLER) { g_faults.fetch_add(1); return false; }
+        inline void NoteFault(int site) {
+            FaultRec& f = g_fault[site];
+            if (f.count.load() == 0 || f.logged.exchange(true)) return;
+            int obj = f.obj.load();
+            Log::Warn("[skins] %s faulted: exception 0x%08X at %s0x%llX on the %s (further faults only counted)",
+                      kFaultSite[site], f.code.load(), f.addr.load() >= 0 ? "client+" : "",
+                      f.addr.load() >= 0 ? (unsigned long long)f.addr.load() : f.absAddr.load(),
+                      kFaultObj[obj >= 0 && obj < 4 ? obj : 0]);
         }
 
-        inline bool SafeSetAttr(uintptr_t item, const char* name, float value) {
-            if (!fSetAttr || item < 0x10000) return false;
+        inline bool CallRegen(uintptr_t owner, int obj) {
+            __try { fRegen(reinterpret_cast<void*>(owner), true); return true; }
+            __except (FaultFilter(GetExceptionInformation(), F_Regen, obj)) { return false; }
+        }
+        inline bool CallItemFlag(uintptr_t item, int obj, bool& out) {
+            __try { out = fItemFlag(reinterpret_cast<void*>(item)); return true; }
+            __except (FaultFilter(GetExceptionInformation(), F_Flag, obj)) { return false; }
+        }
+        inline bool CallBuild(uintptr_t ent, uintptr_t item, bool flag, int obj) {
+            __try { fBuild(reinterpret_cast<void*>(ent), reinterpret_cast<void*>(item), false, flag, nullptr); return true; }
+            __except (FaultFilter(GetExceptionInformation(), F_Build, obj)) { return false; }
+        }
+        inline bool CallSetModel(uintptr_t ent, const char* model, int obj) {
+            __try { fSetModel(reinterpret_cast<void*>(ent), model); return true; }
+            __except (FaultFilter(GetExceptionInformation(), F_SetModel, obj)) { return false; }
+        }
+        inline bool CallSubclass(uintptr_t ent, int obj) {
+            __try { fSubclass(reinterpret_cast<void*>(ent)); return true; }
+            __except (FaultFilter(GetExceptionInformation(), F_Subclass, obj)) { return false; }
+        }
+        inline bool CallMeshMask(uintptr_t node, uint64_t mask, int obj) {
+            __try { fMeshMask(reinterpret_cast<void*>(node), mask); return true; }
+            __except (FaultFilter(GetExceptionInformation(), F_Mask, obj)) { return false; }
+        }
+        inline bool CallSetAttr(uintptr_t item, const char* name, float value, int obj) {
             __try { fSetAttr(reinterpret_cast<void*>(item), name, value); return true; }
-            __except (EXCEPTION_EXECUTE_HANDLER) { g_faults.fetch_add(1); return false; }
+            __except (FaultFilter(GetExceptionInformation(), F_Attr, obj)) { return false; }
+        }
+
+        // ---- typed wrappers: check the object first, call, log the first fault ----
+        // Drop the econ entity's composite materials and build them again from `item` (the
+        // game's sequence, WEAPONSKINREFRESH_PATTERN). Only on a C_EconEntity whose
+        // CCompositeMaterialOwner base is where the game's code puts it.
+        inline bool SafeRebuildPaint(uintptr_t ent, uintptr_t item, int obj) {
+            if (!g_buildOk.load() || !fRegen || !fBuild || !fItemFlag || ent < 0x10000) return false;
+            if (!IsA(ent, kEconEntity) || RttiBase(ent, kCompOwner) != (intptr_t)o_compOwner || RttiBase(item, kItemView) != 0)
+                return TypeSkip();
+            if (!CallRegen(ent + o_compOwner, obj)) { NoteFault(F_Regen); return false; }
+            bool flag = false;
+            if (!CallItemFlag(item, obj, flag)) { NoteFault(F_Flag); return false; }
+            if (!CallBuild(ent, item, flag, obj)) { NoteFault(F_Build); return false; }
+            g_builds.fetch_add(1);
+            return true;
+        }
+        inline bool SafeSetModel(uintptr_t ent, const char* model, int obj) {
+            if (!fSetModel || ent < 0x10000) return false;
+            if (!IsA(ent, kModelEntity)) return TypeSkip();
+            if (!CallSetModel(ent, model, obj)) { NoteFault(F_SetModel); return false; }
+            return true;
+        }
+        inline bool SafeSubclass(uintptr_t ent, int obj) {
+            if (!fSubclass || ent < 0x10000) return false;
+            if (!IsA(ent, kModelEntity)) return TypeSkip();
+            if (!CallSubclass(ent, obj)) { NoteFault(F_Subclass); return false; }
+            return true;
+        }
+        inline bool SafeMeshMask(uintptr_t node, uint64_t mask, int obj) {
+            if (!fMeshMask || node < 0x10000) return false;
+            if (RttiBase(node, kSkeleton) != 0) return TypeSkip();   // the function writes CSkeletonInstance::m_modelState
+            if (!CallMeshMask(node, mask, obj)) { NoteFault(F_Mask); return false; }
+            return true;
+        }
+        inline bool SafeSetAttr(uintptr_t item, const char* name, float value, int obj) {
+            if (!fSetAttr || item < 0x10000) return false;
+            if (RttiBase(item, kItemView) != 0) return TypeSkip();
+            if (!CallSetAttr(item, name, value, obj)) { NoteFault(F_Attr); return false; }
+            return true;
         }
         // Value of attribute `def` on an item view, or false.
         inline bool ReadAttr(uintptr_t item, uint16_t def, float& out) {
@@ -226,15 +382,15 @@ namespace Skins {
 
         // Paint kit / seed / wear on an item view through the game's setter, then read back.
         // kit <= 0: an existing paint kit attribute is set to 0 (vanilla), none is added.
-        inline void SetPaintAttrs(uintptr_t item, int kit, float wear, int seed) {
+        inline void SetPaintAttrs(uintptr_t item, int kit, float wear, int seed, int obj) {
             float cur = 0.f;
             if (kit <= 0) {
-                if (ReadAttr(item, kAttrPaint, cur) && cur != 0.f) SafeSetAttr(item, "set item texture prefab", 0.f);
+                if (ReadAttr(item, kAttrPaint, cur) && cur != 0.f) SafeSetAttr(item, "set item texture prefab", 0.f, obj);
                 return;
             }
-            bool ok = SafeSetAttr(item, "set item texture prefab", (float)kit) &&
-                      SafeSetAttr(item, "set item texture seed", (float)seed) &&
-                      SafeSetAttr(item, "set item texture wear", wear);
+            bool ok = SafeSetAttr(item, "set item texture prefab", (float)kit, obj) &&
+                      SafeSetAttr(item, "set item texture seed", (float)seed, obj) &&
+                      SafeSetAttr(item, "set item texture wear", wear, obj);
             float got = -1.f;
             if (!ok || !ReadAttr(item, kAttrPaint, got) || got != (float)kit) {
                 g_faults.fetch_add(1);   // skins_faults covers it (tests/scripts/skins.txt)
@@ -336,16 +492,18 @@ namespace Skins {
             return 0;
         }
 
-        inline void MeshMask(uintptr_t ent, int kit) {
+        inline void MeshMask(uintptr_t ent, int kit, int obj) {
             if (!g_maskOk.load() || !g_econOk.load() || kit <= 0) return;
             const Kit* k = FindKit(kit);
             if (!k) return;
-            SafeMeshMask(Read<uintptr_t>(ent + EO::m_pGameSceneNode), k->legacy ? 2 : 1);
+            SafeMeshMask(Read<uintptr_t>(ent + EO::m_pGameSceneNode), k->legacy ? 2 : 1, obj);
         }
 
-        // Everything a gun / knife needs: attributes, item fields, fallback fields, regenerate.
-        inline void ApplyPaint(uintptr_t pawn, uintptr_t weapon, uintptr_t item, int kit, float wear, int seed) {
-            SetPaintAttrs(item, kit, wear, seed);
+        // Everything a gun / knife needs: attributes, item fields, fallback fields, and (rebuild:
+        // first / last frame of the re-apply window) the paint rebuilt on the weapon. The HUD copy
+        // only gets the mesh mask: the game copies the weapon's composite materials onto it.
+        inline void ApplyPaint(uintptr_t pawn, uintptr_t weapon, uintptr_t item, int kit, float wear, int seed, bool rebuild) {
+            SetPaintAttrs(item, kit, wear, seed, O_Weapon);
             Write<uint32_t>(item + o_idHigh, 0xFFFFFFFFu);
             Write<bool>(item + o_itemInit, true);
             Write<int32_t>(weapon + o_fbKit, kit);
@@ -355,20 +513,20 @@ namespace Skins {
             Write<bool>(weapon + o_attrsInit, true);
             Write<uint32_t>(weapon + o_xuidLo, 0);
             Write<uint32_t>(weapon + o_xuidHi, 0);
-            MeshMask(weapon, kit);
-            SafeRegen(weapon);
-            if (uintptr_t hud = HudWeapon(pawn, weapon)) { MeshMask(hud, kit); SafeRegen(hud); }
+            MeshMask(weapon, kit, O_Weapon);
+            if (uintptr_t hud = HudWeapon(pawn, weapon)) MeshMask(hud, kit, O_Hud);
+            if (rebuild) SafeRebuildPaint(weapon, item, O_Weapon);
         }
 
         inline void ApplyKnifeModel(uintptr_t pawn, uintptr_t weapon, uintptr_t item, const SkinTable::Knife& k) {
             Write<uint16_t>(item + o_itemDef, (uint16_t)k.def);
             Write<int32_t>(item + o_quality, 3);
             snprintf(g_modelPath, sizeof(g_modelPath), "weapons/models/knife/%s/weapon_%s.vmdl", k.dir, k.dir);
-            SafeSetModel(weapon, g_modelPath);
-            if (uintptr_t hud = HudWeapon(pawn, weapon)) SafeSetModel(hud, g_modelPath);
+            SafeSetModel(weapon, g_modelPath, O_Weapon);
+            if (uintptr_t hud = HudWeapon(pawn, weapon)) SafeSetModel(hud, g_modelPath, O_Hud);
             char dec[16]; int len = snprintf(dec, sizeof(dec), "%d", k.def);
             Write<uint32_t>(weapon + o_subclass, Murmur2(dec, len, 0x31415926u));
-            SafeSubclass(weapon);
+            SafeSubclass(weapon, O_Weapon);
         }
 
         inline Slot& SlotFor(uintptr_t ent) {
@@ -422,10 +580,12 @@ namespace Skins {
                 bool reset = def != wantDef || Read<int32_t>(w + o_fbKit) != kit || Read<uint32_t>(item + o_idHigh) != 0xFFFFFFFFu;
                 if (changed || reset) s.frames = kReapplyFrames;
                 if (s.frames <= 0) continue;
+                bool first = s.frames == kReapplyFrames;
                 --s.frames;
+                bool rebuild = first || s.frames == 0;   // a knife's new model may still be loading on the first frame
                 s.def = wantDef; s.kit = kit; s.wear = wear; s.seed = seed;
                 if (isKnife) { ApplyKnifeModel(pawn, w, item, *knife); g_knifeApplies.fetch_add(1); }
-                ApplyPaint(pawn, w, item, kit, wear, seed);
+                ApplyPaint(pawn, w, item, kit, wear, seed, rebuild);
                 g_applies.fetch_add(1);
             }
         }
@@ -439,14 +599,24 @@ namespace Skins {
             bool reset = Read<uint16_t>(item + o_itemDef) != g->def || !Read<bool>(item + o_itemInit);
             if (changed || reset || pawnChanged) g_gloveFrames = kGloveFrames;
             if (g_gloveFrames <= 0) return;
+            if (kit <= 0) {
+                // the game only builds gloves with a paint kit ("gloves/paints/<kit>.vcompmat"):
+                // without one it shows the default gloves, so leave the item alone
+                if (!g_gloveNoKitLogged) { g_gloveNoKitLogged = true; Log::Warn("[skins] gloves need a glove paint kit: default gloves kept"); }
+                g_gloveFrames = 0;
+                return;
+            }
+            bool first = g_gloveFrames == kGloveFrames;
             --g_gloveFrames;
             g_gloveDef = g->def; g_gloveKit = kit; g_gloveWear = wear; g_gloveSeed = seed;
             Write<uint16_t>(item + o_itemDef, (uint16_t)g->def);
             Write<int32_t>(item + o_quality, 3);
-            SetPaintAttrs(item, kit, wear, seed);
+            SetPaintAttrs(item, kit, wear, seed, O_Gloves);
             Write<uint32_t>(item + o_idHigh, 0xFFFFFFFFu);
             Write<bool>(item + o_itemInit, true);
-            Write<bool>(pawn + o_reapplyGloves, true);
+            // once per window: every set makes the pawn's think destroy and respawn its
+            // C_WorldModelGloves, and the HUD arms wait for the new one's composite material
+            if (first) Write<bool>(pawn + o_reapplyGloves, true);
             g_gloveApplies.fetch_add(1);
         }
 
@@ -518,6 +688,33 @@ namespace Skins {
         fSetModel = reinterpret_cast<tSetModel>(Unique("SetModel", CHANGEMODEL_PATTERN));
         fSubclass = reinterpret_cast<tSubclass>(Unique("UpdateSubClass", UPDATESUBCLASS_PATTERN));
         fMeshMask = reinterpret_cast<tMeshMask>(Unique("SetMeshGroupMask", SETMESHGROUPMASKVALUE_PATTERN));
+        // the game's skin refresh: CCompositeMaterialOwner offset, RegenerateWeaponSkin (must be
+        // the one matched above), the item-view flag and the composite builder (patterns.hpp)
+        fBuild = nullptr; fItemFlag = nullptr; o_compOwner = 0; g_buildOk = false;
+        if (uintptr_t r = Unique("weapon skin refresh", WEAPONSKINREFRESH_PATTERN)) {
+            uint32_t owner = Read<uint32_t>(r + 16);
+            uintptr_t regen = r + 30 + (intptr_t)Read<int32_t>(r + 26);
+            uintptr_t flag  = r + 39 + (intptr_t)Read<int32_t>(r + 35);
+            uintptr_t build = r + 63 + (intptr_t)Read<int32_t>(r + 59);
+            uint8_t itemA = Read<uint8_t>(r + 33), itemB = Read<uint8_t>(r + 54);
+            if (owner >= 0x100 && owner < 0x2000 && regen == reinterpret_cast<uintptr_t>(fRegen) && InClient(flag) &&
+                InClient(build) && itemA == itemB && itemA == (uint8_t)WO::m_Item) {
+                o_compOwner = owner;
+                fItemFlag = reinterpret_cast<tItemFlag>(flag);
+                fBuild = reinterpret_cast<tBuild>(build);
+                g_buildOk = true;
+            } else {
+                Log::Error("[skins] weapon skin refresh: owner 0x%X, calls client+0x%llX (RegenerateWeaponSkin client+0x%llX), item +0x%X/+0x%X (m_Item 0x%llX)",
+                           owner, (unsigned long long)(regen - g_client),
+                           (unsigned long long)(reinterpret_cast<uintptr_t>(fRegen) - g_client), itemA, itemB,
+                           (unsigned long long)WO::m_Item);
+            }
+        }
+        o_gloveMgr = 0;
+        if (uintptr_t r = Unique("glove manager", GLOVEMANAGER_PATTERN)) {
+            uint32_t off = Read<uint32_t>(r + 3);
+            if (off > 0x100 && off < 0x8000) o_gloveMgr = off;
+        }
         uintptr_t listSet = Unique("CAttributeList::SetOrAddAttributeValueByName", SETORADDATTRIBUTEBYNAME_PATTERN);
         uintptr_t viewSet = Unique("C_EconItemView::SetOrAddAttributeValueByName", ITEMVIEWSETATTRIBUTE_PATTERN);
         fSetAttr = nullptr;
@@ -538,7 +735,10 @@ namespace Skins {
         else Log::Warn("[skins] GetEconItemSystem not found: no paint kit list, no legacy mesh mask");
         Log::Info("[skins] signatures resolved %d/%d", g_sigOk.load(), g_sigTotal.load());
 
-        if (!fsn || !fRegen) { Log::Error("[skins] FrameStageNotify / RegenerateWeaponSkin missing: skins off"); all = false; }
+        if (!fsn || !fRegen || !g_buildOk.load()) {
+            Log::Error("[skins] FrameStageNotify / RegenerateWeaponSkin / weapon skin refresh missing: skins off");
+            all = false;
+        }
         if (!all) { g_ready = false; return false; }
 
         g_knifeOk  = knifeFields && fSetModel && fSubclass;
@@ -552,9 +752,10 @@ namespace Skins {
                                      reinterpret_cast<void**>(&oFrameStage));
         if (st != MH_OK) { Log::Error("[skins] MH_CreateHook(FrameStageNotify): %s: skins off", MH_StatusToString(st)); return false; }
         g_ready = true;
-        Log::Ok("[skins] ready: FrameStageNotify=client+0x%llX knife=%s gloves=%s meshmask=%s attr size=0x%llX",
+        Log::Ok("[skins] ready: FrameStageNotify=client+0x%llX knife=%s gloves=%s meshmask=%s attr size=0x%llX composite owner +0x%llX build client+0x%llX",
                 (unsigned long long)(fsn - g_client), g_knifeOk.load() ? "on" : "off", g_glovesOk.load() ? "on" : "off",
-                g_maskOk.load() ? "on" : "off", (unsigned long long)g_attrSize);
+                g_maskOk.load() ? "on" : "off", (unsigned long long)g_attrSize, (unsigned long long)o_compOwner,
+                (unsigned long long)(reinterpret_cast<uintptr_t>(fBuild) - g_client));
         return true;
     }
 
@@ -618,6 +819,17 @@ namespace Skins {
     }
     inline int GloveDef(uintptr_t pawn) {
         return g_glovesOk.load() && pawn ? Read<uint16_t>(pawn + detail::o_gloves + detail::o_itemDef) : -1;
+    }
+    // m_bNeedToReApplyGloves right now (1 = set, not yet taken by the game), -1 unknown
+    inline int GloveReapplyPending(uintptr_t pawn) {
+        return g_glovesOk.load() && pawn ? (Read<bool>(pawn + detail::o_reapplyGloves) ? 1 : 0) : -1;
+    }
+    // 1 = the pawn's world gloves entity (C_WorldModelGloves, what the HUD arms copy) exists,
+    // 0 = none, -1 = unknown (glove manager offset not found)
+    inline int WorldGloves(uintptr_t client, uintptr_t pawn) {
+        if (!g_ready.load() || !pawn || !detail::o_gloveMgr) return -1;
+        uintptr_t e = GetEntityFromHandle(client, Read<uint32_t>(pawn + detail::o_gloveMgr));
+        return detail::IsA(e, detail::kWorldGloves) ? 1 : 0;
     }
     inline int GloveKitAttr(uintptr_t pawn) {
         float v = 0.f;

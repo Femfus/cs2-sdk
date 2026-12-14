@@ -94,6 +94,21 @@
 // Skins checks that the call target is the list setter and the added offset is m_AttributeList.
 #define ITEMVIEWSETATTRIBUTE_PATTERN "40 53 48 83 EC 20 48 8B D9 48 81 C1 ? ? ? ? E8 ? ? ? ? 48 8B CB 48 83 C4 20 5B E9"
 #define GETECONITEMSYSTEM_PATTERN "48 83 EC 28 48 8B 05 ? ? ? ? 48 85 C0 0F 85 ? ? ? ? 48 89 5C 24 30 B9 10 00 00 00 48 89 7C 24 20 E8 ? ? ? ? 33 FF 48 8B D8 48 85 C0"
+// The game's own weapon skin refresh (inner loop of its "regenerate all weapon skins", client+0x829F36
+// in build 2000951), unique there:
+//   lea rcx,[rdi+IHasAttributes(0x1268)]; call [vt+0x18] (-> C_AttributeContainer)
+//   lea rcx,[rdi+CCompositeMaterialOwner(0x610)] (disp32 at +16); mov dl,1; call RegenerateWeaponSkin (E8 at +25)
+//   lea rcx,[container+m_Item(0x50)] (disp8 at +33); call <item-view bool> (E8 at +34)
+//   movzx r9d,al; [rsp+20h]=0; xor r8d,r8d; lea rdx,[container+m_Item]; mov rcx,rdi; call BuildWeaponComposite (E8 at +58)
+// So RegenerateWeaponSkin takes the entity's CCompositeMaterialOwner base (entity+0x610), not the
+// entity, and the paint is only rebuilt by the second call: (weapon, &m_Item, false, bool, nullptr).
+#define WEAPONSKINREFRESH_PATTERN "48 8D 8F ? ? ? ? 48 8B 01 FF 50 18 48 8D 8F ? ? ? ? B2 01 48 8B D8 E8 ? ? ? ? 48 8D 4B ? E8 ? ? ? ? 44 0F B6 C8 48 89 74 24 20 45 33 C0 48 8D 53 ? 48 8B CF E8"
+// C_CSPlayerPawn client think: lea rcx,[pawn+X]; call <glove manager> (client+0xC63AA4 in build
+// 2000951, X = 0x15F8). The manager rebuilds the C_WorldModelGloves entity when
+// m_bNeedToReApplyGloves is set; its handle is the first dword at pawn+X, and the HUD arms
+// (C_CS2HudModelArms::UpdateAndSetupView) bonemerge a first-person copy of that entity. Read only
+// (diagnostic metric skins_glove_world).
+#define GLOVEMANAGER_PATTERN "48 8D 8B ? ? ? ? E8 ? ? ? ? 48 8B CB E8 ? ? ? ? 48 8B B3 ? ? ? ? 4C 8B B4 24"
 #define HASONGOINGMATCH_PATTERN "0F B6 05 ? ? ? ? 24 ? C3"
 #define ACTIONRECONNECTTOONGOINGMATCH_PATTERN "48 83 EC ? F6 05 ? ? ? ? ? 74 ? 48 8B 0D"
 #define ACTIONABANDONONGOINGMATCH_PATTERN "40 57 48 83 EC ? 33 FF"

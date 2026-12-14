@@ -14,6 +14,15 @@
 //   skins_applies / skins_knife_applies / skins_glove_applies   applies since the injection
 //   skins_faults        exceptions caught in game calls, plus attribute sets whose paint kit did not read back
 //   skins_runs          FrameStageNotify calls at our stage since the injection
+//   skins_build_ok      1 = the game's weapon skin refresh resolved (WEAPONSKINREFRESH_PATTERN)
+//   skins_builds        paint rebuilds (RegenerateWeaponSkin + composite build) without a fault
+//   skins_type_skips    game calls refused because the object's RTTI type was wrong
+//   skins_glove_reapply m_bNeedToReApplyGloves right now (1 = set and not taken by the game yet)
+//   skins_glove_world   1 = the pawn has its world gloves entity (what the HUD arms copy), 0 none, -1 unknown
+//   skins_fault_<site>         exceptions in that wrapper; site: regen build flag setmodel subclass mask attr
+//   skins_fault_<site>_code    first exception code (0 none)
+//   skins_fault_<site>_addr    first faulting address as a client.dll offset (-1 none / outside client.dll)
+//   skins_fault_<site>_obj     object of the first fault: 0 none, 1 world weapon, 2 HUD copy, 3 glove item
 #include "../features/Skins.hpp"
 
 namespace Tests { namespace Script {
@@ -41,6 +50,25 @@ namespace Tests { namespace Script {
         else if (m == "skins_glove_applies") v = Skins::g_gloveApplies.load();
         else if (m == "skins_faults") v = Skins::g_faults.load();
         else if (m == "skins_runs") v = Skins::g_runs.load();
+        else if (m == "skins_build_ok") v = Skins::g_buildOk.load() ? 1.0 : 0.0;
+        else if (m == "skins_builds") v = Skins::g_builds.load();
+        else if (m == "skins_type_skips") v = Skins::g_typeSkips.load();
+        else if (m == "skins_glove_reapply") v = Skins::GloveReapplyPending(local);
+        else if (m == "skins_glove_world") v = Skins::WorldGloves(client, local);
+        else if (m.compare(0, 12, "skins_fault_") == 0) {
+            std::string rest = m.substr(12), field;
+            size_t us = rest.find('_');
+            if (us != std::string::npos) { field = rest.substr(us + 1); rest.resize(us); }
+            int site = -1;
+            for (int i = 0; i < Skins::F_Count; ++i) if (rest == Skins::kFaultSite[i]) site = i;
+            if (site < 0) return false;
+            const Skins::FaultRec& f = Skins::g_fault[site];
+            if (field.empty()) v = f.count.load();
+            else if (field == "code") v = f.code.load();
+            else if (field == "addr") v = (double)f.addr.load();
+            else if (field == "obj") v = f.obj.load();
+            else return false;
+        }
         else return false;
         return true;
     }
