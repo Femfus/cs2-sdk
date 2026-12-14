@@ -1,0 +1,54 @@
+# Ragebot review fixes (features/Ragebot.hpp), the parts the script verbs can drive:
+#   fov180_behind: rage_fov 180 = no limit (M4). The view turned away from the bot (yaw +180)
+#     and pitched down 35: FOVDist = sqrt(35^2 + 180^2) ~ 183 > 180, which the old check left
+#     out ("fov" reject). Now it is a target: presses, shots.
+#   fov179_behind: control, the same view with rage_fov 179: no target, no press.
+#   bhop_jump_tick: bhop held (jump pressed on every landing, Movement before the ragebot on
+#     every CreateMove call), hc 0, auto-stop off so air shots are allowed: never a press on a
+#     takeoff tick (M3: the decision call's jump hold, plus the later-call jump check), presses
+#     in the air still happen, the jump-tick hold counted.
+# The Mouse 1 rage key with a held attack (M2) needs the test switch dbg.rage_mouse1:
+# tests/scripts/rage_review_m1.txt.
+# Run: python tests/run.py scripts/rage_review.txt [dist=800 shots=6 wait=15]
+param dist 800
+param shots 6
+param wait 15
+spot nuke
+setup
+bots 1
+weapon ak47
+set rage_hitchance 0
+set rage_autostop 0
+
+case fov180_behind rage_fov 180, the bot behind and 35 deg below the view line: shot
+set rage_fov 180
+place bot $dist
+# the nuke spot faces yaw -72.7: turn round and look down
+cmd setang 35 107.3 0
+wait 0.2
+fire $shots $wait
+expect presses >= 1
+expect shots >= 1
+expect hits >= 1
+
+case fov179_behind control: rage_fov 179, the same view: no target
+set rage_fov 179
+place bot $dist
+cmd setang 35 107.3 0
+wait 0.2
+fire 1 3
+expect presses == 0
+set rage_fov 180
+
+case bhop_jump_tick AK, bhop on, hc 0, auto-stop off: no press on a takeoff tick
+arena 300 864
+place bot $dist
+bhop on
+mark
+fire $shots $wait
+bhop off
+expect takeoffs >= 3
+expect takeoff_presses == 0
+expect tick_held >= 1
+expect presses >= 1
+arena off

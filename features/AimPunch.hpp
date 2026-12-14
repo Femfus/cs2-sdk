@@ -79,7 +79,38 @@ namespace AimPunch {
     inline uintptr_t m_pAimPunchServices = 0;
     inline volatile LONG g_faults = 0;
 
+    // A fault (for example a half-built pawn during a map load) turns that function off for
+    // kRetryMs, then it is tried again; kGiveUp faults in a row without a good call in
+    // between turn it off for the session (logged). g_fn / g_at stay the resolved functions
+    // (Ok() = resolved); g_*OffUntil / g_*Dead say whether they may be called now.
+    constexpr ULONGLONG kRetryMs = 1000;   // ~64 ticks
+    constexpr int       kGiveUp  = 20;
+    inline ULONGLONG     g_fnOffUntil = 0, g_atOffUntil = 0;
+    inline int           g_fnRow = 0, g_atRow = 0;   // faults in a row
+    inline bool          g_fnDead = false, g_atDead = false;
+    inline volatile LONG g_fnFaults = 0, g_atFaults = 0, g_retries = 0;
+
     inline bool Ok() { return g_fn != nullptr; }
+
+    // A fault of one of the two: off for kRetryMs (or for good after kGiveUp in a row).
+    inline void Fault(const char* what, ULONGLONG& offUntil, int& row, bool& dead, volatile LONG& count, const char* fallback) {
+        InterlockedIncrement(&g_faults);
+        LONG n = InterlockedIncrement(&count);
+        offUntil = GetTickCount64() + kRetryMs;
+        if (++row >= kGiveUp) {
+            dead = true;
+            Log::Error("[aimpunch] %s faulted %d times in a row: off for this session (%s)", what, row, fallback);
+        } else if (n == 1 || (n & 15) == 0) {
+            Log::Warn("[aimpunch] %s faulted (%ld so far): %s, retried in %llu ms", what, (long)n, fallback,
+                      (unsigned long long)kRetryMs);
+        }
+    }
+    // May it be called now? (resolved, not given up, not inside a fault's wait)
+    inline bool Usable(void* fn, ULONGLONG offUntil, bool dead) {
+        if (!fn || dead) return false;
+        if (offUntil && GetTickCount64() < offUntil) return false;
+        return true;
+    }
 
     // The shot's GetAimPunch (At). inner: the wrapper's service function (checked in Resolve);
     // both must call the same decay function, and this one must read the same four fields.
@@ -105,6 +136,7 @@ namespace AimPunch {
 
     inline bool Resolve() {
         g_fn = nullptr;
+        g_fnOffUntil = g_atOffUntil = 0; g_fnRow = g_atRow = 0; g_fnDead = g_atDead = false;
         int32_t svc = Schema::Offset("C_CSPlayerPawn", "m_pAimPunchServices");
         int32_t tick = Schema::Offset("CCSPlayer_AimPunchServices", "m_predictableBaseTick");
         int32_t interp = Schema::Offset("CCSPlayer_AimPunchServices", "m_predictableBaseTickInterpAmount");
@@ -174,7 +206,10 @@ namespace AimPunch {
         }
     }
 
-    inline bool AtOk() { return g_fn && g_at; }
+    inline bool AtOk() {
+        return Usable(reinterpret_cast<void*>(g_fn), g_fnOffUntil, g_fnDead) &&
+               Usable(reinterpret_cast<void*>(g_at), g_atOffUntil, g_atDead);
+    }
 
     // The punch a bullet of `pawn` (the local player) fired at tick + frac (the attack's input
     // history entry: player_tick_count + player_tick_fraction) adds to its eye angles, in
@@ -186,10 +221,10 @@ namespace AimPunch {
         if (!svc) return false;
         Vector3 p{};
         if (!SafeCallAt(svc, TickInfo{ tick, frac }, p)) {
-            if (InterlockedIncrement(&g_faults) == 1) Log::Error("[aimpunch] shot-time GetAimPunch faulted: using the tick start");
-            g_at = nullptr;
+            Fault("shot-time GetAimPunch", g_atOffUntil, g_atRow, g_atDead, g_atFaults, "using the tick start");
             return false;
         }
+        if (g_atRow) { g_atRow = 0; InterlockedIncrement(&g_retries); }
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || fabsf(p.x) > 90.f || fabsf(p.y) > 90.f) return false;
         out = p;
         return true;
@@ -199,13 +234,13 @@ namespace AimPunch {
     // degrees (pitch, yaw, roll). False (out = 0) when unavailable.
     inline bool Get(uintptr_t pawn, Vector3& out) {
         out = {};
-        if (!g_fn || !pawn || !Read<uintptr_t>(pawn + m_pAimPunchServices)) return false;
+        if (!Usable(reinterpret_cast<void*>(g_fn), g_fnOffUntil, g_fnDead) || !pawn || !Read<uintptr_t>(pawn + m_pAimPunchServices)) return false;
         Vector3 p{};
         if (!SafeCall(pawn, p)) {
-            if (InterlockedIncrement(&g_faults) == 1) Log::Error("[aimpunch] GetAimPunch faulted: recoil compensation off");
-            g_fn = nullptr;
+            Fault("GetAimPunch", g_fnOffUntil, g_fnRow, g_fnDead, g_fnFaults, "recoil compensation off meanwhile");
             return false;
         }
+        if (g_fnRow) { g_fnRow = 0; InterlockedIncrement(&g_retries); }
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || fabsf(p.x) > 90.f || fabsf(p.y) > 90.f) return false;
         out = p;
         return true;
