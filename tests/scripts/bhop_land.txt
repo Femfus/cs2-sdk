@@ -1,0 +1,220 @@
+# Bhop landing prediction against the game's own landing (movement review 2026-12). The bhop
+# re-jumps on the landing tick itself only 11-33 % of the time (bhop_lag.txt ground0_pct); this
+# measures where the landing prediction is off. Every landing is compared with the game's jump
+# record (CCSPlayer_MovementServices::m_ModernJump: m_nLastLandedTick + m_flLastLandedFrac, the
+# client's prediction of it; features/Movement.hpp LandMeasure):
+#   land_pred_n   landings compared (0 with land_nooff > 0: the game's tick offset was never learned
+#                 from our presses = the record is not usable; 0 with both 0: no record at all)
+#   land_err_avg  mean (game - predicted) landing in ticks of the L the bhop placed its press for;
+#                 > 0 the game lands later. land_err_max the largest |err|.
+#   land_raw_avg  the same for the sweep's own time, before the 0.1-tick bias (= the bias the data
+#                 asks for: the old model's kLandBias should be about -land_raw_avg)
+#   land_miss     landings with no prediction in their command or the one before
+# dbg.bhop_landlog 1 prints one [bhop] landing line per landing (game cmd + frac, predicted, err).
+# Knife, W + bhop + Directional strafe in the open arena, $secs s per case after $skip.
+# Cases (A/B of the switches, tests/Tests.hpp DbgSet):
+#   base       the shipped model: cube sweep, contact - 0.1 tick; spam penalty from the game's record
+#   spam_own   the spam penalty from our own press memory only (the old way)
+#   lift       cube sweep, landing = feet within 0.5 units (no time bias)
+#   hull       the hull model: real collision hull, gravity scale, standable normal; 0.1-tick bias
+#   hull_lift  the hull model with the 0.5-unit lift
+#   hull_mask  hull_lift with the pawn's collision m_nInteractsWith as the trace mask
+#   base_fps100 / hull_lift_fps100: fps_max 100 (the first CreateMove call later in the tick)
+# Limits: the record must work (land_pred_n >= $minn); err / ground0 are shown ([INFO]) for comparison
+# (land_err_avg / land_raw_avg near 0, land_err_max < 0.25 = inside the jump window, is the goal;
+# no limit yet: no measured baseline).
+# Cleanup: fps_max $fpsback.
+# Run: python tests/run.py scripts/bhop_land.txt [secs=10 fpsback=400]
+param secs 10
+param skip 60t
+param minn 3
+param fpsback 400
+param arena 360
+param reach 1000
+spot nuke
+setup
+cleanup fps_max $fpsback
+leash 0
+set aa_enabled 0
+weapon knife
+
+case base cube sweep + 0.1-tick bias, game spam record (the defaults)
+  set dbg.bhop_landlog 1
+  arena $arena $reach
+  set strafe_mode 1
+  wait 1
+  move w
+  bhop on
+  wait $skip
+  mark
+  wait $secs
+  bhop off
+  move off
+  set strafe_mode 0
+  expect land_pred_n >= $minn
+  show land_err_avg
+  show land_err_max
+  show land_raw_avg
+  show land_miss
+  show land_nooff
+  show ground0_pct
+  show stab_lost_pct
+
+case spam_own spam penalty from our own memory only
+  set dbg.bhop_landlog 1
+  set dbg.bhop_spam_own 1
+  arena $arena $reach
+  set strafe_mode 1
+  wait 1
+  move w
+  bhop on
+  wait $skip
+  mark
+  wait $secs
+  bhop off
+  move off
+  set strafe_mode 0
+  set dbg.bhop_spam_own 0
+  expect land_pred_n >= $minn
+  show land_err_avg
+  show land_err_max
+  show ground0_pct
+  show stab_lost_pct
+
+case lift cube sweep, landing at 0.5 units (no bias)
+  set dbg.bhop_landlog 1
+  set dbg.bhop_lift 1
+  arena $arena $reach
+  set strafe_mode 1
+  wait 1
+  move w
+  bhop on
+  wait $skip
+  mark
+  wait $secs
+  bhop off
+  move off
+  set strafe_mode 0
+  set dbg.bhop_lift 0
+  expect land_pred_n >= $minn
+  show land_err_avg
+  show land_err_max
+  show land_raw_avg
+  show ground0_pct
+  show stab_lost_pct
+
+case hull hull model, 0.1-tick bias
+  set dbg.bhop_landlog 1
+  set dbg.bhop_model 1
+  arena $arena $reach
+  set strafe_mode 1
+  wait 1
+  move w
+  bhop on
+  wait $skip
+  mark
+  wait $secs
+  bhop off
+  move off
+  set strafe_mode 0
+  set dbg.bhop_model 0
+  expect land_pred_n >= $minn
+  show land_err_avg
+  show land_err_max
+  show land_raw_avg
+  show ground0_pct
+  show stab_lost_pct
+
+case hull_lift hull model, landing at 0.5 units
+  set dbg.bhop_landlog 1
+  set dbg.bhop_model 1
+  set dbg.bhop_lift 1
+  arena $arena $reach
+  set strafe_mode 1
+  wait 1
+  move w
+  bhop on
+  wait $skip
+  mark
+  wait $secs
+  bhop off
+  move off
+  set strafe_mode 0
+  set dbg.bhop_model 0
+  set dbg.bhop_lift 0
+  expect land_pred_n >= $minn
+  show land_err_avg
+  show land_err_max
+  show ground0_pct
+  show stab_lost_pct
+
+case hull_mask hull model + lift, trace mask = collision m_nInteractsWith
+  set dbg.bhop_landlog 1
+  set dbg.bhop_model 1
+  set dbg.bhop_lift 1
+  set dbg.bhop_mask 1
+  arena $arena $reach
+  set strafe_mode 1
+  wait 1
+  move w
+  bhop on
+  wait $skip
+  mark
+  wait $secs
+  bhop off
+  move off
+  set strafe_mode 0
+  set dbg.bhop_model 0
+  set dbg.bhop_lift 0
+  set dbg.bhop_mask 0
+  expect land_pred_n >= $minn
+  show land_err_avg
+  show land_err_max
+  show ground0_pct
+  show stab_lost_pct
+
+case base_fps100 the defaults, fps_max 100
+  cmd fps_max 100
+  set dbg.bhop_landlog 1
+  arena $arena $reach
+  set strafe_mode 1
+  wait 1
+  move w
+  bhop on
+  wait $skip
+  mark
+  wait $secs
+  bhop off
+  move off
+  set strafe_mode 0
+  expect land_pred_n >= $minn
+  show land_err_avg
+  show land_err_max
+  show land_raw_avg
+  show ground0_pct
+  show stab_lost_pct
+
+case hull_lift_fps100 hull model + lift, fps_max 100
+  cmd fps_max 100
+  set dbg.bhop_landlog 1
+  set dbg.bhop_model 1
+  set dbg.bhop_lift 1
+  arena $arena $reach
+  set strafe_mode 1
+  wait 1
+  move w
+  bhop on
+  wait $skip
+  mark
+  wait $secs
+  bhop off
+  move off
+  set strafe_mode 0
+  set dbg.bhop_model 0
+  set dbg.bhop_lift 0
+  expect land_pred_n >= $minn
+  show land_err_avg
+  show land_err_max
+  show ground0_pct
+  show stab_lost_pct
+cmd fps_max $fpsback

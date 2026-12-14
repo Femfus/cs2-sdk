@@ -28,14 +28,29 @@
 //   aa_yield_ticks   ticks anti-aim stepped aside because attack / attack2 / use acted (a shot could go out)
 //   aa_fires         fires seen with anti-aim enabled (the weapon's next primary attack tick moved forward)
 //   aa_fire_fake     fires with anti-aim applied on the fire's tick and the 2 before (a shot at the fake angles)
+// Bhop landing vs the game's jump record (features/Movement.hpp LandMeasure), since the case start
+// or its `mark`; err = the game's landing - the predicted one, ticks (> 0: the game landed later):
+//   land_pred_n      landings compared with a prediction
+//   land_err_avg     mean err of the landing L the bhop used (bias / lift by the dbg.bhop_* switches);
+//                    unavailable with no landing compared
+//   land_err_max     largest |err| (same)
+//   land_raw_avg     mean err of the sweep's own time (no bias); unavailable with none
+//   land_miss        landings with no prediction in their command or the one before
+//   land_nooff       landings not compared: the game's tick offset not learned yet (no record /
+//                    no matched press: 0 compared + many of these = the record is not usable)
 namespace Tests { namespace Script { namespace Ctr {
 
     struct Base { long jumpCancels = 0, userStrips = 0, seedTickDiff = 0, fbTraces = 0, gateDropped = 0, gateUnfixable = 0; };
     inline Base g_base{};
     struct AaBase { long ticks = 0, active = 0, yields = 0, fires = 0, fake = 0; };
     inline AaBase g_aa{};
-    // `mark` (and the case start): the anti-aim counters start again
+    struct LandBase { double err = 0.0, raw = 0.0; long n = 0, miss = 0, noOff = 0; };
+    inline LandBase g_land{};
+    // `mark` (and the case start): the anti-aim and landing counters start again
     inline void Mark() {
+        g_land.err = Movement::g_landErrSum; g_land.raw = Movement::g_landRawSum; g_land.n = Movement::g_landErrN;
+        g_land.miss = Movement::g_landMiss; g_land.noOff = Movement::g_landNoOff;
+        Movement::g_landErrMax = 0.f;
         g_aa.ticks = AttackTick::g_aaTicks; g_aa.active = AttackTick::g_aaActiveTicks;
         g_aa.yields = AttackTick::g_aaYieldTicks; g_aa.fires = AttackTick::g_fires; g_aa.fake = AttackTick::g_fireFake;
     }
@@ -67,6 +82,16 @@ namespace Tests { namespace Script { namespace Ctr {
         if (m == "gate_dropped")   { v = (double)(UserCmd::g_gateDropped - g_base.gateDropped); return true; }
         if (m == "gate_unfixable") { v = (double)(UserCmd::g_gateUnfixable - g_base.gateUnfixable); return true; }
         if (m == "truth_other")    { v = (double)ShotLog::g_truthOther; return true; }
+        if (m.compare(0, 5, "land_") == 0) {
+            long n = Movement::g_landErrN - g_land.n;
+            const double nan = std::numeric_limits<double>::quiet_NaN();   // metric unavailable
+            if (m == "land_pred_n")  { v = (double)n; return true; }
+            if (m == "land_err_avg") { v = n > 0 ? (Movement::g_landErrSum - g_land.err) / n : nan; return true; }
+            if (m == "land_err_max") { v = n > 0 ? (double)Movement::g_landErrMax : nan; return true; }
+            if (m == "land_raw_avg") { v = n > 0 ? (Movement::g_landRawSum - g_land.raw) / n : nan; return true; }
+            if (m == "land_miss")    { v = (double)(Movement::g_landMiss - g_land.miss); return true; }
+            if (m == "land_nooff")   { v = (double)(Movement::g_landNoOff - g_land.noOff); return true; }
+        }
         if (m.compare(0, 3, "aa_") == 0) {
             long t = AttackTick::g_aaTicks - g_aa.ticks;
             if (m == "aa_ticks")       { v = (double)t; return true; }

@@ -664,7 +664,11 @@ Every setting in `config/ConfigIO.hpp` `CFG_FIELDS` can be changed without a reb
   result is dropped, as if the target had just stepped behind cover; only records can be shot),
   `dbg.rage_mouse1 0|1` (the rage key counts as Mouse 1, held: `Ragebot::g_dbgMouse1`),
   `dbg.bhop_phase 0|1` (bhop: a landing predicted from the pawn read is taken as at the command's
-  player_tick_fraction: `Movement::g_dbgLandPhase`). Back to the defaults when the run ends.
+  player_tick_fraction: `Movement::g_dbgLandPhase`), `dbg.bhop_model 0|1` (the hull landing model),
+  `dbg.bhop_lift 0|1` (landing = feet within 0.5 units, no 0.1-tick bias), `dbg.bhop_mask 0|1` (hull
+  model traces with the pawn's collision m_nInteractsWith), `dbg.bhop_spam_own 0|1` (spam penalty from
+  our own press memory only), `dbg.bhop_landlog 0|1` (a log line per measured landing). Back to the
+  defaults when the run ends.
 - `python tests/run.py set <field> <value>` / `get [field]` (run.txt `set ...` / `get ...`):
   at once, with or without a run. Without a run it changes the player's own config (it
   stays, but no run reads it: the next run starts from the defaults, so set a run's settings
@@ -1117,6 +1121,13 @@ the ragebot runs (the tests turn it on during `fire`). Truth-based prediction ch
 `misses.*` classes) use the live capsules: not meaningful for record presses. With `rage_backtrack`
 on by default, older scripts can now get record presses where the live scan had no visible head
 (e.g. `truth.txt` `expect_agree` on walking bots): set `rage_backtrack 0` there for the old behaviour.
+
+Bhop landing vs the game's jump record (`tests/ScriptCounters.hpp`, since the case start or its
+`mark`; `tests/scripts/bhop_land.txt`): `land_pred_n` (landings compared with a prediction),
+`land_err_avg` / `land_err_max` (mean / largest |game - predicted| landing in ticks of the L the bhop
+used; > 0 the game landed later; unavailable with none), `land_raw_avg` (the same for the sweep's own
+time, before the bias), `land_miss` (landings without a prediction), `land_nooff` (landings not
+compared: the game's tick offset not learned yet).
 
 Counters (`tests/ScriptCounters.hpp`, since the case start): `ground0_pct` (% of the measured
 jumps re-jumped with no grounded tick; unavailable with none), `jump_cancels` (ragebot presses

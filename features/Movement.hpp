@@ -12,9 +12,11 @@
 #include "../engine/GameState.hpp"
 #include "../memory/Pattern.hpp"
 #include "../debug/Log.hpp"
+#include "../interfaces/Schema.hpp"
 #include "AntiAim.hpp"
 #include <cmath>
 #include <cstring>
+#include <climits>
 
 // Bunny hop (ROADMAP R3): edits the jump button in the command being sent.
 //
@@ -129,6 +131,190 @@ namespace Movement {
         return -1.f;
     }
 
+    // ================================================================================
+    // The game's own jump record + a second landing model (bhop review 2026-12)
+    // ================================================================================
+    // Fields by the schema (names checked against the s2docs schema of client.dll):
+    //   C_BasePlayerPawn::m_pMovementServices -> CCSPlayer_MovementServices::m_ModernJump, an
+    //   embedded CCSPlayerModernJump: m_nLastActualJumpPressTick / m_flLastActualJumpPressFrac (the
+    //   last jump press the movement code saw), m_nLastLandedTick / m_flLastLandedFrac /
+    //   m_flLastLandedVelocityZ (the last landing).
+    // Static check (client.dll on disk, 2026-12-14): RecordLanding (reverie's signature, one match,
+    // client+0x8DE290) solves the landing time inside the movement sub-step from the fall height,
+    // writes the tick to CModernJump+0x20 and the fraction to +0x24, then the landing velocity
+    // to +0x28 / +0x2C / +0x30 through the network quantizer. It is client code, so the client's
+    // own prediction fills these fields: the values read here are the client's predicted ones
+    // (whether the server's copy reaches the client is not known). The tick is converted by the game
+    // (reverie: FromGlobal(tick base, world group)) and is not our command sequence: the offset
+    // between the two is learned from our own presses (LearnTickOffset).
+    // Not done: the engine-predicted landing (reverie runs the game's movement for the command being
+    // built and hooks RecordLanding / SetGroundEntity during it). Both reverie signatures still match
+    // once in client.dll on disk (RecordLanding client+0x8DE290, SetGroundEntity client+0x8E46E0),
+    // but running the movement needs, all unverified here: the movement-player global, the globals
+    // (tick_count, current_time, frame_time) and the prediction flag written and put back, the
+    // movement services' SetPredictionCommand / BackupInputState / RestoreInputState /
+    // FinishInputState / ResetPredictionCommand, CheckMovingGround, SetupMove / DoMovement /
+    // FinishMove / ProcessImpacts (vtable indices), a CMoveData of the right size, and a full save /
+    // restore of the pawn + movement-services state the run changes (origin, velocity, flags, ground
+    // entity, duck state, the jump record itself, the tick base). A missed field corrupts the
+    // client's own prediction. Measure first (LandMeasure): only if the sweep's error is the problem.
+    namespace MJ {
+        inline intptr_t o_ms = -1, o_mj = -1, o_pressTick = -1, o_pressFrac = -1;
+        inline intptr_t o_landTick = -1, o_landFrac = -1, o_landVz = -1;
+        inline intptr_t o_grav = -1, o_collAttr = -1, o_interacts = -1;
+        inline int g_state = 0;   // 0 not resolved yet, 1 the jump record resolved, -1 missing (one line)
+
+        struct Rec { int pressTick; float pressFrac; int landTick; float landFrac; float landVz; };
+
+        inline intptr_t Off(const char* cls, const char* field, bool inner) {
+            int32_t o = Schema::Offset(cls, field);
+            bool ok = inner ? (o >= 0 && o < 0x100) : (o > 0 && o < 0x10000);
+            return ok ? (intptr_t)o : -1;
+        }
+        // Once the schema is up (retried while it is not).
+        inline bool Resolve() {
+            if (g_state) return g_state > 0;
+            if (!Schema::Ready()) return false;
+            o_ms        = Off("C_BasePlayerPawn", "m_pMovementServices", false);
+            o_mj        = Off("CCSPlayer_MovementServices", "m_ModernJump", false);
+            o_pressTick = Off("CCSPlayerModernJump", "m_nLastActualJumpPressTick", true);
+            o_pressFrac = Off("CCSPlayerModernJump", "m_flLastActualJumpPressFrac", true);
+            o_landTick  = Off("CCSPlayerModernJump", "m_nLastLandedTick", true);
+            o_landFrac  = Off("CCSPlayerModernJump", "m_flLastLandedFrac", true);
+            o_landVz    = Off("CCSPlayerModernJump", "m_flLastLandedVelocityZ", true);
+            o_grav      = Off("C_BaseEntity", "m_flGravityScale", false);
+            o_collAttr  = Off("CCollisionProperty", "m_collisionAttribute", true);
+            o_interacts = Off("VPhysicsCollisionAttribute_t", "m_nInteractsWith", true);
+            bool ok = o_ms >= 0 && o_mj >= 0 && o_pressTick >= 0 && o_pressFrac >= 0 && o_landTick >= 0 && o_landFrac >= 0 && o_landVz >= 0;
+            g_state = ok ? 1 : -1;
+            if (ok) Log::Ok("[bhop] jump record: movement services 0x%X, m_ModernJump 0x%X (press tick +0x%X frac +0x%X, landed tick +0x%X frac +0x%X vz +0x%X)",
+                            (unsigned)o_ms, (unsigned)o_mj, (unsigned)o_pressTick, (unsigned)o_pressFrac,
+                            (unsigned)o_landTick, (unsigned)o_landFrac, (unsigned)o_landVz);
+            else    Log::Warn("[bhop] jump record (m_ModernJump) not in the schema: landing measurement off, spam penalty from our own presses");
+            Log::Info("[bhop] m_flGravityScale %s, collision m_nInteractsWith %s", o_grav >= 0 ? "found" : "not found (scale 1)",
+                      (o_collAttr >= 0 && o_interacts >= 0) ? "found" : "not found (dbg.bhop_mask has no effect)");
+            return ok;
+        }
+        inline bool ReadRaw(uintptr_t pawn, Rec* r) {
+            __try {
+                uintptr_t ms = *reinterpret_cast<uintptr_t*>(pawn + o_ms);
+                if (!ms) return false;
+                uintptr_t j = ms + (uintptr_t)o_mj;
+                r->pressTick = *reinterpret_cast<int*>(j + o_pressTick);
+                r->pressFrac = *reinterpret_cast<float*>(j + o_pressFrac);
+                r->landTick  = *reinterpret_cast<int*>(j + o_landTick);
+                r->landFrac  = *reinterpret_cast<float*>(j + o_landFrac);
+                r->landVz    = *reinterpret_cast<float*>(j + o_landVz);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        // The record, or false (not resolved, no movement services, a fraction outside [0, 1)).
+        inline bool ReadRec(uintptr_t pawn, Rec& r) {
+            if (!pawn || !Resolve()) return false;
+            if (!ReadRaw(pawn, &r)) return false;
+            auto fracOk = [](float f) { return std::isfinite(f) && f >= 0.f && f < 1.f; };
+            return fracOk(r.pressFrac) && fracOk(r.landFrac);
+        }
+        inline float GravityScale(uintptr_t pawn) {
+            if (!Resolve() && g_state == 0) return 1.f;
+            if (o_grav < 0) return 1.f;
+            float s = Read<float>(pawn + o_grav);
+            return (std::isfinite(s) && s > 0.f && s <= 10.f) ? s : 1.f;
+        }
+        // The pawn's collision attribute m_nInteractsWith (0 unknown).
+        inline uint64_t InteractsWith(uintptr_t pawn) {
+            Resolve();
+            if (o_collAttr < 0 || o_interacts < 0) return 0;
+            uintptr_t col = Read<uintptr_t>(pawn + EO::m_pCollision);
+            return col ? Read<uint64_t>(col + (uintptr_t)o_collAttr + (uintptr_t)o_interacts) : 0;
+        }
+    }
+
+    // ---- landing model switches (tests: Tests.hpp DbgSet "dbg.bhop_*"; tests/scripts/bhop_land.txt) ----
+    // dbg.bhop_model: the hull model (PredictLandHull) instead of the cube sweep (PredictLandFrac).
+    // dbg.bhop_lift:  the landing is the time the feet come within kLandLift units of the ground,
+    //                 no time bias (instead of the sweep's contact - kLandBias ticks). A constant
+    //                 0.1-tick bias is a different distance at each fall speed, a ground-snap
+    //                 distance is not; 0.1 tick at ~-300 u/s is ~0.47 units.
+    // dbg.bhop_mask:  the hull model traces with the pawn's collision m_nInteractsWith (when read)
+    //                 instead of kMaskMove. (UNVERIFIED which mask the movement code uses: euphoria
+    //                 reads a raw pawn offset that does not map to one schema field in a known build.)
+    // dbg.bhop_spam_own: the spam penalty from our own press memory only (the old way).
+    // dbg.bhop_landlog: one log line per measured landing (predicted vs the game's).
+    // Defaults: the measured old model; the game's press record for the spam penalty.
+    inline bool g_dbgLandModel = false, g_dbgLandLift = false, g_dbgLandMask = false;
+    inline bool g_dbgSpamOwn = false, g_dbgLandLog = false;
+    constexpr float kLandLift = 0.5f;   // units (dbg.bhop_lift)
+
+    // Hull model (dbg.bhop_model): PredictLandFrac with the pawn's real collision hull (m_vecMins /
+    // m_vecMaxs: the duck hull while ducked), the gravity scale, surfaces flatter than
+    // sv_standable_normal only (a steeper one is not ground: the sweep goes on with the next tick),
+    // the hull at the origin (no 0.1 start offset). `lift` lowers the hull's bottom.
+    inline uintptr_t g_cvStandable = 0;
+    inline bool      g_standTried = false;
+    inline float StandableNormal() {
+        if (!g_standTried) {
+            g_standTried = true;
+            g_cvStandable = GameState::detail::FindFloatCvar("sv_standable_normal");
+            Log::Info("[bhop] sv_standable_normal %s", g_cvStandable ? "found" : "not found (using 0.7)");
+        }
+        float v = GameState::detail::ReadFloatCvar(g_cvStandable);
+        return (v > 0.f && v <= 1.f) ? v : 0.7f;
+    }
+    inline volatile LONG g_landSteep = 0, g_landNoNormal = 0, g_landNoHull = 0;   // debug counters of the hull model
+    inline bool PawnHull(uintptr_t pawn, Vector3& mins, Vector3& maxs) {
+        uintptr_t col = Read<uintptr_t>(pawn + EO::m_pCollision);
+        if (!col) return false;
+        mins = Read<Vector3>(col + EO::m_vecMins);
+        maxs = Read<Vector3>(col + EO::m_vecMaxs);
+        return mins.x >= -20.f && mins.x <= -10.f && mins.y >= -20.f && mins.y <= -10.f &&
+               maxs.x >= 10.f && maxs.x <= 20.f && maxs.y >= 10.f && maxs.y <= 20.f &&
+               mins.z >= -1.f && mins.z <= 1.f && maxs.z >= 40.f && maxs.z <= 80.f;
+    }
+    inline float PredictLandHull(uintptr_t pawn, float horizon = 1.f, float lift = 0.f) {
+        if (!Trace::Ok()) return -1.f;
+        Vector3 mins, maxs;
+        if (!PawnHull(pawn, mins, maxs)) { InterlockedIncrement(&g_landNoHull); mins = { -16.f, -16.f, 0.f }; maxs = { 16.f, 16.f, 72.f }; }
+        mins.z -= lift;
+        uint64_t mask = kMaskMove;
+        if (g_dbgLandMask) {
+            uint64_t m = MJ::InteractsWith(pawn);
+            static uint64_t s_logged = ~0ull;
+            if (m != s_logged) { s_logged = m; Log::Info("[bhop] collision m_nInteractsWith 0x%llX (kMaskMove 0x%llX)%s", (unsigned long long)m, (unsigned long long)kMaskMove, m ? "" : ": kMaskMove used"); }
+            if (m) mask = m;
+        }
+        Vector3 o = GetAbsOrigin(pawn);
+        Vector3 v = Read<Vector3>(pawn + m_vecAbsVelocity);
+        const float dt = 1.f / 64.f, g = ServerGravity() * MJ::GravityScale(pawn), stand = StandableNormal();
+        Vector3 a = o;
+        float vz = v.z;
+        for (float t0 = 0.f; t0 < horizon; t0 += 1.f) {
+            float span = horizon - t0 < 1.f ? horizon - t0 : 1.f;
+            float vmid = vz - g * dt * 0.5f;
+            if (vmid < 0.f) {
+                Vector3 b{ a.x + v.x * dt * span, a.y + v.y * dt * span, a.z + vmid * dt * span };
+                Vector3 n; bool nOk = false;
+                float f = Trace::Hull(pawn, a, b, mins, maxs, mask, 4, n, nOk);
+                if (f < 1.f) {
+                    if (!nOk) InterlockedIncrement(&g_landNoNormal);   // taken as ground (the old model's way)
+                    if (!nOk || n.z >= stand) return t0 + f * span;
+                    InterlockedIncrement(&g_landSteep);                 // too steep to stand on: not a landing
+                }
+            }
+            a = { a.x + v.x * dt, a.y + v.y * dt, a.z + vmid * dt };
+            vz -= g * dt;
+        }
+        return -1.f;
+    }
+    // The bhop's landing L in ticks from the pawn read (-1 none within `horizon`), by the switches
+    // above; `raw`: the sweep's own time before the bias.
+    inline float PredictLanding(uintptr_t pawn, float horizon, float& raw) {
+        float lift = g_dbgLandLift ? kLandLift : 0.f;
+        raw = g_dbgLandModel ? PredictLandHull(pawn, horizon, lift) : PredictLandFrac(pawn, horizon, lift);
+        if (raw < 0.f) return -1.f;
+        return g_dbgLandLift ? raw : raw - kLandBias;
+    }
+
     inline bool OnGround(uintptr_t pawn) {
         if (!pawn) return false;
         return (Read<uint32_t>(pawn + m_fFlags) & FL_ONGROUND) != 0;
@@ -202,14 +388,131 @@ namespace Movement {
     // (A measured constant, not a server cvar.)
     constexpr float kBhopAirMinSpeed = 200.f;
 
+    // ---- the landing measured against the game's (review 2026-12; tests/scripts/bhop_land.txt) ----
+    // Every air decision with a prediction is remembered (its command, the landing L it used, the
+    // sweep's raw time). When the game's jump record (MJ) shows a new landing whose command is past,
+    // its time in our command sequence (landed tick - the learned offset + fraction) is compared
+    // with the prediction made in that command, else the one before it:
+    // err = the game's landing - the predicted one, in ticks (> 0: the game landed later).
+    // The offset between the game's ticks and our sequence: learned from the record's last press,
+    // matched by its fraction to one of our own presses of the last 8 commands, taken after two
+    // matches agree. No offset yet: the landing is counted in g_landNoOff only.
+    struct LandPredRec { int seq; float land, raw; };
+    struct PressRec    { int seq; float when; };
+    constexpr int kLandRing = 8;
+    inline LandPredRec g_preds[kLandRing] = {};
+    inline PressRec    g_pressRing[kLandRing] = {};
+    inline int  g_predN = 0, g_pressN = 0;               // entries written (ring index = n % kLandRing)
+    inline MJ::Rec g_rec{};                               // the record read at this decision
+    inline bool g_recOk = false;
+    inline bool g_tickOffOk = false;
+    inline int  g_tickOff = 0, g_tickOffCand = 0, g_tickOffConfirm = 0;
+    inline int  g_pressSeenTick = INT_MIN, g_landSeenTick = INT_MIN;
+    inline float g_pressSeenFrac = -1.f, g_landSeenFrac = -1.f;
+    // totals since injection (tests take differences; g_landErrMax is reset by the tests)
+    inline double g_landErrSum = 0.0, g_landRawSum = 0.0;
+    inline long  g_landErrN = 0, g_landMiss = 0, g_landNoOff = 0, g_landRepred = 0, g_tickOffChanges = 0;
+    inline float g_landErrMax = 0.f;                      // largest |err| since the tests' last reset
+    inline long  g_spamGameLater = 0;                     // spam penalties the game's record moved later than our memory
+
+    inline void PushPred(int seq, float land, float raw) { g_preds[g_predN++ % kLandRing] = { seq, land, raw }; }
+    inline void PushPress(int seq, float when) { g_pressRing[g_pressN++ % kLandRing] = { seq, when }; }
+    inline const LandPredRec* FindPred(int seq) {
+        for (int i = 0; i < kLandRing && i < g_predN; ++i) {
+            const LandPredRec& p = g_preds[(g_predN - 1 - i) % kLandRing];
+            if (p.seq == seq) return &p;
+        }
+        return nullptr;
+    }
+    inline void ResetLandMeasure() {
+        g_predN = g_pressN = 0; g_recOk = false;
+        g_pressSeenTick = g_landSeenTick = INT_MIN; g_pressSeenFrac = g_landSeenFrac = -1.f;
+        g_tickOffOk = false; g_tickOffConfirm = 0;   // learned again (a map change / reconnect moves it)
+    }
+    // A new press in the record: the offset from the matching press of ours.
+    inline void LearnTickOffset(int seq) {
+        if (g_rec.pressTick == g_pressSeenTick && g_rec.pressFrac == g_pressSeenFrac) return;
+        g_pressSeenTick = g_rec.pressTick; g_pressSeenFrac = g_rec.pressFrac;
+        bool found = false; int cand = 0;
+        for (int i = 0; i < kLandRing && i < g_pressN; ++i) {   // newest first
+            const PressRec& p = g_pressRing[(g_pressN - 1 - i) % kLandRing];
+            if (p.seq >= seq || seq - p.seq > kLandRing) continue;
+            if (std::fabs(p.when - g_rec.pressFrac) > 1.5f / 64.f) continue;
+            int c = g_rec.pressTick - p.seq;
+            if (g_tickOffOk && c == g_tickOff) { cand = c; found = true; break; }
+            if (!found) { cand = c; found = true; }
+        }
+        if (!found) return;
+        if (g_tickOffConfirm > 0 && cand == g_tickOffCand) ++g_tickOffConfirm;
+        else { g_tickOffCand = cand; g_tickOffConfirm = 1; }
+        if (g_tickOffConfirm >= 2 && (!g_tickOffOk || g_tickOff != cand)) {
+            if (g_tickOffOk) ++g_tickOffChanges;
+            Log::Info("[bhop] jump record tick offset %d%s", cand, g_tickOffOk ? " (moved)" : "");
+            g_tickOff = cand; g_tickOffOk = true;
+        }
+    }
+    // Once per decision, before any press is placed: reads the record, learns the offset, counts a
+    // finished landing (its command before this one; a landing in this command, seen through the
+    // client's prediction of part of the tick, waits for the next decision).
+    inline void LandMeasure(uintptr_t pawn, int seq) {
+        g_recOk = MJ::ReadRec(pawn, g_rec);
+        if (!g_recOk) return;
+        LearnTickOffset(seq);
+        if (g_landSeenTick == INT_MIN) { g_landSeenTick = g_rec.landTick; g_landSeenFrac = g_rec.landFrac; return; }   // baseline
+        if (g_rec.landTick == g_landSeenTick && g_rec.landFrac == g_landSeenFrac) return;
+        int dt = g_rec.landTick - g_landSeenTick;
+        if (dt > -4 && dt < 4) {   // the same landing predicted again (a packet came in): not a new one
+            ++g_landRepred; g_landSeenTick = g_rec.landTick; g_landSeenFrac = g_rec.landFrac; return;
+        }
+        if (!g_tickOffOk) { ++g_landNoOff; g_landSeenTick = g_rec.landTick; g_landSeenFrac = g_rec.landFrac; return; }
+        int ls = g_rec.landTick - g_tickOff;   // the landing's command in our sequence
+        if (ls >= seq) return;
+        g_landSeenTick = g_rec.landTick; g_landSeenFrac = g_rec.landFrac;
+        const LandPredRec* p = FindPred(ls);
+        if (!p) p = FindPred(ls - 1);
+        if (!p) {
+            ++g_landMiss;
+            if (g_dbgLandLog) Log::Info("[bhop] landing cmd %d + %.3f (vz %.0f): no prediction in it or the one before", ls, g_rec.landFrac, g_rec.landVz);
+            return;
+        }
+        float err = (float)(ls - p->seq) + g_rec.landFrac - p->land;
+        float rawErr = (float)(ls - p->seq) + g_rec.landFrac - p->raw;
+        ++g_landErrN; g_landErrSum += err; g_landRawSum += rawErr;
+        if (std::fabs(err) > g_landErrMax) g_landErrMax = std::fabs(err);
+        if (g_dbgLandLog)
+            Log::Info("[bhop] landing cmd %d + %.3f (vz %.0f) | predicted in cmd %d: %.3f (sweep %.3f, %s%s) | err %+.3f tick (sweep %+.3f)",
+                      ls, g_rec.landFrac, g_rec.landVz, p->seq, p->land, p->raw, g_dbgLandModel ? "hull" : "cube",
+                      g_dbgLandLift ? ", lift" : ", bias", err, rawErr);
+    }
+    // The record's last press relative to the start of command `seq` (ticks, negative), if usable.
+    inline bool GamePress(int seq, float& t) {
+        if (!g_recOk || !g_tickOffOk) return false;
+        int s = g_rec.pressTick - g_tickOff;
+        if (s >= seq || seq - s > 64) return false;
+        t = (float)(s - seq) + g_rec.pressFrac;
+        return true;
+    }
+
     // The earliest time in command `seq` at or after `want` for a press the spam penalty doesn't
-    // eat. No press remembered, one from another tick base (the sequence went back: map change,
-    // reconnect) or long ago: `want`.
+    // eat. The last press is the later of our own last press and the game's record of it
+    // (GamePress: the press the movement code saw, so also one it made itself or placed later than
+    // we asked; off with dbg.bhop_spam_own). Our memory stays: the record only has a command once
+    // the client predicted it, so our newest press may not be in it yet. No press, one from another
+    // tick base (the sequence went back: map change, reconnect) or long ago: `want`.
     inline float SpamFree(int seq, float want) {
-        if (g_lastPressTick < 0) return want;
-        int d = seq - g_lastPressTick;
-        if (d < 0 || d > 64) return want;
-        float min = g_lastPressWhen + SpamTicks() - (float)d;
+        bool any = false;
+        float last = 0.f;
+        if (g_lastPressTick >= 0) {
+            int d = seq - g_lastPressTick;
+            if (d >= 0 && d <= 64) { last = g_lastPressWhen - (float)d; any = true; }
+        }
+        float gp;
+        if (!g_dbgSpamOwn && GamePress(seq, gp)) {
+            if (!any || gp > last + 0.5f / 64.f) { if (any) ++g_spamGameLater; last = gp; }
+            any = true;
+        }
+        if (!any) return want;
+        float min = last + SpamTicks();
         return want > min ? want : min;
     }
 
@@ -314,6 +617,7 @@ namespace Movement {
             bool heldBefore = g_tick < 0 && (cmd.Buttons() & IN_JUMP) && !cmd.HasStep(IN_JUMP, true);
             bool wasHeld = g_tick >= 0 && g_press;   // the last command we sent ended with jump held
             g_tick = seq;
+            LandMeasure(ctx.pawn, seq);   // the game's jump record: landing error, offset, spam penalty
             g_airRepress = false;
             g_releaseStep = false;
             if (heldBefore) {
@@ -350,12 +654,13 @@ namespace Movement {
                 g_groundPresses = 0;
                 Vector3 v = Read<Vector3>(ctx.pawn + m_vecAbsVelocity);
                 bool fast = v.x * v.x + v.y * v.y >= kBhopAirMinSpeed * kBhopAirMinSpeed;
-                float f = (fast && !LegacyJump()) ? PredictLandFrac(ctx.pawn, kLandHorizon) : -1.f;
+                // the landing L (ticks from this tick's start) and the sweep's own time (`raw`, -1 none)
+                float raw = -1.f, land = -1.f;
+                if (fast && !LegacyJump()) land = PredictLanding(ctx.pawn, kLandHorizon, raw);
                 float shift = LandPhaseShift(ctx);
-                if (f >= 0.f) f += shift;
-                g_landPred = f;
-                if (f >= 0.f && f < kBhopAirPress) {
-                    float land = f - kLandBias;          // the landing L (ticks from this tick's start)
+                if (raw >= 0.f) { raw += shift; land += shift; PushPred(seq, land, raw); }
+                g_landPred = raw;
+                if (raw >= 0.f && land < kBhopAirPress - kLandBias) {
                     float want = land < 0.f ? 0.f : (land > kPressLast ? kPressLast : land);
                     // the last tick's air press, still held: kept when it is inside this landing's window (finding 4)
                     bool keep = false;
@@ -388,6 +693,7 @@ namespace Movement {
             bool press = g_mode != Release;
             if (g_mode == PressAir || g_mode == Repress || g_mode == PressGround) {
                 g_lastPressTick = seq; g_lastPressWhen = g_when;
+                PushPress(seq, g_when);
             }
             if (press && !g_press) ++g_jumps;
             g_press = press;
@@ -437,6 +743,7 @@ namespace Movement {
     inline void ResetBhop() {
         g_tick = -1; g_press = false; g_airPressed = false; g_groundPresses = 0;
         g_lastPressTick = -1; g_lastPressWhen = 0.f;   // finding 8: the spam-penalty memory too
+        ResetLandMeasure();
     }
 
     // Called from hkCreateMove after the original, before aimbot / anti-aim (the CRC is

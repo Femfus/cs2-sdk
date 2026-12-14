@@ -578,8 +578,13 @@ namespace OnlineLog {
         static double s_phaseSum = 0.0;
         static int    s_phaseN = 0;
         static long   s_sameTick = 0;
+        // and the landing error against the game's jump record (Movement::LandMeasure)
+        static double s_landSum = 0.0;
+        static long   s_landN = 0, s_landMiss = 0, s_landNoOff = 0, s_spamLater = 0;
         int  phN = Movement::g_landPhaseN - s_phaseN;
         long sameTick = Movement::g_seqNewSameTick - s_sameTick;
+        long landN = Movement::g_landErrN - s_landN, landMiss = Movement::g_landMiss - s_landMiss;
+        long landNoOff = Movement::g_landNoOff - s_landNoOff, spamLater = Movement::g_spamGameLater - s_spamLater;
         if (phN > 0 || sameTick > 0) {
             char ph[64] = "";
             if (phN > 0) snprintf(ph, sizeof(ph), "landing phase avg %.2f (%d decisions%s)",
@@ -587,6 +592,11 @@ namespace OnlineLog {
             if (sameTick > 0) Log::Info("[olog] bhop %s%snew commands on a repeated client_tick %ld", ph, ph[0] ? " | " : "", sameTick);
             else              Log::Info("[olog] bhop %s", ph);
         }
+        if (landN > 0 || landMiss > 0 || landNoOff > 0)
+            Log::Info("[olog] bhop landing vs the game's record: %ld compared, err avg %+.3f tick | no prediction %ld | no tick offset %ld | spam penalty later by the record %ld",
+                      landN, landN > 0 ? (Movement::g_landErrSum - s_landSum) / landN : 0.0, landMiss, landNoOff, spamLater);
+        s_landSum = Movement::g_landErrSum; s_landN = Movement::g_landErrN; s_landMiss = Movement::g_landMiss;
+        s_landNoOff = Movement::g_landNoOff; s_spamLater = Movement::g_spamGameLater;
         s_phaseSum = Movement::g_landPhaseSum; s_phaseN = Movement::g_landPhaseN; s_sameTick = Movement::g_seqNewSameTick;
         HopClear();
     }

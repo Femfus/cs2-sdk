@@ -9,6 +9,7 @@
 #include "GameState.hpp"
 #include <atomic>
 #include <cmath>
+#include <cstring>
 
 // Engine ray trace (CGameTraceManager::TraceShape), shared by the third-person camera
 // collision and the visibility check.
@@ -111,9 +112,20 @@ namespace Trace {
 
         // SEH-guarded, POD only. Returns fraction in [0,1]; 1 when nothing was hit.
         // *hitEnt gets the entity the trace stopped on (0 if none or unknown offset).
+        // The trace result's start position and hit normal, relative to the fraction: start
+        // 0x78, normal 0x90, fraction 0xAC in the result layout other CS2 code uses (the
+        // euphoria source's trace result struct); only the fraction offset is read from the game.
+        // Checked on every use (Hull): the start read back must equal the start passed in.
+        constexpr uint32_t kStartBeforeFraction  = 0x34;
+        constexpr uint32_t kNormalBeforeFraction = 0x1C;
+
+        // hull6: mins xyz + maxs xyz of the box (nullptr: a cube of `half`). out7 (optional): the
+        // result's start position (3 floats), hit normal (3) and 1 when read (out7[6]).
         inline float RawFraction(uintptr_t skip, const Vector3* start, const Vector3* end,
-                                 uint64_t mask, uint8_t layer, float half, uintptr_t* hitEnt) {
+                                 uint64_t mask, uint8_t layer, float half, uintptr_t* hitEnt,
+                                 const float* hull6 = nullptr, float* out7 = nullptr) {
             *hitEnt = 0;
+            if (out7) out7[6] = 0.f;
             __try {
                 void* mgr = *reinterpret_cast<void**>(g_mgrGlobal);
                 if (!mgr) return -2.f;   // no physics world (loading): not traced
@@ -121,9 +133,9 @@ namespace Trace {
                 alignas(16) uint8_t filter[0x80] = {};
                 alignas(16) uint8_t trace[0x200] = {};
                 // mins == maxs makes InitRay build a line ray (type 0), else a hull
-                const float hull[6] = { -half, -half, -half, half, half, half };
+                const float cube[6] = { -half, -half, -half, half, half, half };
 
-                fInitRay(ray, hull);
+                fInitRay(ray, hull6 ? hull6 : cube);
                 fInitTrace(trace);
                 // same field init CAM_Think does before InitFilter (inlined ctor)
                 *reinterpret_cast<uintptr_t*>(filter + 0x00) = g_filterVt;
@@ -144,6 +156,11 @@ namespace Trace {
                 InterlockedIncrement(&g_calls);
                 float f = *reinterpret_cast<float*>(trace + o_fraction);
                 if (o_hitEntity) *hitEnt = *reinterpret_cast<uintptr_t*>(trace + o_hitEntity);
+                if (out7 && o_fraction >= kStartBeforeFraction) {
+                    memcpy(out7, trace + o_fraction - kStartBeforeFraction, 12);
+                    memcpy(out7 + 3, trace + o_fraction - kNormalBeforeFraction, 12);
+                    out7[6] = 1.f;
+                }
                 if (!(f >= 0.f && f <= 1.f)) return 1.f;
                 return f;
             } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -307,6 +324,34 @@ namespace Trace {
                      uint64_t mask, uint8_t layer, float half, uintptr_t& hit) {
         bool traced;
         return Ray(skip, start, end, mask, layer, half, hit, traced);
+    }
+
+    // A box trace (mins / maxs around the start and the end, e.g. a player's collision hull) that
+    // also gives the normal of the surface it stopped on. `normalOk`: the normal was read and the
+    // result layout checked out on this call (the result's start position equals `start`, the
+    // normal is a unit vector); false also when nothing was hit. Returns 1 (clear) when tracing is
+    // unavailable, like Fraction.
+    inline float Hull(uintptr_t skip, const Vector3& start, const Vector3& end, const Vector3& mins,
+                      const Vector3& maxs, uint64_t mask, uint8_t layer, Vector3& normal, bool& normalOk) {
+        normal = {}; normalOk = false;
+        if (!Ok()) return 1.f;
+        if (!detail::Finite(start) || !detail::Finite(end) || !detail::Finite(mins) || !detail::Finite(maxs)) {
+            detail::g_refused.fetch_add(1, std::memory_order_relaxed);
+            return 1.f;
+        }
+        const float hull[6] = { mins.x, mins.y, mins.z, maxs.x, maxs.y, maxs.z };
+        float out[7] = {};
+        uintptr_t hit = 0;
+        float f = detail::RawFraction(skip, &start, &end, mask, layer, 0.f, &hit, hull, out);
+        if (f == -2.f) { detail::g_refused.fetch_add(1, std::memory_order_relaxed); return 1.f; }
+        if (f < 0.f) { detail::Pause(start, end); return 1.f; }
+        if (f < 1.f && out[6] == 1.f) {
+            Vector3 s{ out[0], out[1], out[2] }, n{ out[3], out[4], out[5] };
+            float len = n.x * n.x + n.y * n.y + n.z * n.z;
+            bool same = std::fabs(s.x - start.x) < 0.01f && std::fabs(s.y - start.y) < 0.01f && std::fabs(s.z - start.z) < 0.01f;
+            if (same && len > 0.98f && len < 1.02f) { normal = n; normalOk = true; }
+        }
+        return f;
     }
 
     // Fraction of the way from start to end before something matching `mask` is hit

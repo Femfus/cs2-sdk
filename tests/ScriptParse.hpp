@@ -195,6 +195,7 @@ namespace Tests { namespace Script {
         // counters (tests/ScriptCounters.hpp)
         "ground0_pct", "jump_cancels", "user_strips", "seed_tick_diff", "fb_traces", "gate_dropped", "gate_unfixable", "truth_other",
         "aa_ticks", "aa_active_pct", "aa_yield_ticks", "aa_fires", "aa_fire_fake",
+        "land_pred_n", "land_err_avg", "land_err_max", "land_raw_avg", "land_miss", "land_nooff",
         // world visuals (features/World.hpp; tests/ScriptWorld.hpp, tests/scripts/world.txt, world_eject.txt)
         "world_light_ok", "world_pp_ok", "world_on", "world_light_calls", "world_light_writes", "world_light_restores",
         "world_lights_applied", "world_light_scale", "world_light_ratio", "world_light_ratio_err", "world_vt_other",
