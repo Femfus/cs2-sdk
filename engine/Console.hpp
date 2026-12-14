@@ -128,9 +128,15 @@ namespace Console {
         return true;
     }
 
+    // Formatted Exec. A line that does not fit (>= 512 chars) is not sent: cut mid-token it
+    // would run a different command (one log line, false).
     inline bool ExecF(const char* fmt, ...) {
         char buf[512];
-        va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+        va_list a; va_start(a, fmt); int n = vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+        if (n < 0 || n >= (int)sizeof(buf)) {
+            Log::Warn("[console] command too long (%d chars, max %d), not sent: \"%.80s...\"", n, (int)sizeof(buf) - 1, buf);
+            return false;
+        }
         return Exec(buf);
     }
 

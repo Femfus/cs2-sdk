@@ -1,5 +1,6 @@
 #pragma once
 #include <Windows.h>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -129,8 +130,13 @@ namespace Autowall {
                          vd_rangeMod = 0, vd_bullets = 0;
         inline uintptr_t m_pItemServices = 0, m_bHasHelmet = 0;
 
-        // game_trace result (Trace.hpp's 0x200 is enough, the record is ~0xC0)
-        constexpr uint32_t kGtHitEntity = 0x08, kGtHitbox = 0x10, kHbHitgroup = 0x38;
+        // game_trace result (Trace.hpp's 0x200 is enough, the record is ~0xC0). The hit entity
+        // offset is Trace.hpp's, resolved from code (o_hitEntity; 0x08 on build 2000951);
+        // autowall stays off without it. The hitbox pointer / hitgroup offsets have no code
+        // anchor here: they are checked on the first hits instead (CheckHitgroup), and a
+        // layout that gives no valid hitgroup switches autowall off with one log line.
+        constexpr uint32_t kGtHitbox = 0x10, kHbHitgroup = 0x38;
+        inline uint32_t o_gtHitEntity = 0;
 
         alignas(16) inline uint8_t g_td[kTdSize];
         alignas(16) inline uint8_t g_filter[0x80];
@@ -157,7 +163,7 @@ namespace Autowall {
             return false;
         }
 
-        struct RawOut { float damage; int hitgroup; int walls; int records; int found; };
+        struct RawOut { float damage; int hitgroup; int walls; int records; int found; int hbNull; };
 
         // The game's own init of a game_trace before GetTraceInfo (client+0x7F9370, also
         // inline at +0x8885DF): ray-ish part at +0x30 gets 1.0 at +0xC, then fields, then
@@ -171,15 +177,24 @@ namespace Autowall {
             fInitTraceInfo(gt);
         }
 
+        // The TraceData destructor after a fault inside the chain (own SEH frame: the
+        // half-built object may fault again; then it is left as it is).
+        inline void DtorAfterFault(void* td) {
+            __try { fDtor(td); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
         // SEH-guarded, POD only. 1 = ran (out->found says if the target was reached), -1 = exception.
+        // The TraceData destructor runs on both paths once InitTraceData has run.
         inline int RawRun(uintptr_t skip, const Vector3* eye, const Vector3* delta, float dmg, float pen,
                           float rangeMod, int team, uintptr_t target, RawOut* out) {
-            out->damage = 0.f; out->hitgroup = 0; out->walls = 0; out->records = 0; out->found = 0;
+            out->damage = 0.f; out->hitgroup = 0; out->walls = 0; out->records = 0; out->found = 0; out->hbNull = 0;
+            volatile bool created = false;
             __try {
                 uint8_t* td = g_td;
                 uint8_t* f  = g_filter;
                 memset(f, 0, sizeof(g_filter));
                 fInitTraceData(td);
+                created = true;              // (a fault inside the init itself: nothing to destroy safely)
                 fInitFilter(f, reinterpret_cast<void*>(skip), Trace::kMaskShot, 3, 0x0F);
                 f[o_fOrByte] |= v_fOrByte;
                 *reinterpret_cast<uint64_t*>(f + o_fOrQword) |= v_fOrQword;
@@ -200,29 +215,36 @@ namespace Autowall {
                     uint16_t ex = *reinterpret_cast<uint16_t*>(e + o_exitIdx);
                     // record +4 (curFrac), as the game's call: movss xmm2,[r12+4] in kSigInfo
                     fGetTraceInfo(td, g_gt, *reinterpret_cast<float*>(e + 4), elems + (size_t)ex * s_elem);
-                    if (*reinterpret_cast<uintptr_t*>(g_gt + kGtHitEntity) != target) continue;   // air, or another player: the bullet carries on
+                    if (*reinterpret_cast<uintptr_t*>(g_gt + o_gtHitEntity) != target) continue;   // air, or another player: the bullet carries on
                     out->found  = 1;
                     out->damage = *reinterpret_cast<float*>(e + 8);
                     out->walls  = solid;
                     uint8_t* hb = *reinterpret_cast<uint8_t**>(g_gt + kGtHitbox);
+                    out->hbNull = hb ? 0 : 1;
                     out->hitgroup = hb ? *reinterpret_cast<int*>(hb + kHbHitgroup) : 0;
                     break;
                 }
+                created = false;
                 fDtor(td);
                 return 1;
             } __except (EXCEPTION_EXECUTE_HANDLER) {
+                if (created) DtorAfterFault(g_td);
                 return -1;
             }
         }
 
-        // ---- debug counters ----
+        // ---- debug counters (game thread writes, the debug line reads / resets: atomics) ----
         inline volatile LONG g_calls  = 0;
-        inline double        g_usSum  = 0.0;   // since the last Stats() read
-        inline long          g_usN    = 0;
-        inline float         g_usMax  = 0.f;
-        inline float         g_lastDmg = -1.f; // last Damage() result (-1 none yet)
-        inline int           g_lastWalls = 0;
+        inline std::atomic<int64_t> g_nsSum{ 0 };   // since the last TakeCost (nanoseconds)
+        inline std::atomic<long>    g_usN{ 0 };
+        inline std::atomic<int64_t> g_nsMax{ 0 };
+        inline std::atomic<float>   g_lastDmg{ -1.f };   // last Damage() result (-1 none yet)
+        inline std::atomic<int>     g_lastWalls{ 0 };
         inline LARGE_INTEGER g_qpf{};
+
+        // Hitbox / hitgroup layout check (kGtHitbox / kHbHitgroup), see CheckHitgroup.
+        constexpr int kHgBadMax = 3;
+        inline int  g_hgGood = 0, g_hgBadRun = 0;
 
         inline uintptr_t SchemaField(const char* const* classes, int n, const char* field) {
             for (int i = 0; i < n; ++i) {
@@ -248,6 +270,13 @@ namespace Autowall {
         auto inCode = [](uintptr_t p) { return Pattern::InCode("client.dll", p); };
         Pattern::Range img = Pattern::Image("client.dll");
         auto inImage = [&](uintptr_t p) { return p >= img.begin && p < img.end; };
+
+        // the hit entity offset of the trace result comes from Trace.hpp's code anchor
+        Trace::Resolve();
+        o_gtHitEntity = Trace::detail::o_hitEntity;
+        if (!o_gtHitEntity || o_gtHitEntity >= 0x80 || (o_gtHitEntity & 7))
+            return fail("trace result hit-entity offset not resolved by Trace.hpp");
+        g_hgGood = g_hgBadRun = 0;
 
         uintptr_t a = Unique(kSigFire, "FireBullet trace block");
         uintptr_t b = Unique(kSigPenAll, "PenetrateAll call");
@@ -371,10 +400,10 @@ namespace Autowall {
 
         g_ok = true;
         Log::Ok("[autowall] FireBullet chain: CreateTrace=client+0x%llX PenetrateAll=client+0x%llX GetTraceInfo=client+0x%llX "
-                "records@+0x%X/+0x%X elems@+0x%X x0x%X filter|=[+0x%X]0x%X,[+0x%X]0x%llX vdata@+0x%X",
+                "records@+0x%X/+0x%X elems@+0x%X x0x%X filter|=[+0x%X]0x%X,[+0x%X]0x%llX vdata@+0x%X hit_entity@+0x%X",
                 (unsigned long long)((uintptr_t)fCreateTrace - img.begin), (unsigned long long)(pa - img.begin),
                 (unsigned long long)((uintptr_t)fGetTraceInfo - img.begin), o_count, o_updates, o_elems, s_elem,
-                o_fOrByte, v_fOrByte, o_fOrQword, (unsigned long long)v_fOrQword, (unsigned)o_vdata);
+                o_fOrByte, v_fOrByte, o_fOrQword, (unsigned long long)v_fOrQword, (unsigned)o_vdata, o_gtHitEntity);
         return true;
     }
 
@@ -503,6 +532,30 @@ namespace Autowall {
         return best;
     }
 
+    // The hitbox / hitgroup layout check on a hit of the target. The result is used as
+    // before either way (no hitbox: hitgroup 0, out of range: 0); a layout that keeps giving
+    // bad values switches autowall off with one log line: a hitgroup outside 0..10 kHgBadMax
+    // times in a row (x4 once a good one was seen), or no hitbox pointer on the first
+    // kHgBadMax x 3 hits with none good yet.
+    inline void CheckHitgroup(const detail::RawOut& o) {
+        using namespace detail;
+        if (!o.hbNull && o.hitgroup >= 0 && o.hitgroup <= 10) {
+            if (!g_hgGood) Log::Ok("[autowall] hitbox layout check: first hit on the target has hitgroup %d (hitbox@+0x%X, hitgroup@+0x%X)",
+                                   o.hitgroup, kGtHitbox, kHbHitgroup);
+            ++g_hgGood; g_hgBadRun = 0;
+            return;
+        }
+        if (o.hbNull && g_hgGood) return;                 // a hit without a hitbox after good ones: not the layout
+        ++g_hgBadRun;
+        int limit = o.hbNull ? kHgBadMax * 3 : (g_hgGood ? kHgBadMax * 4 : kHgBadMax);
+        if (g_hgBadRun >= limit) {
+            Log::Error("[autowall] hitbox layout check failed %d times in a row (%s, hitgroup %d; hitbox@+0x%X, hitgroup@+0x%X): "
+                       "the trace result layout changed, autowall off (ragebot stays visible-only)",
+                       g_hgBadRun, o.hbNull ? "no hitbox pointer" : "hitgroup out of range", o.hitgroup, kGtHitbox, kHbHitgroup);
+            g_ok = false;
+        }
+    }
+
     // Predicted damage to `target` of a bullet from `eye` through `point` (walls included),
     // 0 when it doesn't reach the target. hitgroup / walls: what it hits, and how many
     // penetration records came before. Begin() must have succeeded this tick.
@@ -523,9 +576,11 @@ namespace Autowall {
         QueryPerformanceCounter(&t1);
         InterlockedIncrement(&g_calls);
         if (g_qpf.QuadPart > 0) {
-            float us = (float)((double)(t1.QuadPart - t0.QuadPart) * 1e6 / (double)g_qpf.QuadPart);
-            g_usSum += us; ++g_usN;
-            if (us > g_usMax) g_usMax = us;
+            int64_t ns = (int64_t)((double)(t1.QuadPart - t0.QuadPart) * 1e9 / (double)g_qpf.QuadPart);
+            g_nsSum.fetch_add(ns, std::memory_order_relaxed);
+            g_usN.fetch_add(1, std::memory_order_relaxed);
+            int64_t mx = g_nsMax.load(std::memory_order_relaxed);
+            while (ns > mx && !g_nsMax.compare_exchange_weak(mx, ns, std::memory_order_relaxed)) {}
         }
         if (rc < 0) {
             int n = g_pause.Fault();
@@ -535,6 +590,7 @@ namespace Autowall {
         }
         walls = o.walls;
         g_lastWalls = o.walls;
+        if (o.found) CheckHitgroup(o);
         if (!o.found || !(o.damage > 0.f) || !std::isfinite(o.damage)) { g_lastDmg = 0.f; return 0.f; }
         hitgroup = (o.hitgroup >= 0 && o.hitgroup <= 10) ? o.hitgroup : 0;
         float d = Scale(o.damage, hitgroup, target, g_weapon) * ExpectedPellets((point - eye).Length());
@@ -544,13 +600,14 @@ namespace Autowall {
 
     // ---- debug ----
     inline long  Calls()     { return detail::g_calls; }
-    inline float LastDamage(){ return detail::g_lastDmg; }
-    inline int   LastWalls() { return detail::g_lastWalls; }
+    inline float LastDamage(){ return detail::g_lastDmg.load(std::memory_order_relaxed); }
+    inline int   LastWalls() { return detail::g_lastWalls.load(std::memory_order_relaxed); }
     // Average / max microseconds per Damage() since the last call of this (debug line).
     inline void TakeCost(float& avg, float& mx, long& n) {
-        n   = detail::g_usN;
-        avg = n ? (float)(detail::g_usSum / (double)n) : 0.f;
-        mx  = detail::g_usMax;
-        detail::g_usSum = 0.0; detail::g_usN = 0; detail::g_usMax = 0.f;
+        n = detail::g_usN.exchange(0, std::memory_order_relaxed);
+        int64_t sum = detail::g_nsSum.exchange(0, std::memory_order_relaxed);
+        int64_t m   = detail::g_nsMax.exchange(0, std::memory_order_relaxed);
+        avg = n ? (float)((double)sum / 1000.0 / (double)n) : 0.f;
+        mx  = (float)((double)m / 1000.0);
     }
 }
