@@ -39,6 +39,7 @@ struct TickContext {
         cmd.input = input;
         cmd.cmd   = usercmd;
         cmd.dirty = false;
+        cmd.NoteGameSteps();          // the game's own steps: Finish's step check keeps them
         active    = isActive;
         client     = Offsets::ClientBase();
         controller = GetLocalController(client);

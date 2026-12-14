@@ -101,6 +101,9 @@ namespace UserCmd {
     inline bool g_dbgNoAlloc = false;
     // Key changes / button steps that got no step object (tests: stop_phys, "steps").
     inline volatile LONG g_stepsDropped = 0;
+    // Cmd::Finish's step check: commands it fixed, our steps it dropped for that, commands
+    // that still fail (the game's own steps do).
+    inline volatile LONG g_gateFixed = 0, g_gateDropped = 0, g_gateUnfixable = 0;
 
     // ---- raw helpers: no SEH, only call them from inside a __try ----
     namespace Raw {
@@ -217,9 +220,10 @@ namespace UserCmd {
         // when the command has no object at all (a CS2 that has had no keyboard / mouse input:
         // the class is then checked by RTTI, engine/StepAlloc.hpp; f.rep may be null before).
         // StepOntoFree, when no object can be had at all (allocator off, or at its cap): the
-        // button goes onto a step that has no button yet (a mouse step), at that step's time;
-        // its view deltas stay (the aimed path strips them anyway). StepRetime: at `when`
-        // instead (Cmd::SetHeld: a key held from the start of the tick).
+        // button goes onto the step without a button (a mouse step) whose time is nearest to
+        // `when`, at that step's time; its view deltas stay (the aimed path strips them
+        // anyway). StepRetime: at `when` instead, moved earlier or later to stay in time order
+        // (Cmd::SetHeld: a key held from the start of the tick; a press at a subtick time).
         // False if no step could be added: the button bits alone then act one tick later.
         inline bool AddStep(CBaseUserCmdPB* base, uint64_t button, bool pressed, float when, int flags) {
             auto& f = base->subtick_moves;
@@ -230,23 +234,29 @@ namespace UserCmd {
             auto* rep = f.rep;                                     // after SpareIndex: it may have grown the list
             if (si < 0 || !rep) {
                 if (!(flags & StepOntoFree) || !rep) { InterlockedIncrement(&g_stepsDropped); return false; }
-                for (int i = 0; i < n; ++i) {
+                int best = -1;
+                float bestD = 0.f;
+                for (int i = 0; i < n; ++i) {                      // the free step nearest to `when` (the first of equals)
                     CSubtickMoveStep* m = rep->elements[i];
                     if (!m || m->button) continue;
-                    m->has_bits |= CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED | CSUBTICKMOVESTEP_BITS_WHEN;
-                    m->button  = button;
-                    m->pressed = pressed;
-                    if (flags & StepRetime) {
-                        m->when = when;
-                        int pos = i;
-                        for (; pos > 0 && rep->elements[pos - 1] && rep->elements[pos - 1]->when > when; --pos)
-                            rep->elements[pos] = rep->elements[pos - 1];
-                        rep->elements[pos] = m;
-                    }
-                    return true;
+                    float d = fabsf(m->when - when);
+                    if (best < 0 || d < bestD) { best = i; bestD = d; }
                 }
-                InterlockedIncrement(&g_stepsDropped);
-                return false;
+                if (best < 0) { InterlockedIncrement(&g_stepsDropped); return false; }
+                CSubtickMoveStep* m = rep->elements[best];
+                m->has_bits |= CSUBTICKMOVESTEP_BITS_BUTTON | CSUBTICKMOVESTEP_BITS_PRESSED | CSUBTICKMOVESTEP_BITS_WHEN;
+                m->button  = button;
+                m->pressed = pressed;
+                if (flags & StepRetime) {
+                    m->when = when;
+                    int pos = best;
+                    for (; pos > 0 && rep->elements[pos - 1] && rep->elements[pos - 1]->when > when; --pos)
+                        rep->elements[pos] = rep->elements[pos - 1];
+                    for (; pos + 1 < n && rep->elements[pos + 1] && rep->elements[pos + 1]->when < when; ++pos)
+                        rep->elements[pos] = rep->elements[pos + 1];
+                    rep->elements[pos] = m;
+                }
+                return true;
             }
             CSubtickMoveStep* st = rep->elements[si];
             if (!st) return false;
@@ -486,8 +496,8 @@ namespace UserCmd {
             *value   = (*value   & ~kMoveKeys) | sent;
             *changed = (*changed & ~kMoveKeys) | (prevSent ^ sent);
             if (CInButtonStatePB* pb = base->buttons_pb) {   // protobuf copy, if already filled
-                if (pb->buttonstate1 & kMoveKeys) pb->buttonstate1 = (pb->buttonstate1 & ~kMoveKeys) | sent;
-                if (pb->buttonstate2 & kMoveKeys) pb->buttonstate2 = (pb->buttonstate2 & ~kMoveKeys) | (prevSent ^ sent);
+                if (pb->has_bits & CINBUTTONSTATEPB_BITS_BUTTONSTATE1) pb->buttonstate1 = (pb->buttonstate1 & ~kMoveKeys) | sent;
+                if (pb->has_bits & CINBUTTONSTATEPB_BITS_BUTTONSTATE2) pb->buttonstate2 = (pb->buttonstate2 & ~kMoveKeys) | (prevSent ^ sent);
             }
         }
 
@@ -748,6 +758,65 @@ namespace UserCmd {
             }
             return true;
         }
+
+        // Makes the list pass GateOk by dropping steps the SDK added (not in `game`, the live
+        // steps the game's CreateMove left): ours that are out of time order against the
+        // steps kept before them or the game's after them, outside [0, 1] or with a button
+        // the server refuses; then, over 32, ours from the end, angle-only ones first. The
+        // game's steps are never touched. Dropped objects are emptied and stay behind the
+        // live ones (Commit). Returns the steps dropped (0 = nothing to do), -1 if the list
+        // still fails (the game's own steps do: nothing more is dropped).
+        inline int EnforceGate(CBaseUserCmdPB* base, CSubtickMoveStep* const* game, int ng) {
+            int count = 0;
+            if (GateOk(base, count)) return 0;
+            auto& f = base->subtick_moves;
+            auto* rep = f.rep;
+            int n = f.current_size;
+            if (!rep || n <= 0 || n > kMaxSteps) return -1;
+            auto isGame = [&](const CSubtickMoveStep* st) {
+                for (int j = 0; j < ng; ++j) if (game[j] == st) return true;
+                return false;
+            };
+            auto badButton = [](const CSubtickMoveStep* st) {
+                if (!(st->has_bits & CSUBTICKMOVESTEP_BITS_BUTTON) || !st->button) return false;
+                uint64_t b = st->button;
+                return (b & (b - 1)) != 0 || (b & ~0xE1Full) != 0;
+            };
+            bool mine[kMaxSteps];
+            float sufMin[kMaxSteps + 1];                       // earliest game step at or after i
+            sufMin[n] = 1.f;
+            for (int i = n - 1; i >= 0; --i) {
+                CSubtickMoveStep* st = rep->elements[i];
+                mine[i] = st && !isGame(st);
+                float w = (st && !mine[i]) ? st->when : 1.f;
+                sufMin[i] = w < sufMin[i + 1] ? w : sufMin[i + 1];
+            }
+            CSubtickMoveStep* keep[kMaxSteps]; bool keepMine[kMaxSteps]; int nk = 0;
+            CSubtickMoveStep* drop[kMaxSteps]; int nd = 0;
+            float last = 0.f;
+            for (int i = 0; i < n; ++i) {
+                CSubtickMoveStep* st = rep->elements[i];
+                if (!st) continue;                             // no object: nothing to keep or lose
+                if (!mine[i]) { keep[nk] = st; keepMine[nk++] = false; if (st->when > last) last = st->when; continue; }
+                bool ok = st->when >= last && st->when <= 1.f && st->when <= sufMin[i + 1] && !badButton(st);
+                if (ok) { keep[nk] = st; keepMine[nk++] = true; last = st->when; }
+                else drop[nd++] = st;
+            }
+            for (int pass = 0; pass < 2 && nk > 32; ++pass) {   // 0: our angle-only steps, 1: any of ours
+                for (int i = nk - 1; i >= 0 && nk > 32; --i) {
+                    if (!keepMine[i] || (pass == 0 && !AngleOnly(keep[i]))) continue;
+                    drop[nd++] = keep[i];
+                    for (int j = i; j + 1 < nk; ++j) { keep[j] = keep[j + 1]; keepMine[j] = keepMine[j + 1]; }
+                    --nk;
+                }
+            }
+            if (!nd) return -1;
+            CSubtickMoveStep* out[kMaxSteps]; int no = 0;
+            for (int i = 0; i < nk; ++i) out[no++] = keep[i];
+            for (int i = 0; i < nd; ++i) { ClearStep(drop[i]); out[no++] = drop[i]; }
+            Commit(f, out, no, nk);
+            return GateOk(base, count) ? nd : -1;
+        }
     }
 
     namespace Raw {
@@ -826,6 +895,8 @@ namespace UserCmd {
         void* cmd   = nullptr;          // CUserCmd
         volatile bool dirty = false;    // edited since the last CRC refresh (set before the first write)
         int64_t heldKeys = -1;          // SetMoveKeys on this call: the movement keys held all tick (-1 = the player's)
+        CSubtickMoveStep* gameSteps[kMaxSteps] = {};   // the live steps the game's CreateMove left (NoteGameSteps)
+        int nGameSteps = -1;            // -1: not noted (Finish then leaves the list alone)
 
         bool Ok() const { return input && cmd; }
         uintptr_t C() const { return reinterpret_cast<uintptr_t>(cmd); }
@@ -1244,9 +1315,41 @@ namespace UserCmd {
                 reinterpret_cast<fn_t>(vt[6])(input, cmd);
             } __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
-        // End of hkCreateMove: one refresh covers every edit of this call.
+        // Right after the original CreateMove (TickContext::Build): which live steps are the
+        // game's, so Finish can tell ours apart.
+        void NoteGameSteps() {
+            nGameSteps = -1;
+            if (!cmd) return;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base) return;
+                auto& f = base->subtick_moves;
+                int n = f.current_size;
+                if (n < 0 || n > kMaxSteps || (n > 0 && !f.rep)) return;
+                for (int i = 0; i < n; ++i) gameSteps[i] = f.rep->elements[i];
+                nGameSteps = n;
+            } __except (EXCEPTION_EXECUTE_HANDLER) { nGameSteps = -1; }
+        }
+        // The server drops every step of a command that fails its step check (Raw::GateOk):
+        // our added steps that break it are dropped instead (Raw::EnforceGate), the game's kept.
+        void EnforceGate() {
+            if (!cmd || nGameSteps < 0) return;
+            int r = 0;
+            __try {
+                CBaseUserCmdPB* base = Raw::Base(C());
+                if (!base) return;
+                r = Raw::EnforceGate(base, gameSteps, nGameSteps);
+            } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+            if (r > 0) {
+                InterlockedIncrement(&g_gateFixed);
+                InterlockedAdd(&g_gateDropped, r);
+            } else if (r < 0) {
+                InterlockedIncrement(&g_gateUnfixable);
+            }
+        }
+        // End of hkCreateMove: one refresh covers every edit of this call (after the step check).
         void Finish() {
-            if (dirty) { RefreshCrc(); dirty = false; }
+            if (dirty) { EnforceGate(); RefreshCrc(); dirty = false; }
         }
     };
 }
