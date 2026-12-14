@@ -49,6 +49,8 @@ DWORD WINAPI MainThread(LPVOID) {
     // waits for render-thread teardown and for every hook call to return (R7)
     bool idle = Hooks::Shutdown();
     if (!idle) {                          // something is still executing our code: never free it
+        // the instance mutex stays held too, so no second copy can stack its hooks on ours
+        Log::Warn("unload refused: this copy stays loaded; restart the game before injecting again");
         Tests::MarkUnloaded(false);       // (the log stays open: hooks may still write to it)
         return 0;
     }
@@ -67,7 +69,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_hInst = hInst;
         DisableThreadLibraryCalls(hInst);
-        CreateThread(nullptr, 0, MainThread, nullptr, 0, nullptr);
+        if (HANDLE t = CreateThread(nullptr, 0, MainThread, nullptr, 0, nullptr)) CloseHandle(t);
     }
     return TRUE;
 }

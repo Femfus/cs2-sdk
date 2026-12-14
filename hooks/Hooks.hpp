@@ -48,9 +48,12 @@ namespace Hooks {
     inline HWND                    g_hWnd              = nullptr;
     inline bool                    g_ImGuiInit         = false;
     inline uintptr_t               g_client_base       = 0;
-    inline std::atomic<bool>       g_unloading{ false };        // set by the eject thread
+    inline std::atomic<bool>&      g_unloading        = InFlight::g_unloading; // set by the eject thread
     inline volatile bool           g_cleanedUp         = false; // set once teardown is done (render or eject thread)
     inline bool                    g_wndProcRestored   = true;  // false: someone subclassed over us, DLL must stay
+    inline bool                    g_wndProcInstalled  = false; // SetWindowLongPtrW really put hkWndProc in
+    inline bool                    g_imguiAlive        = false; // teardown could not shut ImGui down yet
+    inline IDXGISwapChain*         g_pSwapChain        = nullptr; // the one ImGui draws on (not AddRef'd)
 
     // Held by Present (our part of the frame), ResizeBuffers and teardown, so the eject
     // thread's fallback teardown can never run while a frame or a resize uses ImGui or the
@@ -81,18 +84,20 @@ namespace Hooks {
 
     using tGetFlag = bool(__cdecl*)(void* window);
     inline tGetFlag  pGetRel     = nullptr;
-    inline tGetFlag  pGetGrab    = nullptr;
-    inline tCursorFn pCursorVis  = nullptr;
 
     // Real SDL window, cached from the game's own calls (never null once seen).
-    // Default saved state to "in game" (relative on) so a restore can never freeze look.
-    inline void* g_sdlWindow   = nullptr;
-    inline bool  g_savedRel    = true;
+    // g_savedRel: what the game wants; read from SDL when the menu takes the mouse, then
+    // kept current by the game's own calls. Default "in game" so a restore never freezes look.
+    inline void* g_sdlWindow     = nullptr;
+    inline bool  g_savedRel      = true;
+    inline bool  g_menuMouseHeld = false;   // the menu took the mouse; it must be handed back
 
     bool __cdecl hkSetRelMouse(void* window, bool enabled) {
         InFlight::Guard inflight(InFlight::SetRelMouse);   // R7: unload waits for this hook to return
         if (window) g_sdlWindow = window;        // guaranteed-correct window handle
-        if (!Menu::g_open) g_savedRel = enabled;  // track what the game actually wants
+        // every call here is the game's (ours go through the trampoline), also while the menu
+        // is open: ESC opens the pause menu (rel off) and closing our menu must keep that
+        g_savedRel = enabled;
         GameState::SetGameRelMouse(enabled);      // off in a map = a game UI with a cursor is up
         if (Menu::g_open) enabled = false;        // keep the cursor free while the menu is up
         return oSetRelMouse(window, enabled);
@@ -111,7 +116,9 @@ namespace Hooks {
     inline void ApplyMenuMouseState(bool menuOpen) {
         void* win = SdlWindow();
         if (!win) return;
+        g_menuMouseHeld = menuOpen;
         if (menuOpen) {
+            if (pGetRel) g_savedRel = pGetRel(win);   // the real state, not just the last call we saw
             if (oSetRelMouse) oSetRelMouse(win, false);
             if (pSetGrab)     pSetGrab(win, false);
             if (pShowCursor)  pShowCursor();
@@ -164,15 +171,13 @@ namespace Hooks {
     inline SRWLOCK g_lateLock = SRWLOCK_INIT;
     inline LateMsg g_late[32] = {};
     inline int     g_lateN = 0;
-    inline std::atomic<long> g_lateQueued{ 0 }, g_lateLost{ 0 };   // debug: queued / queue full
     inline bool KeepIfLate(UINT msg) {
         return msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP ||
                msg == WM_KEYUP || msg == WM_SYSKEYUP || msg == WM_KILLFOCUS;
     }
     inline void QueueLateMsg(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         AcquireSRWLockExclusive(&g_lateLock);
-        if (g_lateN < (int)(sizeof(g_late) / sizeof(g_late[0]))) { g_late[g_lateN++] = { h, msg, wp, lp }; g_lateQueued.fetch_add(1); }
-        else g_lateLost.fetch_add(1);
+        if (g_lateN < (int)(sizeof(g_late) / sizeof(g_late[0]))) g_late[g_lateN++] = { h, msg, wp, lp };
         ReleaseSRWLockExclusive(&g_lateLock);
     }
     inline void DrainLateMsgs() {
@@ -225,8 +230,8 @@ namespace Hooks {
         g_wndInImGui.fetch_sub(1);
         if (swallow) return 0;
         // g_oWndProc is set before the hook goes in; DefWindowProc only as a last resort
-        if (!g_oWndProc) return DefWindowProcA(hWnd, msg, wp, lp);
-        return CallWindowProcA(g_oWndProc, hWnd, msg, wp, lp);
+        if (!g_oWndProc) return DefWindowProcW(hWnd, msg, wp, lp);
+        return CallWindowProcW(g_oWndProc, hWnd, msg, wp, lp);
     }
 
     // ---- Present hook ----
@@ -238,19 +243,21 @@ namespace Hooks {
     // no frame came for 2 s. Caller holds g_renderLock and checked !g_cleanedUp.
     inline void TeardownOnRenderThread() {
         Menu::g_open = false;
-        ApplyMenuMouseState(false);
-        if (g_client_base) Glow::ClearAll(g_client_base);
+        // only hand the mouse back if the menu took it: otherwise the game's state is untouched
+        if (g_menuMouseHeld) ApplyMenuMouseState(false);
+        if (g_client_base && SchemaTable::GlowTrusted()) Glow::ClearAll(g_client_base);
         Chams::Stop();                               // the scene draw hook passes everything through
+        EntityCache::ClearSlots();                   // nothing may use the last frame's players now
         if (g_ImGuiInit) {
-            if (g_oWndProc) {
+            if (g_wndProcInstalled) {
                 // only unhook if we are still the window's WndProc; if something subclassed on
                 // top of us it still calls hkWndProc, so the DLL has to stay loaded
-                if (GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC) == (LONG_PTR)hkWndProc)
-                    SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)g_oWndProc);
+                if (GetWindowLongPtrW(g_hWnd, GWLP_WNDPROC) == (LONG_PTR)hkWndProc)
+                    SetWindowLongPtrW(g_hWnd, GWLP_WNDPROC, (LONG_PTR)g_oWndProc);
                 else {
                     g_wndProcRestored = false;
                     Log::Error("unload: WndProc was subclassed over ours (now %p); leaving it in place",
-                               (void*)GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC));
+                               (void*)GetWindowLongPtrW(g_hWnd, GWLP_WNDPROC));
                 }
             }
             // a WndProc call that entered before g_unloading may still be inside ImGui
@@ -264,7 +271,9 @@ namespace Hooks {
                 ImGui_ImplWin32_Shutdown();
                 ImGui::DestroyContext();
             } else {
-                Log::Error("unload: WndProc still inside ImGui after 2 s; leaving the ImGui context alive");
+                // retried in Shutdown once every hook call has returned
+                g_imguiAlive = true;
+                Log::Error("unload: WndProc still inside ImGui after 2 s; ImGui shutdown deferred");
             }
             g_ImGuiInit = false;
         }
@@ -304,9 +313,15 @@ namespace Hooks {
             if (!g_cleanedUp) TeardownOnRenderThread();   // once: the eject thread checks the same under the lock
             return;
         }
+        // the hook sits in shared DXGI code: other swap chains (overlays, tools) pass through
+        if (g_ImGuiInit && pSwapChain != g_pSwapChain) return;
         if (!g_ImGuiInit) {
-            pSwapChain->GetDevice(__uuidof(ID3D11Device), (void**)&g_pDevice);
+            if (FAILED(pSwapChain->GetDevice(__uuidof(ID3D11Device), (void**)&g_pDevice)) || !g_pDevice) {
+                g_pDevice = nullptr;   // not a D3D11 swap chain: wait for the game's
+                return;
+            }
             g_pDevice->GetImmediateContext(&g_pContext);
+            g_pSwapChain = pSwapChain;
 
             DXGI_SWAP_CHAIN_DESC sd;
             pSwapChain->GetDesc(&sd);
@@ -332,17 +347,25 @@ namespace Hooks {
             // hook WndProc so ImGui gets keyboard/mouse
             Input::g_hwnd = g_hWnd;
             Console::g_wakeWnd = g_hWnd;   // Console::Queue wakes the window thread with WM_NULL
-            // the old proc is read first: a message can reach hkWndProc as soon as it is in
-            g_oWndProc = (WNDPROC)GetWindowLongPtrA(g_hWnd, GWLP_WNDPROC);
-            if (WNDPROC prev = (WNDPROC)SetWindowLongPtrA(g_hWnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc))
-                g_oWndProc = prev;
+            // the old proc is read first: a message can reach hkWndProc as soon as it is in.
+            // W functions: the A ones would mark the (Unicode, SDL3) window ANSI and turn
+            // non-ANSI text typed into the game's chat / console into '?'.
+            g_oWndProc = (WNDPROC)GetWindowLongPtrW(g_hWnd, GWLP_WNDPROC);
+            SetLastError(0);
+            WNDPROC prev = (WNDPROC)SetWindowLongPtrW(g_hWnd, GWLP_WNDPROC, (LONG_PTR)hkWndProc);
+            if (prev || GetLastError() == 0) {
+                if (prev) g_oWndProc = prev;
+                g_wndProcInstalled = true;
+            } else {
+                Log::Error("SetWindowLongPtrW(GWLP_WNDPROC) failed: %lu (menu gets no input)", GetLastError());
+            }
 
             g_screenW = (int)sd.BufferDesc.Width;
             g_screenH = (int)sd.BufferDesc.Height;
             g_ImGuiInit = true;
             Log::Ok("first Present: device=%p hwnd=%p size=%ux%u rtv=%p wndproc_hooked=%s",
                     (void*)g_pDevice, (void*)g_hWnd, sd.BufferDesc.Width, sd.BufferDesc.Height,
-                    (void*)g_pRenderTargetView, g_oWndProc ? "yes" : "NO");
+                    (void*)g_pRenderTargetView, g_wndProcInstalled ? "yes" : "NO");
         }
 
         // ---- run features ----
@@ -391,7 +414,8 @@ namespace Hooks {
         ImGui::GetIO().MouseDrawCursor = Menu::g_open;
 
         // aimbot runs per tick in CreateMove (ROADMAP R1); per frame only if that hook is missing
-        if (!Menu::g_open && !CreateMove::g_installed) { Profile::Scope z(pzAim); Aimbot::RunFrame(g_client_base, local_pawn); }
+        if (!Menu::g_open && !CreateMove::g_installed && CreateMove::g_camWritable)
+        { Profile::Scope z(pzAim); Aimbot::RunFrame(g_client_base, local_pawn); }
 
         // bhop (CreateMove): only while CS2 is focused and the menu is closed
         Movement::g_active = !Menu::g_open && GetForegroundWindow() == g_hWnd;
@@ -400,12 +424,13 @@ namespace Hooks {
         Profile::Scope glowScope(pzGlow);
         static bool s_prevGlow = false;
         static bool s_prevGlowTeam = false;
-        if (g_cfg.glow_enabled) {
+        static const bool s_glowOk = SchemaTable::GlowTrusted();   // never write through unverified offsets
+        if (s_glowOk && g_cfg.glow_enabled) {
             // team glow switched off: clear everyone once, Run re-applies enemies this frame
             if (s_prevGlowTeam && !g_cfg.glow_team) Glow::ClearAll(g_client_base);
             Glow::Run(g_client_base, local_pawn);
         }
-        else if (s_prevGlow)    Glow::ClearAll(g_client_base);
+        else if (s_glowOk && s_prevGlow) Glow::ClearAll(g_client_base);
         s_prevGlow = g_cfg.glow_enabled;
         s_prevGlowTeam = g_cfg.glow_team;
         glowScope.End();
@@ -453,9 +478,15 @@ namespace Hooks {
     {
         InFlight::Guard inflight(InFlight::ResizeBuffers);   // R7: unload waits for this hook to return
         RenderLock renderLock;   // teardown can't release the RTV / device halfway through
-        // not initialised yet (or tearing down): nothing of ours references the back buffer
-        if (!g_pDevice || !g_pContext || g_unloading)
+        // not initialised yet, or another swap chain: nothing of ours references its back buffer
+        if (!g_pDevice || !g_pContext || pSwapChain != g_pSwapChain)
             return oResizeBuffers(pSwapChain, bc, w, h, fmt, flags);
+        if (g_unloading) {
+            // teardown not run yet: our RTV still holds back buffer 0, so drop it first
+            g_pContext->OMSetRenderTargets(0, nullptr, nullptr);
+            if (g_pRenderTargetView) { g_pRenderTargetView->Release(); g_pRenderTargetView = nullptr; }
+            return oResizeBuffers(pSwapChain, bc, w, h, fmt, flags);
+        }
 
         // unbind our RTV first, otherwise ResizeBuffers fails with DXGI_ERROR_INVALID_CALL
         g_pContext->OMSetRenderTargets(0, nullptr, nullptr);
@@ -474,6 +505,27 @@ namespace Hooks {
             pBackBuffer->Release();
         }
         return hr;
+    }
+
+    // ---- MinHook targets this file installs, checked before unhooking ----
+    struct OurHook { void* target; void* detour; const char* name; };
+    inline OurHook g_ourHooks[8] = {};
+    inline int     g_ourHookN    = 0;
+    inline void NoteHook(void* target, void* detour, const char* name) {
+        if (target && g_ourHookN < (int)(sizeof(g_ourHooks) / sizeof(g_ourHooks[0])))
+            g_ourHooks[g_ourHookN++] = { target, detour, name };
+    }
+    // Is MinHook's patch still the first thing at target? (jmp rel32 -> relay "jmp [rip+0]"
+    // -> detour; or the hot-patch form, a short jmp back to that jmp.) If an overlay or
+    // capture tool hooked the function after us, its trampoline holds a copy of our jmp:
+    // unhooking would cut its hook off and the copy would jump into the freed DLL.
+    inline bool PatchIsOurs(void* target, void* detour) {
+        uintptr_t t = (uintptr_t)target;
+        if (Read<uint8_t>(t) == 0xEB && Read<int8_t>(t + 1) == -7) t -= 5;
+        if (Read<uint8_t>(t) != 0xE9) return false;
+        uintptr_t relay = t + 5 + (intptr_t)Read<int32_t>(t + 1);
+        return Read<uint16_t>(relay) == 0x25FF && Read<uint32_t>(relay + 2) == 0 &&
+               Read<uintptr_t>(relay + 6) == (uintptr_t)detour;
     }
 
     // ---- Setup: create a temporary DX11 device to get the swap chain vtable ----
@@ -537,16 +589,16 @@ namespace Hooks {
             Log::Error("hook Present: %s", MH_StatusToString(st));
             MH_Uninitialize(); cleanupTmp(); return false;
         }
+        NoteHook(vtable[8], (void*)&hkPresent, "Present");
         st = MH_CreateHook(vtable[13], &hkResizeBuffers,  reinterpret_cast<void**>(&oResizeBuffers));
         if (st != MH_OK) Log::Error("hook ResizeBuffers: %s", MH_StatusToString(st));
+        else NoteHook(vtable[13], (void*)&hkResizeBuffers, "ResizeBuffers");
 
         if (HMODULE sdl = GetModuleHandleA("SDL3.dll")) {
             pGetFocus   = (tGetFocus)GetProcAddress(sdl, "SDL_GetKeyboardFocus");
             pSetGrab    = (tSetGrab)GetProcAddress(sdl, "SDL_SetWindowMouseGrab");
             pShowCursor = (tCursorFn)GetProcAddress(sdl, "SDL_ShowCursor");
             pGetRel     = (tGetFlag)GetProcAddress(sdl, "SDL_GetWindowRelativeMouseMode");
-            pGetGrab    = (tGetFlag)GetProcAddress(sdl, "SDL_GetWindowMouseGrab");
-            pCursorVis  = (tCursorFn)GetProcAddress(sdl, "SDL_CursorVisible");
             void* fRel = (void*)GetProcAddress(sdl, "SDL_SetWindowRelativeMouseMode");
             void* fHide = (void*)GetProcAddress(sdl, "SDL_HideCursor");
             Log::Info("SDL3.dll=%p  focus=%p grab=%p show=%p rel=%p hide=%p",
@@ -554,10 +606,12 @@ namespace Hooks {
             if (fRel) {
                 st = MH_CreateHook(fRel, &hkSetRelMouse, reinterpret_cast<void**>(&oSetRelMouse));
                 if (st != MH_OK) Log::Error("hook SDL rel mouse: %s", MH_StatusToString(st));
+                else NoteHook(fRel, (void*)&hkSetRelMouse, "SDL_SetWindowRelativeMouseMode");
             }
             if (fHide) {
                 st = MH_CreateHook(fHide, &hkHideCursor, reinterpret_cast<void**>(&oHideCursor));
                 if (st != MH_OK) Log::Error("hook SDL hide cursor: %s", MH_StatusToString(st));
+                else NoteHook(fHide, (void*)&hkHideCursor, "SDL_HideCursor");
             }
         } else {
             Log::Warn("SDL3.dll not loaded: menu will not be able to release the mouse");
@@ -566,15 +620,16 @@ namespace Hooks {
             if (void* f = (void*)GetProcAddress(u32, "GetRawInputData")) {
                 st = MH_CreateHook(f, &hkGetRawInputData, reinterpret_cast<void**>(&oGetRawInputData));
                 if (st != MH_OK) Log::Error("hook GetRawInputData: %s", MH_StatusToString(st));
-                else Log::Info("GetRawInputData hooked @ %p", f);
+                else { NoteHook(f, (void*)&hkGetRawInputData, "GetRawInputData"); Log::Info("GetRawInputData hooked @ %p", f); }
             }
         }
         // the camera back on the real view before each frame is set up from it (online the
         // game copies sent anti-aim / strafe angles into it after CreateMove)
-        ThirdPerson::g_beforeView = [] { AntiAim::RestoreCamera(g_client_base); };
-        ThirdPerson::g_afterView  = [](const void* vs) { AntiAim::SampleDrawn(vs); };
+        // (nothing once unloading; no camera write unless dwViewAngles is verified)
+        ThirdPerson::g_beforeView = [] { if (!g_unloading && CreateMove::g_camWritable) AntiAim::RestoreCamera(g_client_base); };
+        ThirdPerson::g_afterView  = [](const void* vs) { if (!g_unloading) AntiAim::SampleDrawn(vs); };
         if (!ThirdPerson::Install()) Log::Warn("third person unavailable");
-        CreateMove::Install();
+        if (CreateMove::Install()) NoteHook(CreateMove::g_target, (void*)&CreateMove::hkCreateMove, "CreateMove");
         if (!Chams::Install()) Log::Warn("chams unavailable");
         st = MH_EnableHook(MH_ALL_HOOKS);
         cleanupTmp();
@@ -615,7 +670,19 @@ namespace Hooks {
             }
         }
         ThirdPerson::Shutdown();
-        MH_DisableHook(MH_ALL_HOOKS);
+        for (int i = 0; i < g_ourHookN; ++i) {
+            if (!PatchIsOurs(g_ourHooks[i].target, g_ourHooks[i].detour)) {
+                Log::Error("unload: %s was hooked again on top of ours (overlay / capture tool?); staying loaded to avoid a crash",
+                           g_ourHooks[i].name);
+                return false;
+            }
+        }
+        MH_STATUS dst = MH_DisableHook(MH_ALL_HOOKS);
+        if (dst != MH_OK) {
+            // some hook may still be patched in: freeing the DLL would leave a jump into nothing
+            Log::Error("unload: MH_DisableHook: %s; staying loaded to avoid a crash", MH_StatusToString(dst));
+            return false;
+        }
         // no new call can enter a hook now; wait for the ones already inside (R7)
         bool idle = InFlight::WaitIdle(10000);
         if (!idle) {
@@ -629,6 +696,18 @@ namespace Hooks {
             Log::Error("unload: our WndProc is still in the window's chain; staying loaded to avoid a crash");
             return false;
         }
+        if (g_imguiAlive) {
+            // teardown timed out waiting for WndProc; every hook call has returned by now
+            RenderLock renderLock;
+            if (g_wndInImGui.load() != 0) {
+                Log::Error("unload: WndProc still inside ImGui; staying loaded to avoid a crash");
+                return false;
+            }
+            ImGui_ImplDX11_Shutdown();
+            ImGui_ImplWin32_Shutdown();
+            ImGui::DestroyContext();
+            g_imguiAlive = false;
+        }
         // tier0 would still call our logging listener ("truth on", engine/ServerLog.hpp) after
         // the DLL is gone: unregister it and wait until no thread is inside it
         if (!ServerLog::Shutdown()) {
@@ -636,6 +715,7 @@ namespace Hooks {
             return false;
         }
         MH_Uninitialize();
+        if (g_renderLockInit) { DeleteCriticalSection(&g_renderLock); g_renderLockInit = false; }
         Log::Ok("unload: all hooks returned");
         return true;
     }
