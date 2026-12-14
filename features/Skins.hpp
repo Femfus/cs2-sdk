@@ -47,13 +47,24 @@
 //   * knife: item definition index, SetModel (world + HUD copy), m_nSubclassID (the game's
 //     MurmurHash2 of the decimal def index, seed 0x31415926) + UpdateSubClass, then as a gun.
 //   * gloves: C_CSPlayerPawn::m_EconGloves: definition index, quality, attributes, ID high,
-//     initialized, then m_bNeedToReApplyGloves on the pawn, once per re-apply window. The
-//     pawn's client think then rebuilds its C_WorldModelGloves (only with a paint kit > 0: the
-//     game builds "gloves/paints/<kit>.vcompmat" and shows the default gloves when the kit is
-//     "default"), and C_CS2HudModelArms bonemerges a first-person copy of that entity once its
-//     composite material is built. No kit: the gloves are left alone.
+//     m_bRestoreCustomMaterialAfterPrecache, initialized, then m_bNeedToReApplyGloves on the
+//     pawn, once per re-apply window. The pawn's client think (glove manager, GLOVEMANAGER_PATTERN)
+//     takes the flag, removes the old C_WorldModelGloves and spawns a new one from the item: it
+//     needs m_bInitialized, an item definition whose +0x26B flag is clear, the definition's model
+//     and a paint kit (attribute 6 read from m_AttributeList first) whose name is not "default":
+//     composite "gloves/paints/<kit name>.vcompmat". It never reads item ID / account ID /
+//     quality. C_CS2HudModelArms bonemerges a first-person copy once the world gloves' pending
+//     composite count (+0xAC8) is <= 0. The catch (round 2 "gloves never visible"): on every think
+//     where the pawn model's "first_or_third_person" bodygroup is on a *_default choice and no
+//     re-apply is pending, the manager REMOVES the world gloves, and nothing on the client hides
+//     the default gloves for a player whose real gloves are default. So the default-glove hide is
+//     done here (the game's own SetGloveBodygroup(pawn, false), DEFAULTGLOVESSHOWN /
+//     GLOVEBODYGROUP_PATTERN) when the request is made and every frame while our gloves are on;
+//     world gloves that are still gone afterwards get a new request (a few, spaced out).
+//     No kit: the gloves are left alone.
 // Each is re-applied for a few frames after anything changed (setting, new weapon entity,
-// the game resetting the item on a network update), not every frame.
+// the game resetting the item on a network update), not every frame. A settings change opens a
+// window at once; "the item no longer reads what we set" opens one at most every kResetCool frames.
 //
 // Object types: every game call checks the object's MSVC RTTI (client.dll's own type info)
 // first: RegenerateWeaponSkin / BuildWeaponComposite only on a C_EconEntity whose
@@ -88,6 +99,13 @@
 //   C_CS2HudModelWeapon derives C_BaseModelEntity but not C_EconEntity; SetMeshGroupMask
 //   (client+0xABDBF0) writes CSkeletonInstance::m_modelState(+0x140).m_MeshGroupMask(+0x208);
 //   UpdateSubClass is called by the game right after it writes m_nSubclassID, like here.
+//   Gloves (client+0xC608A0 glove manager, +0x10D5A10 HUD arms, +0x789210 / +0x795F60 bodygroup
+//   pair, +0x118EDE0 C_EconItemView::GetCustomPaintKitIndex, +0x113A5A0 composite path): what the
+//   gloves bullet above says; bodygroup token 0x3C74EB85 = MurmurHash2("first_or_third_person");
+//   C_CSPlayerPawn vfunc +0xAC8 (the manager's "hide after spawn" condition) returns false.
+// Not verified: what writes the bodygroup back to *_default later (server / network update are
+//   assumed: the every-frame hide covers it), C_CS2HudModelAddon as the first-person glove copy's
+//   class (metric skins_glove_hud only), m_bRestoreCustomMaterialAfterPrecache's effect on gloves.
 //
 // Out of scope (v1): agents / player models, custom colours, StatTrak, name tags, stickers,
 // kill-feed / HUD weapon icons (they may keep the original item's icon).
@@ -110,12 +128,19 @@ namespace Skins {
     inline std::atomic<int>  g_sigOk{ 0 }, g_sigTotal{ 0 }, g_kitCount{ 0 };
     inline std::atomic<bool> g_ready{ false }, g_knifeOk{ false }, g_glovesOk{ false }, g_maskOk{ false }, g_econOk{ false };
     inline std::atomic<bool> g_buildOk{ false };  // WEAPONSKINREFRESH_PATTERN resolved and agreed with RegenerateWeaponSkin
+    // settings text: re-parses, and frames it was skipped because it changed while being copied
+    inline std::atomic<long> g_parses{ 0 }, g_parseWaits{ 0 };
+    // gloves: bodygroup hides, re-requests because the world gloves were gone, requests the game took
+    inline std::atomic<long> g_bodyHides{ 0 }, g_gloveRespawns{ 0 }, g_gloveConsumed{ 0 };
+    inline std::atomic<bool> g_bodyOk{ false };   // DEFAULTGLOVESSHOWN / GLOVEBODYGROUP resolved, both called by the glove manager
+    inline std::atomic<int>  g_defaultShown{ -1 };   // last DefaultGlovesShown(pawn) we read (1 / 0, -1 not read)
+    inline std::atomic<int>  g_builtKit{ -1 };       // paint kit of the glove manager's last composite path (-1 none / unknown)
 
     // ---- per-wrapper fault records (tests/ScriptSkins.hpp: skins_fault_<site>[_code|_addr|_obj]) ----
-    enum FaultSite { F_Regen, F_Build, F_Flag, F_SetModel, F_Subclass, F_Mask, F_Attr, F_Count };
-    enum FaultObj { O_None = 0, O_Weapon = 1, O_Hud = 2, O_Gloves = 3 };   // which object the faulting call got
-    inline const char* const kFaultSite[F_Count] = { "regen", "build", "flag", "setmodel", "subclass", "mask", "attr" };
-    inline const char* const kFaultObj[4] = { "none", "world weapon", "HUD copy", "glove item" };
+    enum FaultSite { F_Regen, F_Build, F_Flag, F_SetModel, F_Subclass, F_Mask, F_Attr, F_Shown, F_Body, F_Count };
+    enum FaultObj { O_None = 0, O_Weapon = 1, O_Hud = 2, O_Gloves = 3, O_Pawn = 4 };   // which object the faulting call got
+    inline const char* const kFaultSite[F_Count] = { "regen", "build", "flag", "setmodel", "subclass", "mask", "attr", "shown", "body" };
+    inline const char* const kFaultObj[5] = { "none", "world weapon", "HUD copy", "glove item", "pawn" };
     struct FaultRec {
         std::atomic<long> count{ 0 };
         std::atomic<uint32_t> code{ 0 };            // first exception code
@@ -133,7 +158,7 @@ namespace Skins {
         inline uintptr_t o_fbKit = 0, o_fbSeed = 0, o_fbWear = 0, o_fbStat = 0, o_attrsInit = 0, o_xuidLo = 0, o_xuidHi = 0;
         inline uintptr_t o_ownerEnt = 0, o_subclass = 0, o_pEntity = 0, o_idFlags = 0;
         inline uintptr_t o_child = 0, o_sibling = 0, o_nodeOwner = 0;
-        inline uintptr_t o_gloves = 0, o_reapplyGloves = 0, o_hudArms = 0, o_myWeapons = 0;
+        inline uintptr_t o_gloves = 0, o_reapplyGloves = 0, o_hudArms = 0, o_myWeapons = 0, o_restoreMat = 0;
 
         struct Field { const char* cls; const char* field; uintptr_t* slot; int part; };   // part: 0 all, 1 knife, 2 gloves, 3 optional
         inline const Field kFields[] = {
@@ -161,6 +186,7 @@ namespace Skins {
             { "CGameSceneNode",     "m_pNextSibling",           &o_sibling,   3 },
             { "CGameSceneNode",     "m_pOwner",                 &o_nodeOwner, 3 },
             { "C_CSPlayerPawn",     "m_hHudModelArms",          &o_hudArms,   3 },
+            { "C_EconItemView",     "m_bRestoreCustomMaterialAfterPrecache", &o_restoreMat, 3 },
             { "C_BaseEntity",       "m_nSubclassID",            &o_subclass,  1 },
             { "C_CSPlayerPawn",     "m_EconGloves",             &o_gloves,    2 },
             { "C_CSPlayerPawn",     "m_bNeedToReApplyGloves",   &o_reapplyGloves, 2 },
@@ -175,13 +201,24 @@ namespace Skins {
         using tSubclass   = void(__fastcall*)(void* entity);
         using tMeshMask   = void(__fastcall*)(void* sceneNode, uint64_t mask);
         using tSetAttr    = void(__fastcall*)(void* itemView, const char* name, float value);
+        using tShown      = bool(__fastcall*)(void* pawn);                      // DefaultGlovesShown
+        using tBodygroup  = void(__fastcall*)(void* pawn, bool showDefault);    // SetGloveBodygroup
 
         inline tFrameStage oFrameStage = nullptr;
         inline tRegen      fRegen = nullptr;
         inline tBuild      fBuild = nullptr;     // weapon composite (paint) builder
         inline tItemFlag   fItemFlag = nullptr;  // the bool the game passes as the builder's 4th argument
         inline uintptr_t   o_compOwner = 0;      // CCompositeMaterialOwner base in the entity (0x610), from the game's code
-        inline uintptr_t   o_gloveMgr = 0;       // pawn offset of the glove manager (world gloves handle at +0), diagnostic
+        inline uintptr_t   o_gloveMgr = 0;       // pawn offset of the glove manager (world gloves handle at +0)
+        inline tShown      fShown = nullptr;
+        inline tBodygroup  fBody = nullptr;
+        // Glove manager layout (build 2000951 client+0xC608A0, offline): +0x00 world gloves handle,
+        // +0x20 CUtlString composite path (CUtlString::Set right after the spawn), +0xB0 the pawn.
+        // C_WorldModelGloves +0xAC8 (CCompositeMaterialOwner +0x4B8): the count the HUD arms wait to be
+        // <= 0 before they spawn the first-person copy (C_CS2HudModelArms client+0x10D5CA3).
+        constexpr uintptr_t kMgrPath = 0x20, kOwnerPending = 0x4B8;
+        constexpr const char* kPawn = ".?AVC_CSPlayerPawn@@";
+        constexpr const char* kHudAddon = ".?AVC_CS2HudModelAddon@@";
         inline tSetModel   fSetModel = nullptr;
         inline tSubclass   fSubclass = nullptr;
         inline tMeshMask   fMeshMask = nullptr;
@@ -203,12 +240,18 @@ namespace Skins {
         inline int g_econTries = 0;
 
         // ---- per-weapon apply state (game thread only) ----
-        struct Slot { uintptr_t ent; int frames; int def; int kit; float wear; int seed; };
+        // cool: frames before a "the game reset it" check may open another window (a setting change
+        // always opens one at once)
+        struct Slot { uintptr_t ent; int frames; int def; int kit; float wear; int seed; int cool; };
+        constexpr int kResetCool = 32, kRespawnCool = 64, kMaxRespawns = 5;
         inline Slot g_slots[64] = {};
         inline uintptr_t g_lastPawn = 0;
-        inline int  g_gloveFrames = 0, g_gloveDef = 0, g_gloveKit = -1, g_gloveSeed = 0;
+        inline int  g_gloveFrames = 0, g_gloveDef = 0, g_gloveKit = -1, g_gloveSeed = 0, g_gloveCool = 0;
+        inline int  g_respawnCool = 0, g_respawnsInRow = 0;
+        inline bool g_flagPending = false;   // we set m_bNeedToReApplyGloves and the game has not taken it yet
         inline float g_gloveWear = -1.f;
         inline bool g_gloveNoKitLogged = false;
+        inline char g_builtPath[160] = {};
         inline char g_modelPath[160] = {};
         inline char g_lastText[sizeof(Config::skin_weapons)] = {};
         inline SkinTable::Table g_table{};
@@ -275,7 +318,7 @@ namespace Skins {
             Log::Warn("[skins] %s faulted: exception 0x%08X at %s0x%llX on the %s (further faults only counted)",
                       kFaultSite[site], f.code.load(), f.addr.load() >= 0 ? "client+" : "",
                       f.addr.load() >= 0 ? (unsigned long long)f.addr.load() : f.absAddr.load(),
-                      kFaultObj[obj >= 0 && obj < 4 ? obj : 0]);
+                      kFaultObj[obj >= 0 && obj < 5 ? obj : 0]);
         }
 
         inline bool CallRegen(uintptr_t owner, int obj) {
@@ -305,6 +348,14 @@ namespace Skins {
         inline bool CallSetAttr(uintptr_t item, const char* name, float value, int obj) {
             __try { fSetAttr(reinterpret_cast<void*>(item), name, value); return true; }
             __except (FaultFilter(GetExceptionInformation(), F_Attr, obj)) { return false; }
+        }
+        inline bool CallShown(uintptr_t pawn, bool& out) {
+            __try { out = fShown(reinterpret_cast<void*>(pawn)); return true; }
+            __except (FaultFilter(GetExceptionInformation(), F_Shown, O_Pawn)) { return false; }
+        }
+        inline bool CallBody(uintptr_t pawn, bool showDefault) {
+            __try { fBody(reinterpret_cast<void*>(pawn), showDefault); return true; }
+            __except (FaultFilter(GetExceptionInformation(), F_Body, O_Pawn)) { return false; }
         }
 
         // ---- typed wrappers: check the object first, call, log the first fault ----
@@ -345,6 +396,21 @@ namespace Skins {
             if (RttiBase(item, kItemView) != 0) return TypeSkip();
             if (!CallSetAttr(item, name, value, obj)) { NoteFault(F_Attr); return false; }
             return true;
+        }
+        // Keep the pawn model's own (default) gloves hidden while ours are on: the glove manager
+        // removes its C_WorldModelGloves on every think where they show and no re-apply is pending,
+        // and nothing on the client hides them for a player whose real gloves are default (the
+        // server keeps the *_default choice). Only switches when a *_default choice is on (the game's
+        // own check), so calling it every frame changes nothing once hidden.
+        inline void HideDefaultGloves(uintptr_t pawn) {
+            if (!g_bodyOk.load() || pawn < 0x10000) return;
+            if (RttiBase(pawn, kPawn) != 0) { TypeSkip(); return; }
+            bool shown = false;
+            if (!CallShown(pawn, shown)) { NoteFault(F_Shown); return; }
+            g_defaultShown = shown ? 1 : 0;
+            if (!shown) return;
+            if (!CallBody(pawn, false)) { NoteFault(F_Body); return; }
+            g_bodyHides.fetch_add(1);
         }
         // Value of attribute `def` on an item view, or false.
         inline bool ReadAttr(uintptr_t item, uint16_t def, float& out) {
@@ -536,19 +602,29 @@ namespace Skins {
                 if (!s.ent && !freeSlot) freeSlot = &s;
             }
             if (!freeSlot) { memset(g_slots, 0, sizeof(g_slots)); freeSlot = &g_slots[0]; }   // full: start over
-            *freeSlot = Slot{ ent, 0, -1, -1, -1.f, -1 };
+            *freeSlot = Slot{ ent, 0, -1, -1, -1.f, -1, 0 };
             return *freeSlot;
         }
 
+        // Re-parse the per-gun text when it changed. No lock: the menu holds ConfigIO::g_cfgLock
+        // exclusively for its whole draw, so a TryAcquire here could miss every frame while the menu
+        // is open (the round-2 "kit change while alive never applies" bug; assumed cause, not
+        // measured). A copy taken while a write is in progress differs from the text right after it,
+        // so it is not used: the next frame tries again. Every slot's "what we applied" is
+        // forgotten, so each gun gets a new re-apply window at once.
         inline void ReadSettings() {
-            // the menu writes the text on the render thread under g_cfgLock: only re-read it
-            // when it changed and the lock is free right now (never wait in the game's frame)
-            if (!memcmp(g_lastText, g_cfg.skin_weapons, sizeof(g_lastText))) return;
-            if (!TryAcquireSRWLockShared(&ConfigIO::g_cfgLock)) return;
-            memcpy(g_lastText, g_cfg.skin_weapons, sizeof(g_lastText));
-            ReleaseSRWLockShared(&ConfigIO::g_cfgLock);
-            g_lastText[sizeof(g_lastText) - 1] = 0;
-            SkinTable::Parse(g_lastText, g_table);
+            constexpr size_t n = sizeof(g_lastText);
+            if (!memcmp(g_lastText, g_cfg.skin_weapons, n)) return;
+            char copy[n];
+            memcpy(copy, g_cfg.skin_weapons, n);
+            if (memcmp(copy, g_cfg.skin_weapons, n)) { g_parseWaits.fetch_add(1); return; }
+            memcpy(g_lastText, copy, n);
+            char text[n];
+            memcpy(text, copy, n);
+            text[n - 1] = 0;
+            SkinTable::Parse(text, g_table);
+            for (Slot& s : g_slots) s.kit = -1;
+            g_parses.fetch_add(1);
         }
 
         inline void RunWeapons(uintptr_t pawn) {
@@ -576,9 +652,16 @@ namespace Skins {
                 }
                 Slot& s = SlotFor(w);
                 int wantDef = isKnife ? knife->def : def;
+                // changed: the settings differ from what this slot last applied (a new window at once);
+                // reset: the item no longer reads what we set (the game reset it): a new window, at
+                // most every kResetCool frames so an item that won't take it is not rebuilt every frame
                 bool changed = s.def != wantDef || s.kit != kit || s.wear != wear || s.seed != seed;
-                bool reset = def != wantDef || Read<int32_t>(w + o_fbKit) != kit || Read<uint32_t>(item + o_idHigh) != 0xFFFFFFFFu;
-                if (changed || reset) s.frames = kReapplyFrames;
+                float got = -1.f;
+                bool reset = def != wantDef || Read<int32_t>(w + o_fbKit) != kit || Read<uint32_t>(item + o_idHigh) != 0xFFFFFFFFu ||
+                             !ReadAttr(item, kAttrPaint, got) || got != (float)kit;
+                if (s.cool > 0) --s.cool;
+                if (changed) s.frames = kReapplyFrames;
+                else if (reset && s.frames <= 0 && s.cool <= 0) { s.frames = kReapplyFrames; s.cool = kResetCool; }
                 if (s.frames <= 0) continue;
                 bool first = s.frames == kReapplyFrames;
                 --s.frames;
@@ -590,34 +673,90 @@ namespace Skins {
             }
         }
 
+        // The world gloves entity of the pawn's glove manager, 0 if none (or the manager offset is unknown).
+        inline uintptr_t WorldGlovesEnt(uintptr_t pawn) {
+            if (!o_gloveMgr || pawn < 0x10000) return 0;
+            uintptr_t e = GetEntityFromHandle(g_client, Read<uint32_t>(pawn + o_gloveMgr));
+            return IsA(e, kWorldGloves) ? e : 0;
+        }
+        // Paint kit of the manager's last composite path ("gloves/paints/<kit name>.vcompmat", or a
+        // kit's own path), -1 if none / no kit of that name. Logged once per new path.
+        inline void TrackBuiltPath(uintptr_t pawn) {
+            if (!o_gloveMgr) return;
+            uintptr_t s = Read<uintptr_t>(pawn + o_gloveMgr + kMgrPath);
+            char buf[sizeof(g_builtPath)] = {};
+            if (s >= 0x10000)
+                for (size_t i = 0; i + 1 < sizeof(buf); ++i) { buf[i] = Read<char>(s + i); if (!buf[i]) break; }
+            if (!strcmp(buf, g_builtPath)) return;
+            memcpy(g_builtPath, buf, sizeof(buf));
+            int id = -1;
+            const char* slash = strrchr(buf, '/');
+            const char* name = slash ? slash + 1 : buf;
+            const char* dot = strstr(name, ".vcompmat");
+            size_t len = dot ? (size_t)(dot - name) : strlen(name);
+            if (len) for (const Kit& k : g_kits) if (k.name.size() == len && !k.name.compare(0, len, name)) { id = k.id; break; }
+            g_builtKit = id;
+            Log::Info("[skins] world gloves composite: \"%s\" (paint kit %d)", buf, id);
+        }
+
+        // Asks the pawn's think to rebuild its world gloves from m_EconGloves (it consumes the flag).
+        inline void RequestGloves(uintptr_t pawn) {
+            HideDefaultGloves(pawn);   // before the think that spawns them: it removes them while defaults show
+            Write<bool>(pawn + o_reapplyGloves, true);
+            g_flagPending = true;
+            g_respawnCool = kRespawnCool;
+        }
+
         inline void RunGloves(uintptr_t pawn, bool pawnChanged) {
             const SkinTable::Glove* g = g_glovesOk.load() ? SkinTable::FindGlove(g_cfg.skin_glove) : nullptr;
             if (!g) return;
             uintptr_t item = pawn + o_gloves;
+            // the game took our request (its think clears the flag before it rebuilds the gloves)
+            if (g_flagPending && !Read<bool>(pawn + o_reapplyGloves)) { g_flagPending = false; g_gloveConsumed.fetch_add(1); }
+            TrackBuiltPath(pawn);
             int kit = g_cfg.skin_glove_kit, seed = g_cfg.skin_glove_seed; float wear = g_cfg.skin_glove_wear;
             bool changed = g_gloveDef != g->def || g_gloveKit != kit || g_gloveWear != wear || g_gloveSeed != seed;
-            bool reset = Read<uint16_t>(item + o_itemDef) != g->def || !Read<bool>(item + o_itemInit);
-            if (changed || reset || pawnChanged) g_gloveFrames = kGloveFrames;
-            if (g_gloveFrames <= 0) return;
+            float got = -1.f;
+            bool reset = Read<uint16_t>(item + o_itemDef) != g->def || !Read<bool>(item + o_itemInit) ||
+                         (kit > 0 && (!ReadAttr(item, kAttrPaint, got) || got != (float)kit));
+            if (g_gloveCool > 0) --g_gloveCool;
+            if (changed || pawnChanged) { g_gloveFrames = kGloveFrames; g_respawnsInRow = 0; }
+            else if (reset && g_gloveFrames <= 0 && g_gloveCool <= 0) { g_gloveFrames = kGloveFrames; g_gloveCool = kResetCool; }
             if (kit <= 0) {
                 // the game only builds gloves with a paint kit ("gloves/paints/<kit>.vcompmat"):
                 // without one it shows the default gloves, so leave the item alone
-                if (!g_gloveNoKitLogged) { g_gloveNoKitLogged = true; Log::Warn("[skins] gloves need a glove paint kit: default gloves kept"); }
+                if (g_gloveFrames > 0 && !g_gloveNoKitLogged) { g_gloveNoKitLogged = true; Log::Warn("[skins] gloves need a glove paint kit: default gloves kept"); }
                 g_gloveFrames = 0;
+                g_gloveDef = g->def; g_gloveKit = kit; g_gloveWear = wear; g_gloveSeed = seed;
                 return;
             }
-            bool first = g_gloveFrames == kGloveFrames;
-            --g_gloveFrames;
-            g_gloveDef = g->def; g_gloveKit = kit; g_gloveWear = wear; g_gloveSeed = seed;
-            Write<uint16_t>(item + o_itemDef, (uint16_t)g->def);
-            Write<int32_t>(item + o_quality, 3);
-            SetPaintAttrs(item, kit, wear, seed, O_Gloves);
-            Write<uint32_t>(item + o_idHigh, 0xFFFFFFFFu);
-            Write<bool>(item + o_itemInit, true);
-            // once per window: every set makes the pawn's think destroy and respawn its
-            // C_WorldModelGloves, and the HUD arms wait for the new one's composite material
-            if (first) Write<bool>(pawn + o_reapplyGloves, true);
-            g_gloveApplies.fetch_add(1);
+            if (g_gloveFrames > 0) {
+                bool first = g_gloveFrames == kGloveFrames;
+                --g_gloveFrames;
+                g_gloveDef = g->def; g_gloveKit = kit; g_gloveWear = wear; g_gloveSeed = seed;
+                Write<uint16_t>(item + o_itemDef, (uint16_t)g->def);
+                Write<int32_t>(item + o_quality, 3);
+                SetPaintAttrs(item, kit, wear, seed, O_Gloves);
+                Write<uint32_t>(item + o_idHigh, 0xFFFFFFFFu);
+                if (o_restoreMat) Write<bool>(item + o_restoreMat, true);
+                Write<bool>(item + o_itemInit, true);
+                // once per window: every set makes the pawn's think destroy and respawn its
+                // C_WorldModelGloves (composite "gloves/paints/<kit>.vcompmat" from the item's paint
+                // kit attribute), and the HUD arms wait for the new one's composite material
+                if (first) RequestGloves(pawn);
+                g_gloveApplies.fetch_add(1);
+            }
+            HideDefaultGloves(pawn);
+            // The world gloves are gone while ours are wanted and no request is pending (a think
+            // removed them before the hide took, or the game dropped them): ask again, a few times.
+            if (g_respawnCool > 0) --g_respawnCool;
+            if (!o_gloveMgr || g_gloveFrames > 0 || g_flagPending) return;
+            if (WorldGlovesEnt(pawn)) { g_respawnsInRow = 0; return; }
+            if (g_respawnCool <= 0 && g_respawnsInRow < kMaxRespawns) {
+                ++g_respawnsInRow;
+                g_gloveRespawns.fetch_add(1);
+                RequestGloves(pawn);
+            }
         }
 
         inline void Run() {
@@ -628,7 +767,7 @@ namespace Skins {
             uintptr_t pawn = GetLocalPawn(g_client);
             if (!IsClientObject(pawn) || !IsAlive(pawn) || !SafeToModify(pawn)) return;
             bool pawnChanged = pawn != g_lastPawn;
-            if (pawnChanged) { g_lastPawn = pawn; memset(g_slots, 0, sizeof(g_slots)); }
+            if (pawnChanged) { g_lastPawn = pawn; memset(g_slots, 0, sizeof(g_slots)); g_flagPending = false; g_respawnCool = 0; }
             RunWeapons(pawn);
             RunGloves(pawn, pawnChanged);
         }
@@ -711,9 +850,31 @@ namespace Skins {
             }
         }
         o_gloveMgr = 0;
+        uintptr_t mgrFn = 0;
         if (uintptr_t r = Unique("glove manager", GLOVEMANAGER_PATTERN)) {
             uint32_t off = Read<uint32_t>(r + 3);
             if (off > 0x100 && off < 0x8000) o_gloveMgr = off;
+            mgrFn = r + 12 + (intptr_t)Read<int32_t>(r + 8);
+            if (!InClient(mgrFn)) mgrFn = 0;
+        }
+        // the pawn glove bodygroup pair: each must be a direct call target inside the glove manager
+        fShown = nullptr; fBody = nullptr; g_bodyOk = false;
+        uintptr_t shown = Unique("DefaultGlovesShown", DEFAULTGLOVESSHOWN_PATTERN);
+        uintptr_t body = Unique("SetGloveBodygroup", GLOVEBODYGROUP_PATTERN);
+        if (shown && body && mgrFn) {
+            bool callsShown = false, callsBody = false;
+            for (uintptr_t p = mgrFn; p < mgrFn + 0x1000 && !(callsShown && callsBody); ++p) {
+                if (Read<uint8_t>(p) != 0xE8) continue;
+                uintptr_t t = p + 5 + (intptr_t)Read<int32_t>(p + 1);
+                callsShown |= t == shown;
+                callsBody |= t == body;
+            }
+            if (callsShown && callsBody) {
+                fShown = reinterpret_cast<tShown>(shown);
+                fBody = reinterpret_cast<tBodygroup>(body);
+                g_bodyOk = true;
+            } else Log::Warn("[skins] glove manager client+0x%llX does not call the bodygroup pair (%d/%d): default-glove hide off",
+                             (unsigned long long)(mgrFn - g_client), callsShown ? 1 : 0, callsBody ? 1 : 0);
         }
         uintptr_t listSet = Unique("CAttributeList::SetOrAddAttributeValueByName", SETORADDATTRIBUTEBYNAME_PATTERN);
         uintptr_t viewSet = Unique("C_EconItemView::SetOrAddAttributeValueByName", ITEMVIEWSETATTRIBUTE_PATTERN);
@@ -746,6 +907,7 @@ namespace Skins {
         g_maskOk   = fMeshMask != nullptr;
         if (!g_knifeOk)  Log::Warn("[skins] knife changer off (SetModel / UpdateSubClass / m_nSubclassID missing)");
         if (!g_glovesOk) Log::Warn("[skins] glove changer off (m_EconGloves / m_bNeedToReApplyGloves missing)");
+        else if (!g_bodyOk) Log::Warn("[skins] default-glove hide off: the game removes custom gloves while the default ones show");
         if (!o_hudArms || !o_child || !o_sibling || !o_nodeOwner) Log::Warn("[skins] HUD weapon lookup off: first-person model may keep the old skin");
 
         MH_STATUS st = MH_CreateHook(reinterpret_cast<void*>(fsn), reinterpret_cast<void*>(&hkFrameStageNotify),
@@ -827,13 +989,43 @@ namespace Skins {
     // 1 = the pawn's world gloves entity (C_WorldModelGloves, what the HUD arms copy) exists,
     // 0 = none, -1 = unknown (glove manager offset not found)
     inline int WorldGloves(uintptr_t client, uintptr_t pawn) {
+        (void)client;
         if (!g_ready.load() || !pawn || !detail::o_gloveMgr) return -1;
-        uintptr_t e = GetEntityFromHandle(client, Read<uint32_t>(pawn + detail::o_gloveMgr));
-        return detail::IsA(e, detail::kWorldGloves) ? 1 : 0;
+        return detail::WorldGlovesEnt(pawn) ? 1 : 0;
     }
     inline int GloveKitAttr(uintptr_t pawn) {
         float v = 0.f;
         if (!g_glovesOk.load() || !pawn || !detail::ReadAttr(pawn + detail::o_gloves, kAttrPaint, v)) return -1;
         return (int)v;
+    }
+    // The count the HUD arms wait to reach <= 0 (pending composite materials) on the world gloves,
+    // -1 no world gloves / unknown
+    inline int WorldGlovesPending(uintptr_t pawn) {
+        if (!g_ready.load() || !detail::o_compOwner) return -1;
+        uintptr_t e = detail::WorldGlovesEnt(pawn);
+        return e ? Read<int32_t>(e + detail::o_compOwner + detail::kOwnerPending) : -1;
+    }
+    // HUD arms scene-node children: all of them (all = true) or only C_CS2HudModelAddon ones (the
+    // first-person glove copy is assumed to be one: not verified), -1 no arms / lookup off
+    inline int HudArmsChildren(uintptr_t client, uintptr_t pawn, bool all) {
+        using namespace detail;
+        if (!g_ready.load() || !pawn || !o_hudArms || !o_child || !o_sibling || !o_nodeOwner) return -1;
+        uintptr_t arms = GetEntityFromHandle(client, Read<uint32_t>(pawn + o_hudArms));
+        if (!IsClientObject(arms)) return -1;
+        uintptr_t node = Read<uintptr_t>(arms + EO::m_pGameSceneNode);
+        if (node < 0x10000) return -1;
+        int n = 0;
+        uintptr_t c = Read<uintptr_t>(node + o_child);
+        for (int i = 0; i < 32 && c >= 0x10000; ++i, c = Read<uintptr_t>(c + o_sibling)) {
+            uintptr_t owner = Read<uintptr_t>(c + o_nodeOwner);
+            if (!IsClientObject(owner)) continue;
+            if (all || IsA(owner, kHudAddon)) ++n;
+        }
+        return n;
+    }
+    // Paint kit the settings text wants for gun `def` (-1 none): what the last parse produced
+    inline int WantKit(int def) {
+        int slot = SkinTable::WeaponSlot(def);
+        return slot >= 0 && detail::g_table.e[slot].kit > 0 ? detail::g_table.e[slot].kit : -1;
     }
 }

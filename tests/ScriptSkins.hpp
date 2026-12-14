@@ -19,10 +19,21 @@
 //   skins_type_skips    game calls refused because the object's RTTI type was wrong
 //   skins_glove_reapply m_bNeedToReApplyGloves right now (1 = set and not taken by the game yet)
 //   skins_glove_world   1 = the pawn has its world gloves entity (what the HUD arms copy), 0 none, -1 unknown
-//   skins_fault_<site>         exceptions in that wrapper; site: regen build flag setmodel subclass mask attr
+//   skins_want_kit      paint kit the parsed settings text wants for the active gun (-1 none)
+//   skins_parses        settings-text re-parses; skins_parse_waits: frames skipped (text changed while copied)
+//   skins_glove_consumed   m_bNeedToReApplyGloves requests the game took (flag back to 0)
+//   skins_glove_respawns   requests made again because the world gloves were gone
+//   skins_glove_pending    world gloves' pending composite count (HUD arms wait for <= 0), -1 no world gloves
+//   skins_glove_built_kit  paint kit of the glove manager's last composite path (-1 none)
+//   skins_glove_default    last DefaultGlovesShown(pawn): 1 the model's default gloves show, 0 hidden, -1 not read
+//   skins_glove_hides      default-glove hides done (SetGloveBodygroup(pawn, false))
+//   skins_body_ok          1 = the bodygroup pair resolved and is called by the glove manager
+//   skins_glove_hud        C_CS2HudModelAddon children of the HUD arms (first-person glove copy, assumed class)
+//   skins_hud_children     all children of the HUD arms' scene node (-1 no arms)
+//   skins_fault_<site>         exceptions in that wrapper; site: regen build flag setmodel subclass mask attr shown body
 //   skins_fault_<site>_code    first exception code (0 none)
 //   skins_fault_<site>_addr    first faulting address as a client.dll offset (-1 none / outside client.dll)
-//   skins_fault_<site>_obj     object of the first fault: 0 none, 1 world weapon, 2 HUD copy, 3 glove item
+//   skins_fault_<site>_obj     object of the first fault: 0 none, 1 world weapon, 2 HUD copy, 3 glove item, 4 pawn
 #include "../features/Skins.hpp"
 
 namespace Tests { namespace Script {
@@ -55,6 +66,18 @@ namespace Tests { namespace Script {
         else if (m == "skins_type_skips") v = Skins::g_typeSkips.load();
         else if (m == "skins_glove_reapply") v = Skins::GloveReapplyPending(local);
         else if (m == "skins_glove_world") v = Skins::WorldGloves(client, local);
+        else if (m == "skins_want_kit") v = active ? Skins::WantKit(GetWeaponDefIndex(active)) : -1;
+        else if (m == "skins_parses") v = Skins::g_parses.load();
+        else if (m == "skins_parse_waits") v = Skins::g_parseWaits.load();
+        else if (m == "skins_glove_consumed") v = Skins::g_gloveConsumed.load();
+        else if (m == "skins_glove_respawns") v = Skins::g_gloveRespawns.load();
+        else if (m == "skins_glove_pending") v = local ? Skins::WorldGlovesPending(local) : -1;
+        else if (m == "skins_glove_built_kit") v = Skins::g_builtKit.load();
+        else if (m == "skins_glove_default") v = Skins::g_defaultShown.load();
+        else if (m == "skins_glove_hides") v = Skins::g_bodyHides.load();
+        else if (m == "skins_body_ok") v = Skins::g_bodyOk.load() ? 1.0 : 0.0;
+        else if (m == "skins_glove_hud") v = Skins::HudArmsChildren(client, local, false);
+        else if (m == "skins_hud_children") v = Skins::HudArmsChildren(client, local, true);
         else if (m.compare(0, 12, "skins_fault_") == 0) {
             std::string rest = m.substr(12), field;
             size_t us = rest.find('_');

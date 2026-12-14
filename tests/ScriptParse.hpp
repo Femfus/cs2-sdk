@@ -166,6 +166,10 @@ namespace Tests { namespace Script {
         "skins_ready", "skins_sigs", "skins_sigs_total", "skins_knife_ok", "skins_gloves_ok", "skins_mask_ok", "skins_econ_ok",
         "skins_kits", "skins_active_def", "skins_active_kit", "skins_active_fallback", "skins_knife_def", "skins_knife_kit",
         "skins_glove_def", "skins_glove_kit", "skins_applies", "skins_knife_applies", "skins_glove_applies", "skins_faults", "skins_runs",
+        "skins_build_ok", "skins_builds", "skins_type_skips", "skins_glove_reapply", "skins_glove_world", "skins_want_kit",
+        "skins_parses", "skins_parse_waits", "skins_glove_consumed", "skins_glove_respawns", "skins_glove_pending",
+        "skins_glove_built_kit", "skins_glove_default", "skins_glove_hides", "skins_body_ok", "skins_glove_hud", "skins_hud_children",
+        // skins_fault_<site>[_code|_addr|_obj] are checked in KnownMetric
         // exact prediction + server truth (features/ShotLog.hpp, engine/ServerLog.hpp)
         "agree", "disagree", "predicted", "predicted_hits", "truth_ok", "truth_lines", "truth_missing", "truth_extra",
         "late_hits", "seed_match", "seed_n", "inacc_err_max", "spread_err_max", "lc_checked", "lc_head_max", "lc_head_p95",
@@ -189,6 +193,7 @@ namespace Tests { namespace Script {
     inline bool KnownMetric(const std::string& m) {
         if (m.size() > 4 && m.compare(0, 4, "map.") == 0) return true;   // map.<name>
         if (m.size() > 9 && m.compare(0, 9, "rage_gun.") == 0) return true;   // rage_gun.<def>
+        if (m.size() > 12 && m.compare(0, 12, "skins_fault_") == 0) return true;   // skins_fault_<site>[_code|_addr|_obj] (tests/ScriptSkins.hpp)
         // why presses did not fire / shots missed / ticks lost speed (tests/Diag.hpp)
         if (m.size() > 7 && m.compare(0, 7, "nofire.") == 0) return Diag::NameIndex(Diag::kNoFireNames, Diag::NfCount, m.substr(7)) > 0;
         if (m.size() > 9 && m.compare(0, 9, "missdiag.") == 0) return Diag::NameIndex(Diag::kMissNames, Diag::MdCount, m.substr(9)) > 0;

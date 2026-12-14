@@ -109,6 +109,17 @@
 // (C_CS2HudModelArms::UpdateAndSetupView) bonemerge a first-person copy of that entity. Read only
 // (diagnostic metric skins_glove_world).
 #define GLOVEMANAGER_PATTERN "48 8D 8B ? ? ? ? E8 ? ? ? ? 48 8B CB E8 ? ? ? ? 48 8B B3 ? ? ? ? 4C 8B B4 24"
+// Pawn glove bodygroup (build 2000951, both called by the glove manager above; Skins checks that):
+//   DefaultGlovesShown(pawn) (client+0x789210): true when the pawn model's "first_or_third_person"
+//   bodygroup (token 0x3C74EB85 = MurmurHash2 of that name) is on "thirdperson_default" or
+//   "firstperson_default". The manager removes its C_WorldModelGloves on every think where this is
+//   true and m_bNeedToReApplyGloves is not set.
+//   SetGloveBodygroup(pawn, bool showDefault) (client+0x795F60): false switches a *_default choice to
+//   the matching *_hide_default_gloves one, true switches back. The manager itself only hides after
+//   spawning the gloves when pawn vfunc +0xAC8 is true, which is "xor al,al; ret" on C_CSPlayerPawn:
+//   for a player whose real gloves are default nothing on the client hides them.
+#define DEFAULTGLOVESSHOWN_PATTERN "40 53 48 83 EC 40 48 8B D9 48 85 C9 0F 84 ? ? ? ? 8B 15 ? ? ? ? E8 ? ? ? ? 83 F8 FF 0F 84 ? ? ? ? 48 8B 15"
+#define GLOVEBODYGROUP_PATTERN "48 85 C9 0F 84 ? ? ? ? 48 89 5C 24 08 48 89 7C 24 10 55 48 8B EC 48 83 EC 30 0F B6 DA 48 8B F9 8B 15"
 #define HASONGOINGMATCH_PATTERN "0F B6 05 ? ? ? ? 24 ? C3"
 #define ACTIONRECONNECTTOONGOINGMATCH_PATTERN "48 83 EC ? F6 05 ? ? ? ? ? 74 ? 48 8B 0D"
 #define ACTIONABANDONONGOINGMATCH_PATTERN "40 57 48 83 EC ? 33 FF"
