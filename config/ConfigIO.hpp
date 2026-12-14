@@ -13,6 +13,7 @@
 #include "../Config.hpp"
 #include "../debug/Log.hpp"
 #include "../features/Ragebot.hpp"   // Ragebot::IsKeyCode (the menu's key list)
+#include "../features/SkinTable.hpp" // skin lists + the per-weapon skin text
 
 // JSON config profiles: %APPDATA%\MollySDK\configs\<name>.json
 //
@@ -44,7 +45,9 @@ namespace ConfigIO {
     X(rage_head_scale) X(rage_body_scale) X(rage_autofire) X(rage_autoscope) X(rage_team_check) \
     X(rage_hitchance) X(rage_rcs) X(rage_autostop) X(rage_autowall) X(rage_mindmg) X(rage_slowwalk) \
     X(rage_seedhc) X(rage_seedwait)                                                             \
-    X(online_log)                                                                                   X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed)
+    X(online_log)                                                                                   X(clantag_enabled) X(clantag_text) X(clantag_anim) X(clantag_speed) \
+    X(skins_enabled) X(skin_weapons) X(skin_knife) X(skin_knife_kit) X(skin_knife_wear) X(skin_knife_seed) \
+    X(skin_glove) X(skin_glove_kit) X(skin_glove_wear) X(skin_glove_seed)
 
     constexpr int kVersion = 1;
     constexpr size_t kMaxName = 32;
@@ -339,6 +342,12 @@ namespace ConfigIO {
         clampI(c.rage_seedwait, 0, 2);
         clampI(c.clantag_anim, 0, 4);             // ClanTag::Count - 1
         clampF(c.clantag_speed, 0.5f, 10.f);
+        SkinTable::Normalize(c.skin_weapons, sizeof(c.skin_weapons));
+        if (!SkinTable::FindKnife(c.skin_knife)) c.skin_knife = 0;
+        if (!SkinTable::FindGlove(c.skin_glove)) c.skin_glove = 0;
+        c.skin_knife_kit = SkinTable::ClampKit(c.skin_knife_kit);   c.skin_glove_kit = SkinTable::ClampKit(c.skin_glove_kit);
+        c.skin_knife_wear = SkinTable::ClampWear(c.skin_knife_wear); c.skin_glove_wear = SkinTable::ClampWear(c.skin_glove_wear);
+        c.skin_knife_seed = SkinTable::ClampSeed(c.skin_knife_seed); c.skin_glove_seed = SkinTable::ClampSeed(c.skin_glove_seed);
     }
 
     // Parses into `out` (starting from defaults). False, with err set, if the text isn't a

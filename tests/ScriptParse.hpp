@@ -162,6 +162,10 @@ namespace Tests { namespace Script {
         "chams_textures_ok", "chams_tex_check", "chams_test_missing", "chams_test_noflat", "chams_test_slow",
         "chams_remake_live", "chams_remake_pending", "chams_pairs_made", "chams_pairs_total", "chams_pairs_at_case", "chams_remade_total", "chams_layers", "chams_layers_other", "chams_views",
         "chams_color_ok", "chams_owner_fail",
+        // skin changer (features/Skins.hpp; tests/ScriptSkins.hpp, tests/scripts/skins.txt)
+        "skins_ready", "skins_sigs", "skins_sigs_total", "skins_knife_ok", "skins_gloves_ok", "skins_mask_ok", "skins_econ_ok",
+        "skins_kits", "skins_active_def", "skins_active_kit", "skins_active_fallback", "skins_knife_def", "skins_knife_kit",
+        "skins_glove_def", "skins_glove_kit", "skins_applies", "skins_knife_applies", "skins_glove_applies", "skins_faults", "skins_runs",
         // exact prediction + server truth (features/ShotLog.hpp, engine/ServerLog.hpp)
         "agree", "disagree", "predicted", "predicted_hits", "truth_ok", "truth_lines", "truth_missing", "truth_extra",
         "late_hits", "seed_match", "seed_n", "inacc_err_max", "spread_err_max", "lc_checked", "lc_head_max", "lc_head_p95",

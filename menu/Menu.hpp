@@ -10,6 +10,7 @@
 #include "../features/Movement.hpp"
 #include "../features/Ragebot.hpp"
 #include "../features/Chams.hpp"
+#include "../features/Skins.hpp"
 #include "../config/ConfigIO.hpp"
 #include "../engine/Trace.hpp"
 #include "../input/Input.hpp"
@@ -632,6 +633,124 @@ namespace Menu {
         EndColumns(cols);
     }
 
+    // ---- Skins (features/Skins.hpp) ----
+    // Paint kit id / wear / seed for one item; the picker on the right writes the id of the
+    // section whose "Pick" was pressed last.
+    inline int* g_skinPickTarget = nullptr;
+    inline bool SkinFields(const char* id, int& kit, float& wear, int& seed) {
+        bool ch = false;
+        ImGui::PushID(id);
+        ImGui::SetNextItemWidth(120.f);
+        ch |= ImGui::InputInt("Paint kit", &kit);
+        ImGui::SameLine();
+        if (ImGui::SmallButton(g_skinPickTarget == &kit ? "Picking" : "Pick")) g_skinPickTarget = &kit;
+        ImGui::SetNextItemWidth(200.f);
+        ch |= ImGui::SliderFloat("Wear", &wear, SkinTable::kMinWear, SkinTable::kMaxWear, "%.5f",
+                                 ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetNextItemWidth(120.f);
+        ch |= ImGui::InputInt("Seed", &seed);
+        kit = SkinTable::ClampKit(kit); wear = SkinTable::ClampWear(wear); seed = SkinTable::ClampSeed(seed);
+        ImGui::PopID();
+        return ch;
+    }
+
+    inline void TabSkins() {
+        ImGui::Spacing();
+        const bool cols = BeginColumns();
+        SectionLabel("Skin changer");
+        ImGui::BeginDisabled(!Skins::g_ready.load());
+        ImGui::Checkbox("Enable skins", &g_cfg.skins_enabled);
+        ImGui::EndDisabled();
+        if (!Skins::g_ready.load()) ImGui::TextDisabled("Unavailable on this game build (see the log).");
+        ImGui::TextDisabled("Only you see them. StatTrak off.");
+        ImGui::Spacing();
+
+        // guns: list + the selected one's fields
+        static int s_sel = 4;   // AK-47
+        SkinTable::Table t; SkinTable::Parse(g_cfg.skin_weapons, t);
+        SectionLabel("Guns");
+        if (ImGui::BeginListBox("##skinguns", { 200.f, 180.f })) {
+            for (int i = 0; i < SkinTable::kWeaponCount; ++i) {
+                char label[64];
+                snprintf(label, sizeof(label), "%s%s", SkinTable::kWeapons[i].name, t.e[i].kit > 0 ? "  *" : "");
+                if (ImGui::Selectable(label, s_sel == i)) s_sel = i;
+            }
+            ImGui::EndListBox();
+        }
+        SkinTable::Entry& e = t.e[s_sel];
+        bool ch = SkinFields("gun", e.kit, e.wear, e.seed);
+        if (ImGui::SmallButton("Clear##gun")) { e = SkinTable::Entry{}; ch = true; }
+        // the table is rebuilt every frame, so a pick for the gun is remembered as s_gunPick
+        static bool s_gunPick = false;
+        if (g_skinPickTarget == &e.kit) { g_skinPickTarget = nullptr; s_gunPick = true; }
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        SectionLabel("Knife");
+        {
+            int idx = 0;
+            for (int i = 0; i < SkinTable::kKnifeCount; ++i) if (SkinTable::kKnives[i].def == g_cfg.skin_knife) idx = i + 1;
+            ImGui::BeginDisabled(!Skins::g_knifeOk.load());
+            ImGui::SetNextItemWidth(200.f);
+            if (ImGui::BeginCombo("Model##knife", idx ? SkinTable::kKnives[idx - 1].name : "Default")) {
+                if (ImGui::Selectable("Default", idx == 0)) g_cfg.skin_knife = 0;
+                for (int i = 0; i < SkinTable::kKnifeCount; ++i)
+                    if (ImGui::Selectable(SkinTable::kKnives[i].name, idx == i + 1)) g_cfg.skin_knife = SkinTable::kKnives[i].def;
+                ImGui::EndCombo();
+            }
+            SkinFields("knife", g_cfg.skin_knife_kit, g_cfg.skin_knife_wear, g_cfg.skin_knife_seed);
+            ImGui::EndDisabled();
+        }
+        ImGui::Spacing();
+        SectionLabel("Gloves");
+        {
+            int idx = 0;
+            for (int i = 0; i < SkinTable::kGloveCount; ++i) if (SkinTable::kGloves[i].def == g_cfg.skin_glove) idx = i + 1;
+            ImGui::BeginDisabled(!Skins::g_glovesOk.load());
+            ImGui::SetNextItemWidth(200.f);
+            if (ImGui::BeginCombo("Type##glove", idx ? SkinTable::kGloves[idx - 1].name : "Default")) {
+                if (ImGui::Selectable("Default", idx == 0)) g_cfg.skin_glove = 0;
+                for (int i = 0; i < SkinTable::kGloveCount; ++i)
+                    if (ImGui::Selectable(SkinTable::kGloves[i].name, idx == i + 1)) g_cfg.skin_glove = SkinTable::kGloves[i].def;
+                ImGui::EndCombo();
+            }
+            SkinFields("glove", g_cfg.skin_glove_kit, g_cfg.skin_glove_wear, g_cfg.skin_glove_seed);
+            if (idx) ImGui::TextDisabled("Kit must be a %s one (filter: %s).", SkinTable::kGloves[idx - 1].name, SkinTable::kGloves[idx - 1].kitPrefix);
+            ImGui::EndDisabled();
+        }
+        if (g_skinPickTarget) s_gunPick = false;
+
+        NextColumn(cols);
+        SectionLabel("Paint kits");
+        static char s_filter[48] = "";
+        ImGui::SetNextItemWidth(260.f);
+        ImGui::InputTextWithHint("##kitfilter", "filter (name or id)", s_filter, sizeof(s_filter));
+        ImGui::TextDisabled("Pick target: %s", s_gunPick ? SkinTable::kWeapons[s_sel].name
+            : g_skinPickTarget == &g_cfg.skin_knife_kit ? "knife" : g_skinPickTarget == &g_cfg.skin_glove_kit ? "gloves" : "none (press Pick)");
+        static std::vector<Skins::MenuKit> s_kits;
+        static std::string s_lastFilter = "\x01";
+        static bool s_have = false;
+        if (s_lastFilter != s_filter || !s_have) { s_have = Skins::KitList(s_filter, s_kits); if (s_have) s_lastFilter = s_filter; }
+        if (!s_have) ImGui::TextDisabled("Paint kit list not loaded (econ schema not found yet).");
+        else if (ImGui::BeginListBox("##kits", { 360.f, 420.f })) {
+            for (const auto& k : s_kits) {
+                char label[128];
+                snprintf(label, sizeof(label), "%5d  %s", k.id, k.name.c_str());
+                if (ImGui::Selectable(label, false)) {
+                    if (s_gunPick) { e.kit = k.id; ch = true; }
+                    else if (g_skinPickTarget) *g_skinPickTarget = k.id;
+                }
+            }
+            ImGui::EndListBox();
+        }
+        if (ch) SkinTable::Format(t, g_cfg.skin_weapons, sizeof(g_cfg.skin_weapons));
+        ImGui::Spacing();
+        ImGui::TextDisabled("Not in v1: agents, custom colours, StatTrak,");
+        ImGui::TextDisabled("name tags, kill-feed icons.");
+        EndColumns(cols);
+    }
+
     // ---- Lua ----
     inline void TabLua() {
         ComingSoon("Lua (LuaJIT)");
@@ -663,6 +782,7 @@ namespace Menu {
             if (ImGui::BeginTabItem("Legit"))   { TabLegit();  ImGui::EndTabItem(); }
             if (ImGui::BeginTabItem("Visuals")) { TabVisuals();ImGui::EndTabItem(); }
             if (ImGui::BeginTabItem("World"))   { TabWorld();  ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Skins"))   { TabSkins();  ImGui::EndTabItem(); }
             if (ImGui::BeginTabItem("Misc"))    { TabMisc();   ImGui::EndTabItem(); }
             if (ImGui::BeginTabItem("Lua"))     { TabLua();    ImGui::EndTabItem(); }
             ImGui::EndTabBar();

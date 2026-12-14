@@ -129,6 +129,18 @@ struct Config {
     int   clantag_anim      = 1;      // ClanTag::Anim (0 static, 1 scroll, 2 typewriter, 3 blink, 4 bounce)
     float clantag_speed     = 3.f;    // animation steps per second
 
+    // ---- Skins (features/Skins.hpp; tables in features/SkinTable.hpp) ----
+    bool  skins_enabled     = false;
+    char  skin_weapons[1024] = "";    // per gun "<def>:<paint kit>:<wear>:<seed>;" (SkinTable::Parse)
+    int   skin_knife        = 0;      // knife def index (SkinTable::kKnives), 0 = keep the game's knife
+    int   skin_knife_kit    = 0;      // paint kit id, 0 = vanilla
+    float skin_knife_wear   = 0.01f;
+    int   skin_knife_seed   = 0;
+    int   skin_glove        = 0;      // glove def index (SkinTable::kGloves), 0 = keep the game's gloves
+    int   skin_glove_kit    = 0;      // paint kit id (must be one made for that glove type)
+    float skin_glove_wear   = 0.01f;
+    int   skin_glove_seed   = 0;
+
 };
 
 inline Config g_cfg;

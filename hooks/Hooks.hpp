@@ -35,6 +35,7 @@
 #include "../features/HitFx.hpp"
 #include "../features/PenCrosshair.hpp"
 #include "../features/VelocityGraph.hpp"
+#include "../features/Skins.hpp"
 #include "../tests/Tests.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -576,6 +577,7 @@ namespace Hooks {
         if (!ThirdPerson::Install()) Log::Warn("third person unavailable");
         CreateMove::Install();
         if (!Chams::Install()) Log::Warn("chams unavailable");
+        if (!Skins::Install()) Log::Warn("skins unavailable");
         st = MH_EnableHook(MH_ALL_HOOKS);
         cleanupTmp();
         if (st != MH_OK) {

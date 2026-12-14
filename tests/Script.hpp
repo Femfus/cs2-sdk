@@ -33,6 +33,7 @@
 #include "../features/ThirdPerson.hpp"
 #include "../features/VelocityGraph.hpp"
 #include "../features/Chams.hpp"
+#include "ScriptSkins.hpp"
 
 namespace Tests { namespace Script {
 
@@ -692,6 +693,7 @@ namespace Tests { namespace Script {
     inline bool Metric(const State& S, const Run& r, const std::string& m, double& v) {
         if (MetricArenaPool(S, m, v)) return true;
         if (MetricChams(S, m, v)) return true;
+        if (MetricSkins(r.client, r.local, m, v)) return true;
         Stats x = Compute(S);
         const CaseRun& c = S.cur;
         // autowall now
