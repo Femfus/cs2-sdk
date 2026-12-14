@@ -15,6 +15,7 @@
 # Metrics: drop_<group>_n / _min / _max / _kill (health drop per hit by the group the press's
 # line met first), aw_err_max (|predicted - drop|, hits that did not kill).
 # Run: python tests/run.py scripts/rage_neck_dmg.txt [dist=800]
+# timeout: 360 (seconds; run.py, unless --timeout=S)
 param dist 800
 spot nuke
 setup

@@ -6,6 +6,7 @@
 # Third person + visibility on through two map changes; after each: in a map, trace ready, no
 # fault, and the ragebot sees a placed bot (bot_visible counts its visible hitbox points: traces).
 # Run: python tests/run.py --timeout=400 scripts/trace_mapload.txt [other=de_dust2]
+# timeout: 400 (seconds; run.py, unless --timeout=S)
 param other de_dust2
 param dist 800
 map de_nuke

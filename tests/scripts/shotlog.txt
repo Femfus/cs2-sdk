@@ -9,6 +9,7 @@
 # damage up to 6 ticks after the hit) before the counts are compared.
 # Run: python tests/run.py scripts/shotlog.txt [shots=15]
 param shots 15
+cleanup bot_freeze 0                # case b freezes the bot: unfrozen however the run ends (abort too)
 param dist 800
 spot nuke
 setup

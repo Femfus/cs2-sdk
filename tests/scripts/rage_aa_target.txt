@@ -23,6 +23,7 @@
 # Params: wpn (deagle | ssg08), ns (1 nospread, 0 spread with hit chance $hc), half (shots
 # per half, 2 halves a case), wait (timeout of a half, s).
 # Run:  python tests/run.py scripts/rage_aa_target.txt [wpn=ssg08] [ns=0] [half=10]
+# timeout: 600 (seconds; run.py, unless --timeout=S)
 param wpn deagle
 param ns 1
 param hc 60
@@ -185,6 +186,6 @@ for dist 800 1500
     mimic off
     set aa_enabled 0
     # informational: the mimic keeps copying us while we shoot (not a clean jitter test)
-    expect shots >= 0
+    show shots
   end
 end

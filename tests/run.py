@@ -40,11 +40,17 @@ setting on top of the scenario's start config, pin.<field>=<value> holds it ever
 
 Exit code: 0 all checks of all runs passed, 1 a check failed, 2 CS2 not running / not
 -insecure / bad usage, 3 can't inject / another copy loaded / nothing loaded (set/get),
-4 timeout, 5 no check failed but a case (or a run) ended as ENV (environment problem).
+4 timeout (run.py sent "abort" itself; --abort: the SDK did not take the request),
+5 no check failed but a case (or a run) ended as ENV (environment problem), 6 CS2 exited
+(crashed) during a run, 7 a run made no checks at all (0 passed 0 failed: nothing measured,
+never a PASS), 8 a run was aborted (F7, --abort, or the map it waited for never came),
+9 build/bin/cs2_internal.dll or sdk_inject.exe missing (build first), 10 run.py itself failed
+(a Python error). Several runs: the worst one in the order 6, 4, 8, 1, 7, 5.
 
-Options: --timeout=S (per run, default 240), --no-inject (use whatever is loaded),
---reinject (always eject + inject), --eject (eject at the end; alone: only eject),
---keep (stay injected: the default), --abort (stop the running test), --status.
+Options: --timeout=S (per run; default: the script's "# timeout: S" header line, else 240),
+--no-inject (use whatever is loaded), --reinject (always eject + inject), --eject (eject at
+the end; alone: only eject), --keep (stay injected: the default), --abort (stop the running
+test), --status.
 """
 import glob, hashlib, os, re, sys, time, shutil, subprocess
 
@@ -109,9 +115,153 @@ def dll_changed(pid, have):
 
 
 def request(line):
+    """run.txt = line, atomically: written to run.tmp and renamed over, so the DLL (which polls,
+    reads and deletes run.txt every 250 ms) never sees an empty or half-written request. The
+    rename is retried while the DLL has the old file open (2 s)."""
     os.makedirs(TESTS, exist_ok=True)
-    with open(RUNTXT, "w") as f:
+    tmp = RUNTXT[:-4] + ".tmp"
+    with open(tmp, "w") as f:
         f.write(line + "\n")
+    end = time.time() + 2
+    while True:
+        try:
+            os.replace(tmp, RUNTXT)
+            return
+        except PermissionError:
+            if time.time() > end:
+                raise
+            time.sleep(0.05)
+
+
+# ---- the CS2 process (ctypes, no PowerShell: cheap enough to ask every few seconds) ----
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    return k
+
+
+class _ModuleEntry(object):
+    _type = None
+
+    @classmethod
+    def type(cls):
+        if cls._type is None:
+            import ctypes
+            from ctypes import wintypes
+
+            class MODULEENTRY32W(ctypes.Structure):
+                _fields_ = [("dwSize", wintypes.DWORD), ("th32ModuleID", wintypes.DWORD),
+                            ("th32ProcessID", wintypes.DWORD), ("GlblcntUsage", wintypes.DWORD),
+                            ("ProccntUsage", wintypes.DWORD), ("modBaseAddr", ctypes.c_void_p),
+                            ("modBaseSize", wintypes.DWORD), ("hModule", wintypes.HMODULE),
+                            ("szModule", ctypes.c_wchar * 256), ("szExePath", ctypes.c_wchar * 260)]
+            cls._type = MODULEENTRY32W
+        return cls._type
+
+
+def pid_alive(pid):
+    """Is process pid still running? (True when it can't be told: never a false "crashed".)"""
+    if os.name != "nt" or not pid:
+        return True
+    import ctypes
+    from ctypes import wintypes
+    k = _kernel32()
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such process
+    try:
+        code = wintypes.DWORD()
+        if not k.GetExitCodeProcess(h, ctypes.byref(code)):
+            return True
+        return code.value == 259  # STILL_ACTIVE
+    finally:
+        k.CloseHandle(h)
+
+
+def sdk_module_loaded(pid):
+    """Is a cs2_internal*.dll (ours: sdk_inject.exe loads it with LoadLibraryA) in pid's module
+    list? None when the list can't be read."""
+    if os.name != "nt" or not pid:
+        return None
+    import ctypes
+    k = _kernel32()
+    ME = _ModuleEntry.type()
+    k.Module32FirstW.argtypes = k.Module32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ME)]
+    for _ in range(5):
+        snap = k.CreateToolhelp32Snapshot(0x8 | 0x10, pid)  # TH32CS_SNAPMODULE | SNAPMODULE32
+        if snap and snap != ctypes.c_void_p(-1).value:
+            break
+        if ctypes.get_last_error() != 24:  # ERROR_BAD_LENGTH: the module list changed, try again
+            return None
+        time.sleep(0.05)
+    else:
+        return None
+    try:
+        e = ME()
+        e.dwSize = ctypes.sizeof(ME)
+        ok = k.Module32FirstW(snap, ctypes.byref(e))
+        while ok:
+            if e.szModule.lower().startswith("cs2_internal"):
+                return True
+            ok = k.Module32NextW(snap, ctypes.byref(e))
+        return False
+    finally:
+        k.CloseHandle(snap)
+
+
+def wait_module_gone(pid, timeout):
+    """After the unload: until no cs2_internal*.dll is left in CS2 (True), or it can't be told
+    (None: the caller falls back to a short sleep). False: still there after timeout."""
+    end = time.time() + timeout
+    while True:
+        m = sdk_module_loaded(pid)
+        if m is None:
+            return None
+        if not m:
+            return True
+        if time.time() > end:
+            return False
+        time.sleep(0.2)
+
+
+def other_copy_loaded(pid):
+    """Without loaded.txt: is some other copy of the SDK loaded? The module list says it when it
+    can be read. Else log.txt written in the last 3 s, unless the last copy reported itself
+    gone (unloaded.txt: this pid, result=ok, after the log's last line)."""
+    m = sdk_module_loaded(pid)
+    if m is not None:
+        return m
+    u = read_kv(UNLOADED)
+    try:
+        if u and u.get("result") == "ok" and u.get("pid") == str(pid) and os.path.getmtime(UNLOADED) >= os.path.getmtime(LOG) - 1:
+            return False
+    except OSError:
+        pass
+    return log_alive()
+
+
+def script_timeout(base):
+    """A script's own timeout in seconds: a "# timeout: S" line in its header comments (the
+    lines before the first instruction), else None."""
+    try:
+        with open(os.path.join(SCRIPTS, base), encoding="utf-8", errors="replace") as f:
+            for l in f:
+                l = l.strip()
+                if l and not l.startswith("#"):
+                    break
+                m = re.match(r"#\s*timeout\s*[:=]\s*(\d+)\b", l, re.I)
+                if m:
+                    return float(m.group(1))
+    except OSError:
+        pass
+    return None
 
 
 def wait(cond, timeout, step=0.25):
@@ -171,6 +321,10 @@ def eject():
     """Stop a running test (its cleanup runs), unload the SDK and wait until it is really gone
     (unloaded.txt, written by the DLL after it released its instance mutex, as its last step)."""
     have = read_kv(LOADED) or {}
+    pid = int(have.get("pid", 0) or 0) if have.get("pid", "").isdigit() else 0
+    if pid and not pid_alive(pid):
+        print("eject: CS2 (pid %d) is gone: nothing to unload" % pid)
+        return True
     try:
         os.remove(UNLOADED)
     except OSError:
@@ -186,7 +340,8 @@ def eject():
         if not wait(lambda: not os.path.exists(LOADED), 20):
             print("eject: the SDK did not unload within 20 s")
             return False
-        time.sleep(3.0)
+        if wait_module_gone(pid, 20) is None:
+            time.sleep(3.0)
         return True
     if not wait(lambda: read_kv(UNLOADED) is not None, 40):
         print("eject: the SDK did not report unloaded (unloaded.txt) within 40 s")
@@ -195,7 +350,13 @@ def eject():
     if d.get("result") != "ok":
         print("eject: the SDK could not unload (something still runs its code): it stays loaded; restart CS2")
         return False
-    time.sleep(0.5)  # FreeLibraryAndExitThread comes right after the marker
+    # FreeLibraryAndExitThread comes right after the marker: done once the module is gone
+    gone = wait_module_gone(pid, 10)
+    if gone is None:
+        time.sleep(0.5)
+    elif not gone:
+        print("eject: unloaded.txt said ok but cs2_internal*.dll is still in CS2 after 10 s")
+        return False
     return True
 
 
@@ -235,7 +396,7 @@ def ensure_injected(pid, opts):
     if have:
         print("using the loaded build (%s, unchanged)" % have.get("build", "?"))
         return True
-    if not ejected and log_alive():
+    if not ejected and other_copy_loaded(pid):
         print("another copy of the SDK is loaded (log.txt is live but no loaded.txt): eject it with INSERT in game first")
         return False
     return inject(pid)
@@ -398,6 +559,8 @@ def run_one(line, name, timeout, pid=None, stab=None):
     done = re.compile(r"DONE %s pass=(\d+) fail=(\d+)(?: env=(\d+))? result=(.*)$" % re.escape(name))
     ignored = '"%s" ignored' % line
     end = time.time() + timeout
+    aborted = False
+    next_alive = time.time() + 2
     while time.time() < end:
         time.sleep(0.5)
         for l in log.lines():
@@ -405,12 +568,24 @@ def run_one(line, name, timeout, pid=None, stab=None):
                 print(l)
                 if stab is not None and "[stab]" in l:
                     stab.append(l[l.index("[stab]"):].strip())
+                if "ABORTED" in l:
+                    aborted = True
             if ignored in l:
                 return 0, 1, 0, "-", "ignored: another test is running (python tests/run.py --abort)"
             m = done.search(l)
             if m:
-                return int(m.group(1)), int(m.group(2)), int(m.group(3) or 0), m.group(4).strip(), "done"
-    return 0, 0, 0, "-", "timeout after %.0f s (still running? python tests/run.py --abort)" % timeout
+                res = m.group(4).strip()
+                return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0), res,
+                        "aborted" if aborted or res == "abort" else "done")
+        if pid and time.time() >= next_alive:
+            next_alive = time.time() + 2
+            if not pid_alive(pid):
+                return 0, 0, 0, "-", "crashed: CS2 (pid %d) exited during the run" % pid
+    # the game would go on with it and refuse the next request: stop it (its cleanup runs)
+    print("timeout after %.0f s: sending abort" % timeout)
+    request("abort")
+    wait(lambda: any(done.search(l) for l in log.lines()), 15)
+    return 0, 0, 0, "-", "timeout after %.0f s (aborted by run.py; a longer run: --timeout=S or \"# timeout: S\" in the script)" % timeout
 
 
 def parse_runs(args):
@@ -465,7 +640,14 @@ def main():
     if args and args[0] in ("set", "get"):
         return cmd_cfg(pid, " ".join(args))
     if "abort" in opts:
+        if not loaded(pid):
+            print("--abort: no SDK with test support is loaded")
+            return 3
         request("abort")
+        if not wait(lambda: not os.path.exists(RUNTXT), 5):
+            print("--abort: the SDK did not take the request within 5 s (is the game rendering?)")
+            return 4
+        print("--abort: sent (a running test stops at its next game tick, its cleanup runs)")
         return 0
     if not args:  # --eject alone
         return 0 if (not loaded(pid) or eject()) else 3
@@ -486,43 +668,61 @@ def main():
             r[0] = base
         staged.append(r)
 
+    if "no-inject" not in opts:
+        missing = [p for p in (DLL, INJ) if not os.path.isfile(p)]
+        if missing:
+            print("missing %s - build first (cmake --build build)" % ", ".join(missing))
+            return 9
     if not ensure_injected(pid, opts):
         return 3
 
     results = []
     for r in staged:
         stab = []
-        p, f, e, res, status = run_one(" ".join(r), r[0], timeout, pid, stab)
+        t = timeout if "timeout" in opts else (script_timeout(r[0]) if r[0].lower().endswith(".txt") else None) or timeout
+        p, f, e, res, status = run_one(" ".join(r), r[0], t, pid, stab)
         results.append((r, p, f, e, res, status, stab))
-        if status.startswith("timeout"):
+        if status.startswith("timeout") or status.startswith("crashed"):
             print(status)
-            break  # the game is busy with it: the next request would be ignored
+            break  # the game is gone, or was busy past the timeout: no more runs
 
     print("\n==== summary ====")
-    code = 0
-    envs = 0
+    codes = set()
     for r, p, f, e, res, status, stab in results:
-        ok = status == "done" and f == 0
+        empty = status == "done" and p == 0 and f == 0 and e == 0
+        ok = status == "done" and f == 0 and not empty
         label = ("ENV" if e else "PASS") if ok else "FAIL"
         print("%-4s %-22s %3d passed %3d failed %3d env  %s" % (label, r[0], p, f, e,
-              res if status == "done" else status))
+              res if status in ("done", "aborted") else status))
         if ok and e:
-            envs += e
             print("     ENV: %d case(s) ended for environment reasons (see the [ENV] lines): not a project failure, not a pass" % e)
+        if empty:
+            print("     no checks at all: nothing was measured (not a pass)")
+        if status == "aborted":
+            print("     ABORTED (F7, --abort, or the map it waited for never came)")
         if len(r) > 1:
             print("     params: %s" % " ".join(r[1:]))
         for l in stab:  # movement stability per case (STABLE / UNSTABLE; an UNSTABLE case fails its stab_stable check)
             print("     %s" % l)
-        if status.startswith("timeout"):
-            code = 4
-        elif not ok and code == 0:
-            code = 1
-    if code == 0 and envs:
-        code = 5
+        if status.startswith("crashed"):
+            codes.add(6)
+        elif status.startswith("timeout"):
+            codes.add(4)
+        elif status == "aborted":
+            codes.add(8)
+        elif empty:
+            codes.add(7)
+        elif not ok:
+            codes.add(1)
+        elif e:
+            codes.add(5)
+    code = next((c for c in (6, 4, 8, 1, 7, 5) if c in codes), 0)
     for r in staged[len(results):]:
-        print("SKIP %-22s (not run after the timeout)" % r[0])
+        print("SKIP %-22s (not run after the %s)" % (r[0], "crash" if 6 in codes else "timeout"))
 
-    if "eject" in opts:
+    if "eject" in opts and 6 in codes:
+        print("--eject: CS2 is gone, nothing to eject")
+    elif "eject" in opts:
         print("ejecting (--eject)")
         if not eject():
             return code or 3
@@ -530,4 +730,13 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        rc = main()
+    except KeyboardInterrupt:
+        rc = 130
+    except Exception:  # a Python error is not "a check failed" (1): its own code
+        import traceback
+        traceback.print_exc()
+        print("run.py failed (a Python error, above): exit 10")
+        rc = 10
+    sys.exit(rc)

@@ -52,7 +52,7 @@ namespace Env {
 
     inline void BuildEnv(Run& r) {
         auto st = std::make_shared<EnvState>();
-        r.cleanup = { "bot_ignore_players 0" };
+        r.cleanup = { "bot_ignore_players 0; bot_stop 1" };   // bot_move walks the bot: the pin's still bots again
         // 0 ready: alive, the freeze time over (the pin's mp_freezetime 0 counts from the next round)
         r.steps.push_back({ "ready", [](Run& r) -> Res {
             if (!Console::Ok()) return r.Failf("console commands unavailable (see the [console] line at injection)");

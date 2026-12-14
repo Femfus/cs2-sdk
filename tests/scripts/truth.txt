@@ -6,6 +6,7 @@
 # "predicted == actual" per shot (expect_agree) instead of a hit-rate floor, and every miss
 # gets a class from the server (misses.<class>).
 #   python tests/run.py truth.txt
+# timeout: 400 (seconds; run.py, unless --timeout=S)
 spot nuke
 setup
 truth on
@@ -33,6 +34,7 @@ cmd weapon_accuracy_nospread 1
 place bot 800
 fire 30
 expect hits >= 30
+expect lc_checked >= 1                 # the bound below needs lag-comp samples behind it
 expect lc_head_max <= 0.25
 expect truth_missing == 0
 
